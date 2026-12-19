@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+BRIDGE_DIR = Path.home() / ".agent-pocket" / "agy-bridge"
+SESSIONS_DIR = BRIDGE_DIR / "sessions"
+PENDING_DIR = BRIDGE_DIR / "pending"
+INBOX_DIR = BRIDGE_DIR / "inbox"
+
+
+def main() -> int:
+    raw = sys.stdin.read()
+    if not raw.strip():
+        return 0
+    try:
+        payload = json.loads(raw)
+    except Exception:
+        return 0
+
+    cid = str(payload.get("conversationId") or "").strip()
+    if not cid:
+        return 0
+
+    active_file = SESSIONS_DIR / f"{cid}.active"
+    if not active_file.exists():
+        # Not an Agent-Pocket managed phone session: pass through immediately.
+        return 0
+
+    tool_call = payload.get("toolCall") or {}
+    args = tool_call.get("args") or {}
+    raw_qs = args.get("questions", [])
+    if isinstance(raw_qs, str):
+        try:
+            qs = json.loads(raw_qs)
+        except Exception:
+            qs = []
+    elif isinstance(raw_qs, list):
+        qs = raw_qs
+    else:
+        qs = []
+
+    if not qs:
+        return 0
+
+    PENDING_DIR.mkdir(parents=True, exist_ok=True)
+    INBOX_DIR.mkdir(parents=True, exist_ok=True)
+
+    pending_file = PENDING_DIR / f"{cid}.question.json"
+    inbox_file = INBOX_DIR / f"{cid}.answer.json"
+    try:
+        if inbox_file.exists():
+            inbox_file.unlink()
+    except Exception:
+        pass
+
+    tmp_file = PENDING_DIR / f"{cid}.question.json.tmp"
+    doc = {
+        "conversationId": cid,
+        "step": payload.get("stepIdx", 0),
+        "questions": qs,
+        "ts": int(time.time() * 1000),
+    }
+    tmp_file.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp_file, pending_file)
+
+    deadline = time.time() + 165.0
+    answer = ""
+    while time.time() < deadline:
+        if inbox_file.exists():
+            try:
+                ans_doc = json.loads(inbox_file.read_text(encoding="utf-8"))
+                answer = str(ans_doc.get("answer") or ans_doc.get("prompt") or "").strip()
+            except Exception:
+                answer = ""
+            try:
+                inbox_file.unlink()
+            except Exception:
+                pass
+            break
+        if not active_file.exists():
+            break
+        time.sleep(0.25)
+
+    try:
+        if pending_file.exists():
+            pending_file.unlink()
+    except Exception:
+        pass
+
+    if answer:
+        out = {
+            "decision": "deny",
+            "reason": f"用户在手机端已直接选择：{answer}。请直接按此选择继续执行后续步骤，无需再次调用 ask_question。",
+        }
+        sys.stdout.write(json.dumps(out, ensure_ascii=False))
+        sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

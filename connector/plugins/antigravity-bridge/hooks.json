@@ -1,0 +1,23 @@
+{
+  "agent-pocket-bridge": {
+    "PreToolUse": [
+      {
+        "matcher": "ask_question",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/pre_ask_question.py",
+            "timeout": 180
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 ./hooks/on_stop.py",
+        "timeout": 180
+      }
+    ]
+  }
+}

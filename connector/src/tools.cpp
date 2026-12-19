@@ -778,6 +778,12 @@ ActionResult CreateToolSession(const std::string& tool_id,
     if (r.exit_code == 0) {
       res.session_id = ExtractJsonStringField(r.stdout_text, "id");
       if (!res.session_id.empty()) {
+        // Activate Antigravity bridge hooks for this phone-initiated conversation.
+        std::string sess_dir = HomeDir() + "/.agent-pocket/agy-bridge/sessions";
+        std::error_code ec;
+        fs::create_directories(sess_dir, ec);
+        std::ofstream af(sess_dir + "/" + res.session_id + ".active");
+        af << "1\n";
         res.ok = true;
         res.reply_text = "已在 Antigravity 创建会话并启动执行（桌面侧边栏实时可见）";
         return res;
@@ -1007,8 +1013,47 @@ ActionResult SendToolMessage(const std::string& tool_id,
   }
 
   if (tool_id == "antigravity") {
-    // Public ConversationService has no append-to-existing RPC; handoff via a new conversation
-    // in the exact same projectId with the prior transcript path for full context continuity.
+    std::string bridge_root = HomeDir() + "/.agent-pocket/agy-bridge";
+    std::string pending_q = bridge_root + "/pending/" + session_id + ".question.json";
+    std::string pending_idle = bridge_root + "/pending/" + session_id + ".idle";
+    std::string inbox_dir = bridge_root + "/inbox";
+    std::error_code ec;
+
+    // 1. Live PreToolUse hook waiting for remote ask_question answer -> stay in SAME session!
+    if (!session_id.empty() && PathExists(pending_q)) {
+      fs::create_directories(inbox_dir, ec);
+      std::string tmp = inbox_dir + "/" + session_id + ".answer.json.tmp";
+      std::string dst = inbox_dir + "/" + session_id + ".answer.json";
+      {
+        std::ofstream out(tmp);
+        out << "{\"answer\":\"" << JsonEscape(prompt) << "\"}";
+      }
+      fs::rename(tmp, dst, ec);
+      res.ok = true;
+      res.mode = "hook_live_question";
+      res.session_id = session_id;
+      res.reply_text = "已将你的选择直接注入原 Antigravity 会话继续执行";
+      return res;
+    }
+
+    // 2. Live Stop hook holding active follow-up window -> stay in SAME session!
+    if (!session_id.empty() && PathExists(pending_idle)) {
+      fs::create_directories(inbox_dir, ec);
+      std::string tmp = inbox_dir + "/" + session_id + ".followup.json.tmp";
+      std::string dst = inbox_dir + "/" + session_id + ".followup.json";
+      {
+        std::ofstream out(tmp);
+        out << "{\"prompt\":\"" << JsonEscape(prompt) << "\"}";
+      }
+      fs::rename(tmp, dst, ec);
+      res.ok = true;
+      res.mode = "hook_live_continue";
+      res.session_id = session_id;
+      res.reply_text = "已将追问直接注入原 Antigravity 会话继续执行";
+      return res;
+    }
+
+    // 3. Fallback for historical/expired IDLE sessions: handoff in the exact same projectId.
     std::string orig_project_id;
     std::string ls_addr = GetEnvString("ANTIGRAVITY_LS_ADDRESS");
     std::string csrf = GetEnvString("ANTIGRAVITY_CSRF_TOKEN");

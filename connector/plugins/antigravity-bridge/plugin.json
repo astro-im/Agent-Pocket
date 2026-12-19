@@ -1,0 +1,5 @@
+{
+  "name": "agent-pocket-bridge",
+  "author": "Agent-Pocket",
+  "description": "In-session ask_question remote reply and active-window multi-turn continuation for Agent-Pocket phone sessions."
+}

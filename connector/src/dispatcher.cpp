@@ -313,10 +313,36 @@ bool ConnectorDispatcher::HandleIncoming(const IncomingCustomEvent& ev) {
               still_running = (st.stdout_text.find("RUN_STATE_RUNNING") != std::string::npos);
             }
 
-            // Detect pending ask_question options on the latest transcript line
+            // 1. Check live PreToolUse hook pending question first (supports remote in-session reply!)
+            std::string hook_q = HomeDir() + "/.agent-pocket/agy-bridge/pending/" +
+                                 res.session_id + ".question.json";
+            if (PathExists(hook_q)) {
+              std::ifstream qf(hook_q);
+              std::ostringstream qss;
+              qss << qf.rdbuf();
+              std::string qjson = Trim(qss.str());
+              if (!qjson.empty() && qjson != last_question_sig) {
+                last_question_sig = qjson;
+                emit("question.request",
+                     "{\"session_id\":\"" + JsonEscape(client_sid) +
+                         "\",\"tool\":\"antigravity\",\"runtime_session_id\":\"" +
+                         JsonEscape(res.session_id) +
+                         "\",\"can_reply_remotely\":true,\"data\":" + qjson + "}",
+                     true, true);
+              }
+            }
+
+            // If Stop hook is holding the active follow-up window, this turn is already complete!
+            std::string hook_idle = HomeDir() + "/.agent-pocket/agy-bridge/pending/" +
+                                    res.session_id + ".idle";
+            if (PathExists(hook_idle)) {
+              still_running = false;
+            }
+
+            // 2. Fallback: detect pending ask_question options on the latest transcript line
             std::string tr_path = HomeDir() + "/.gemini/antigravity/brain/" + res.session_id +
                                   "/.system_generated/logs/transcript.jsonl";
-            if (PathExists(tr_path)) {
+            if (last_question_sig.empty() && PathExists(tr_path)) {
               const char* py_q = R"(
 import json, sys
 p = sys.argv[1]
@@ -433,8 +459,8 @@ for tc in d.get("tool_calls") or []:
     std::thread([client_sid, tool, sid, cwd, prompt, mode, emit]() {
       // Snapshot previous assistant message before sending so we detect the new turn's reply.
       std::string prev_assistant;
-      if (tool == "dsh") {
-        auto before = ReadToolSession("dsh", sid, 6);
+      if (tool == "dsh" || tool == "antigravity") {
+        auto before = ReadToolSession(tool, sid, 6);
         for (auto it = before.rbegin(); it != before.rend(); ++it) {
           if (it->role == "assistant") {
             prev_assistant = it->text;
@@ -465,7 +491,7 @@ for tc in d.get("tool_calls") or []:
       if (tool == "antigravity") {
         std::string last_text;
         std::string last_question_sig;
-        int stable_ticks = 0;
+        bool is_in_session = (res.mode == "hook_live_question" || res.mode == "hook_live_continue");
         for (int tick = 0; tick < 80; ++tick) {
           std::this_thread::sleep_for(std::chrono::milliseconds(1500));
           bool still_running = false;
@@ -482,9 +508,33 @@ for tc in d.get("tool_calls") or []:
             still_running = (gr.stdout_text.find("RUN_STATE_RUNNING") != std::string::npos);
           }
 
+          std::string hook_q = HomeDir() + "/.agent-pocket/agy-bridge/pending/" +
+                               res.session_id + ".question.json";
+          if (PathExists(hook_q)) {
+            std::ifstream qf(hook_q);
+            std::ostringstream qss;
+            qss << qf.rdbuf();
+            std::string qjson = Trim(qss.str());
+            if (!qjson.empty() && qjson != last_question_sig) {
+              last_question_sig = qjson;
+              emit("question.request",
+                   "{\"session_id\":\"" + JsonEscape(client_sid) +
+                       "\",\"tool\":\"antigravity\",\"runtime_session_id\":\"" +
+                       JsonEscape(res.session_id) +
+                       "\",\"can_reply_remotely\":true,\"data\":" + qjson + "}",
+                   true, true);
+            }
+          }
+
+          std::string hook_idle = HomeDir() + "/.agent-pocket/agy-bridge/pending/" +
+                                  res.session_id + ".idle";
+          if (PathExists(hook_idle)) {
+            still_running = false;
+          }
+
           std::string tr_path = HomeDir() + "/.gemini/antigravity/brain/" + res.session_id +
                                 "/.system_generated/logs/transcript.jsonl";
-          if (PathExists(tr_path)) {
+          if (last_question_sig.empty() && PathExists(tr_path)) {
             const char* py_q = R"(
 import json, sys
 p = sys.argv[1]
@@ -526,9 +576,10 @@ for tc in d.get("tool_calls") or []:
               break;
             }
           }
-          if (!latest_assistant.empty() && latest_assistant != last_text) {
+          bool is_new_reply = !latest_assistant.empty() &&
+                              (!is_in_session || latest_assistant != prev_assistant);
+          if (is_new_reply && latest_assistant != last_text) {
             last_text = latest_assistant;
-            stable_ticks = 0;
             if (still_running) {
               emit("stream.delta",
                    "{\"session_id\":\"" + JsonEscape(client_sid) +
@@ -537,11 +588,9 @@ for tc in d.get("tool_calls") or []:
                        JsonEscape(last_text) + "\"}",
                    false, false);
             }
-          } else if (!last_text.empty()) {
-            ++stable_ticks;
           }
           if (!still_running && !last_text.empty()) break;
-          if (!last_question_sig.empty() && tick >= 2) break;
+          if (!last_question_sig.empty() && tick >= 1) break;
         }
         if (!last_text.empty() || last_question_sig.empty()) {
           std::string final_md =
