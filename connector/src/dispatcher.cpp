@@ -446,6 +446,7 @@ for tc in d.get("tool_calls") or []:
     std::string mode = ExtractJsonStringField(ev.custom_data, "mode");
     std::string to_uid = owner_user_id_;
     auto send_fn = send_fn_;
+    MarkPhoneActivity(tool, sid);
 
     auto emit = [to_uid, send_fn](const std::string& reply_kind,
                                   const std::string& payload,
@@ -779,6 +780,141 @@ for tc in d.get("tool_calls") or []:
   }
 
   return false;
+}
+
+void ConnectorDispatcher::MarkPhoneActivity(const std::string& tool, const std::string& sid) {
+  if (tool.empty() || sid.empty()) return;
+  std::lock_guard<std::mutex> lk(watch_mu_);
+  phone_recent_sec_[tool + ":" + sid] = NowSec();
+}
+
+void ConnectorDispatcher::PollDesktopActivity() {
+  if (!IsPaired() || revoked_) return;
+
+  auto sessions = ListToolSessions("all", 5);
+
+  std::lock_guard<std::mutex> lk(watch_mu_);
+  if (!watcher_initialized_) {
+    for (const auto& s : sessions) {
+      std::string k = s.tool_id + ":" + s.session_id;
+      watch_updated_[k] = s.updated_at;
+      watch_status_[k] = s.status;
+    }
+    watcher_initialized_ = true;
+    return;
+  }
+
+  auto projects = ListToolProjects("all");
+  auto resolve_project = [&](const SessionSummary& s, std::string* out_name, std::string* out_path) {
+    *out_name = s.project_path;
+    *out_path = s.project_path;
+    for (const auto& p : projects) {
+      if (p.tool_id == s.tool_id &&
+          (p.id == s.project_path || p.path == s.project_path ||
+           (!p.name.empty() && s.project_path.find(p.name) != std::string::npos))) {
+        *out_name = p.name;
+        if (!p.path.empty()) *out_path = p.path;
+        break;
+      }
+    }
+    if (*out_name == "outside-of-project") *out_name = "未归属项目";
+  };
+
+  int64_t now = NowSec();
+  for (const auto& s : sessions) {
+    std::string k = s.tool_id + ":" + s.session_id;
+    auto pit = phone_recent_sec_.find(k);
+    bool phone_active = (pit != phone_recent_sec_.end() && (now - pit->second) < 20);
+
+    bool is_new = (watch_updated_.find(k) == watch_updated_.end());
+    bool updated_changed = (!is_new && watch_updated_[k] != s.updated_at);
+    bool finished_running = (!is_new && watch_status_[k] == "RUN_STATE_RUNNING" &&
+                             s.status != "RUN_STATE_RUNNING");
+
+    watch_updated_[k] = s.updated_at;
+    watch_status_[k] = s.status;
+
+    if (phone_active) continue;
+    if (!is_new && !updated_changed && !finished_running) continue;
+
+    // Also skip active phone-hook Antigravity sessions (already streamed by dispatcher).
+    if (s.tool_id == "antigravity" &&
+        PathExists(HomeDir() + "/.agent-pocket/agy-bridge/sessions/" + s.session_id + ".active")) {
+      continue;
+    }
+
+    std::string proj_name, proj_path;
+    resolve_project(s, &proj_name, &proj_path);
+    std::string custom_title = GetCustomSessionTitle(s.tool_id, s.session_id);
+    std::string eff_title = custom_title.empty() ? s.title : custom_title;
+    std::string client_sid = "r_" + s.tool_id + "_" + s.session_id;
+
+    // 1. Check if an Antigravity desktop session just paused on ask_question
+    if (s.tool_id == "antigravity") {
+      std::string tr_path = HomeDir() + "/.gemini/antigravity/brain/" + s.session_id +
+                            "/.system_generated/logs/transcript.jsonl";
+      if (PathExists(tr_path)) {
+        const char* py_q = R"(
+import json, sys
+p = sys.argv[1]
+last = ""
+with open(p) as f:
+    for line in f:
+        if line.strip():
+            last = line
+if not last:
+    raise SystemExit(0)
+d = json.loads(last)
+for tc in d.get("tool_calls") or []:
+    if tc.get("name") == "ask_question":
+        raw = (tc.get("args") or {}).get("questions", "[]")
+        qs = json.loads(raw) if isinstance(raw, str) else raw
+        if qs:
+            print(json.dumps({"step": d.get("step_index", 0), "questions": qs}, ensure_ascii=False))
+            break
+)";
+        auto qr = RunCommand(
+            std::string("python3 -c ") + ShellQuote(py_q) + " " + ShellQuote(tr_path), "", 3000);
+        std::string qjson = Trim(qr.stdout_text);
+        if (!qjson.empty() && qjson != watch_last_question_[k]) {
+          watch_last_question_[k] = qjson;
+          SendReply(owner_user_id_, "question.request",
+                    "{\"session_id\":\"" + JsonEscape(client_sid) +
+                        "\",\"tool\":\"antigravity\",\"runtime_session_id\":\"" +
+                        JsonEscape(s.session_id) +
+                        "\",\"title\":\"" + JsonEscape(eff_title) +
+                        "\",\"project_name\":\"" + JsonEscape(proj_name) +
+                        "\",\"project_path\":\"" + JsonEscape(proj_path) +
+                        "\",\"can_reply_remotely\":false,\"data\":" + qjson + "}",
+                    true, true);
+          continue;
+        }
+      }
+    }
+
+    // 2. Check for new assistant reply on desktop
+    auto msgs = ReadToolSession(s.tool_id, s.session_id, 4);
+    std::string latest_assistant;
+    for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) {
+      if (it->role == "assistant" && !it->text.empty()) {
+        latest_assistant = it->text;
+        break;
+      }
+    }
+    if (!latest_assistant.empty() && latest_assistant != watch_last_reply_[k]) {
+      watch_last_reply_[k] = latest_assistant;
+      SendReply(owner_user_id_, "session.notify",
+                "{\"session_id\":\"" + JsonEscape(client_sid) +
+                    "\",\"tool_id\":\"" + JsonEscape(s.tool_id) +
+                    "\",\"runtime_session_id\":\"" + JsonEscape(s.session_id) +
+                    "\",\"title\":\"" + JsonEscape(eff_title) +
+                    "\",\"project_name\":\"" + JsonEscape(proj_name) +
+                    "\",\"project_path\":\"" + JsonEscape(proj_path) +
+                    "\",\"updated_at\":\"" + JsonEscape(s.updated_at) +
+                    "\",\"markdown\":\"" + JsonEscape(latest_assistant) + "\"}",
+                true, true);
+    }
+  }
 }
 
 }  // namespace agent_pocket

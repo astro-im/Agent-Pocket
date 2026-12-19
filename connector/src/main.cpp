@@ -320,10 +320,21 @@ int main(int argc, char** argv) {
 
     ::signal(SIGINT, OnSignal);
     ::signal(SIGTERM, OnSignal);
-    std::cout << "  ✓ 后台中转监听运行中（按 Ctrl+C 退出）...\n" << std::flush;
+    std::cout << "  ✓ 后台中转监听运行中（含电脑端新消息监控 · 按 Ctrl+C 退出）...\n" << std::flush;
+    std::thread watcher_thread([&]() {
+      int ticks = 0;
+      while (!g_stop_requested.load()) {
+        if (ticks % 20 == 0) {
+          dispatcher.PollDesktopActivity();
+        }
+        ++ticks;
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      }
+    });
     while (!g_stop_requested.load()) {
       std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
+    if (watcher_thread.joinable()) watcher_thread.join();
     relay.Shutdown();
     return 0;
   }

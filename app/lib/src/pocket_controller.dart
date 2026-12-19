@@ -329,7 +329,7 @@ class PocketController extends ChangeNotifier {
     }
   }
 
-  PocketSession? _findSession(Map<String, dynamic> payload) {
+  PocketSession? _findSessionExact(Map<String, dynamic> payload) {
     final sid = (payload['session_id'] ?? '').toString();
     final rsid = (payload['runtime_session_id'] ?? '').toString();
     if (sid.isNotEmpty) {
@@ -342,7 +342,11 @@ class PocketController extends ChangeNotifier {
         if (s.runtimeSessionId == rsid) return s;
       }
     }
-    return activeSession;
+    return null;
+  }
+
+  PocketSession? _findSession(Map<String, dynamic> payload) {
+    return _findSessionExact(payload) ?? activeSession;
   }
 
   Future<PocketSession?> createSession({
@@ -684,8 +688,64 @@ class PocketController extends ChangeNotifier {
       return;
     }
 
+    if (kind == 'session.notify' && ev.senderUserId == pairedNodeUid) {
+      final tool = (payload['tool_id'] ?? payload['tool'] ?? '').toString();
+      final rsid = (payload['runtime_session_id'] ?? '').toString();
+      final md = (payload['markdown'] ?? '').toString();
+      if (tool.isNotEmpty && rsid.isNotEmpty) {
+        var target = _findSessionExact(payload);
+        if (target == null) {
+          final title = (payload['title'] ?? rsid).toString();
+          final pName = (payload['project_name'] ?? tool).toString();
+          final pPath = (payload['project_path'] ?? '').toString();
+          target = PocketSession(
+            localId: 'r_${tool}_$rsid',
+            runtimeSessionId: rsid,
+            toolId: tool,
+            projectName: pName.isNotEmpty ? pName : tool,
+            cwd: pPath,
+            title: title,
+            updatedAt: '刚刚',
+          );
+          sessions.insert(0, target);
+        }
+        target.running = false;
+        if (md.isNotEmpty && target.messages.isNotEmpty) {
+          ChatEntry? lastAssistant;
+          for (int i = target.messages.length - 1; i >= 0; --i) {
+            if (target.messages[i].kind == MessageKind.assistant) {
+              lastAssistant = target.messages[i];
+              break;
+            }
+          }
+          if (lastAssistant == null || lastAssistant.text != md) {
+            target.messages.add(ChatEntry(kind: MessageKind.assistant, text: md));
+          }
+        }
+        _notifyNewReply(target, md.isEmpty ? '电脑端会话有新进展' : md);
+        notifyListeners();
+      }
+      return;
+    }
+
     if (kind == 'question.request' && ev.senderUserId == pairedNodeUid) {
-      final target = _findSession(payload);
+      var target = _findSessionExact(payload) ?? _findSession(payload);
+      if (target == null) {
+        final tool = (payload['tool'] ?? 'antigravity').toString();
+        final rsid = (payload['runtime_session_id'] ?? '').toString();
+        if (rsid.isNotEmpty) {
+          target = PocketSession(
+            localId: 'r_${tool}_$rsid',
+            runtimeSessionId: rsid,
+            toolId: tool,
+            projectName: (payload['project_name'] ?? tool).toString(),
+            cwd: (payload['project_path'] ?? '').toString(),
+            title: (payload['title'] ?? rsid).toString(),
+            updatedAt: '刚刚',
+          );
+          sessions.insert(0, target);
+        }
+      }
       final canReply = payload['can_reply_remotely'] != false;
       final dataObj = payload['data'];
       if (target != null && dataObj is Map<String, dynamic>) {

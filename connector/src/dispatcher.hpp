@@ -3,7 +3,9 @@
 #include "relay_client.hpp"
 
 #include <functional>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace agent_pocket {
@@ -29,12 +31,17 @@ class ConnectorDispatcher {
   // Returns true if accepted & routed, false if dropped (unauthorized / duplicate / invalid).
   bool HandleIncoming(const IncomingCustomEvent& ev);
 
+  // Polls desktop tool sessions and pushes session.notify / question.request when desktop-initiated
+  // tasks finish or pause on ask_question. Safe to call periodically from a background thread.
+  void PollDesktopActivity();
+
   bool IsPaired() const { return !owner_user_id_.empty(); }
   bool IsRevoked() const { return revoked_; }
   const std::string& OwnerUserId() const { return owner_user_id_; }
   const PairingCode& ActivePairingCode() const { return pairing_; }
 
  private:
+  void MarkPhoneActivity(const std::string& tool, const std::string& sid);
   void LoadOwnerState();
   void SaveOwnerState() const;
   void ClearOwnerState();
@@ -53,6 +60,15 @@ class ConnectorDispatcher {
   std::unordered_set<std::string> seen_cmd_ids_;
   SendFn send_fn_;
   ShutdownFn on_revoke_shutdown_;
+
+  // Desktop activity watcher state
+  std::mutex watch_mu_;
+  bool watcher_initialized_ = false;
+  std::unordered_map<std::string, std::string> watch_updated_;
+  std::unordered_map<std::string, std::string> watch_status_;
+  std::unordered_map<std::string, std::string> watch_last_reply_;
+  std::unordered_map<std::string, std::string> watch_last_question_;
+  std::unordered_map<std::string, int64_t> phone_recent_sec_;
 };
 
 }  // namespace agent_pocket
