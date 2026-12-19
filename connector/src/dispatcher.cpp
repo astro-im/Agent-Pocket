@@ -330,6 +330,10 @@ for tc in d.get("tool_calls") or []:
           if (!latest_assistant.empty() && latest_assistant != last_text) {
             last_text = latest_assistant;
             stable_ticks = 0;
+            // Only emit stream.delta while still running; if already idle, break and emit stream.final once.
+            if (tool == "antigravity" && !still_running) {
+              break;
+            }
             emit("stream.delta",
                  "{\"session_id\":\"" + JsonEscape(client_sid) +
                      "\",\"tool\":\"" + JsonEscape(tool) +

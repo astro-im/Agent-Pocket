@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import 'src/pocket_controller.dart';
 
@@ -575,14 +576,47 @@ class _SessionDetailPageState extends State<_SessionDetailPage> {
                               ? Border.all(color: isErr ? Colors.redAccent : Colors.white12)
                               : null,
                         ),
-                        child: SelectableText(
-                          m.streaming ? '${m.text}\n▋' : m.text,
-                          style: TextStyle(
-                            fontFamily: isCli ? 'Menlo' : null,
-                            fontSize: isCli ? 12 : 14,
-                            color: isErr ? const Color(0xFFFFB4B4) : Colors.white,
-                          ),
-                        ),
+                        child: m.kind == MessageKind.assistant
+                            ? MarkdownBody(
+                                data: m.streaming ? '${m.text} ▋' : m.text,
+                                selectable: true,
+                                styleSheet: MarkdownStyleSheet(
+                                  p: const TextStyle(fontSize: 14, height: 1.5, color: Colors.white),
+                                  h1: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: Colors.white),
+                                  h2: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: Colors.white),
+                                  h3: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Colors.white),
+                                  strong: const TextStyle(fontWeight: FontWeight.w700, color: Colors.white),
+                                  listBullet: const TextStyle(fontSize: 14, color: Colors.white70),
+                                  code: const TextStyle(
+                                    fontFamily: 'Menlo',
+                                    fontSize: 12.5,
+                                    color: Color(0xFFA5B4FC),
+                                    backgroundColor: Color(0xFF10131C),
+                                  ),
+                                  codeblockDecoration: BoxDecoration(
+                                    color: const Color(0xFF10131C),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(color: Colors.white12),
+                                  ),
+                                  codeblockPadding: const EdgeInsets.all(10),
+                                  blockquoteDecoration: const BoxDecoration(
+                                    border: Border(left: BorderSide(color: Color(0xFF6366F1), width: 3)),
+                                  ),
+                                  blockquotePadding: const EdgeInsets.only(left: 10),
+                                  a: const TextStyle(
+                                    color: Color(0xFF818CF8),
+                                    decoration: TextDecoration.underline,
+                                  ),
+                                ),
+                              )
+                            : SelectableText(
+                                m.text,
+                                style: TextStyle(
+                                  fontFamily: isCli ? 'Menlo' : null,
+                                  fontSize: isCli ? 12 : 14,
+                                  color: isErr ? const Color(0xFFFFB4B4) : Colors.white,
+                                ),
+                              ),
                       ),
                     );
                   },

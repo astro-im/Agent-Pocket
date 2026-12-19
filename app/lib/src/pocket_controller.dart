@@ -129,6 +129,7 @@ class PocketController extends ChangeNotifier {
 
   String? _pendingPairUid;
   String? _pendingPairCode;
+  final Set<String> _seenMessageKeys = {};
 
   bool get isPaired => pairedNodeUid != null && pairedNodeUid!.isNotEmpty;
 
@@ -374,6 +375,14 @@ class PocketController extends ChangeNotifier {
 
   void _onIncomingCustom(CustomMessageEvent ev) async {
     if (ev.senderUserId == phoneUid) return;
+    final dedupKey = ev.messageId.isNotEmpty
+        ? ev.messageId
+        : (ev.serverSeq > 0 ? '${ev.senderUserId}:${ev.serverSeq}' : '');
+    if (dedupKey.isNotEmpty) {
+      if (_seenMessageKeys.contains(dedupKey)) return;
+      if (_seenMessageKeys.length > 2048) _seenMessageKeys.clear();
+      _seenMessageKeys.add(dedupKey);
+    }
     Map<String, dynamic> data;
     try {
       data = jsonDecode(ev.customData) as Map<String, dynamic>;
@@ -447,8 +456,15 @@ class PocketController extends ChangeNotifier {
       final sid = (payload['runtime_session_id'] ?? '').toString();
       if (target != null && md.isNotEmpty) {
         if (sid.isNotEmpty) target.runtimeSessionId = sid;
-        if (target.messages.isNotEmpty && target.messages.last.streaming) {
-          target.messages.last.text = md;
+        ChatEntry? streamingEntry;
+        for (int i = target.messages.length - 1; i >= 0; --i) {
+          if (target.messages[i].streaming) {
+            streamingEntry = target.messages[i];
+            break;
+          }
+        }
+        if (streamingEntry != null) {
+          streamingEntry.text = md;
         } else {
           target.messages.add(ChatEntry(
             kind: MessageKind.assistant,
@@ -468,11 +484,28 @@ class PocketController extends ChangeNotifier {
       if (target != null) {
         if (sid.isNotEmpty) target.runtimeSessionId = sid;
         target.running = false;
-        if (target.messages.isNotEmpty && target.messages.last.streaming) {
-          target.messages.last.text = md;
-          target.messages.last.streaming = false;
+        ChatEntry? streamingEntry;
+        for (int i = target.messages.length - 1; i >= 0; --i) {
+          if (target.messages[i].streaming) {
+            streamingEntry = target.messages[i];
+            break;
+          }
+        }
+        if (streamingEntry != null) {
+          streamingEntry.text = md;
+          streamingEntry.streaming = false;
         } else {
-          target.messages.add(ChatEntry(kind: MessageKind.assistant, text: md));
+          // Avoid duplicate assistant bubble if identical text was just appended
+          ChatEntry? lastAssistant;
+          for (int i = target.messages.length - 1; i >= 0; --i) {
+            if (target.messages[i].kind == MessageKind.assistant) {
+              lastAssistant = target.messages[i];
+              break;
+            }
+          }
+          if (lastAssistant == null || lastAssistant.text != md) {
+            target.messages.add(ChatEntry(kind: MessageKind.assistant, text: md));
+          }
         }
         notifyListeners();
       }
