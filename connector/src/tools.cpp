@@ -16,6 +16,39 @@ namespace {
 constexpr const char* kDshCliPath =
     "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh";
 
+struct DshBridgeEndpoint {
+  bool alive = false;
+  int port = 0;
+  std::string token;
+};
+
+DshBridgeEndpoint ProbeDshDesktopBridge() {
+  DshBridgeEndpoint ep;
+  std::string state_path = HomeDir() + "/.agent-pocket/dsh-bridge.json";
+  std::ifstream in(state_path);
+  if (!in.is_open()) return ep;
+  std::stringstream buf;
+  buf << in.rdbuf();
+  std::string json = buf.str();
+  ep.token = ExtractJsonStringField(json, "token");
+  size_t ppos = json.find("\"port\"");
+  if (ppos != std::string::npos) {
+    size_t colon = json.find(':', ppos);
+    if (colon != std::string::npos) {
+      ep.port = std::atoi(json.c_str() + colon + 1);
+    }
+  }
+  if (ep.port <= 0 || ep.token.empty()) return ep;
+  std::string cmd = "curl -sS --max-time 2 -H " +
+                    ShellQuote("x-agent-pocket-token: " + ep.token) + " " +
+                    ShellQuote("http://127.0.0.1:" + std::to_string(ep.port) + "/health");
+  auto r = RunCommand(cmd, "", 2500);
+  if (r.exit_code == 0 && r.stdout_text.find("\"ok\":true") != std::string::npos) {
+    ep.alive = true;
+  }
+  return ep;
+}
+
 std::string FindCursorAgentBin() {
   std::string local_agent = HomeDir() + "/.local/bin/agent";
   if (IsExecutable(local_agent)) return local_agent;
@@ -227,6 +260,14 @@ ToolCheckResult CheckDsh() {
 
   bool has_api_key = !GetEnvString("DEEPSEEK_API_KEY").empty();
   bool has_desktop_cred = PathExists(dsh_dir + "/.credentials.yaml");
+  auto bridge = ProbeDshDesktopBridge();
+
+  if (bridge.alive) {
+    r.state = ToolState::kReady;
+    r.mode = "desktop_live";
+    r.detail = "DSH 桌面桥接插件在线（免 Key 复用桌面账号 · 侧边栏实时联动）";
+    return r;
+  }
 
   if (has_cli && has_api_key) {
     r.state = ToolState::kReady;
@@ -237,8 +278,8 @@ ToolCheckResult CheckDsh() {
   r.state = ToolState::kNeedsSetup;
   if (has_desktop_cred) {
     r.mode = "desktop_live";
-    r.detail = "已登录 DSH 桌面账号（免配 API Key；headless 因 profile 隔离无法复用桌面账号，需装 desktop 桥接插件）";
-    r.fix_hint = "后续通过官方命令装入桌面桥接插件即可免 Key 联动: dsh plugin --profile desktop add <agent-pocket-dsh>";
+    r.detail = "已登录 DSH 桌面账号（免配 API Key；装入 desktop 桥接插件并重启 DSH 即可联动）";
+    r.fix_hint = "执行: \"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh\" plugin --profile desktop add /Users/dylan/workspace/Agent-Pocket/connector/plugins/dsh-bridge";
   } else {
     r.detail = "已发现 DSH，待登录账号";
     r.fix_hint = "打开 DeepSeek Harness.app 完成账号登录";
@@ -594,6 +635,27 @@ ActionResult CreateToolSession(const std::string& tool_id,
   }
 
   if (tool_id == "dsh") {
+    auto bridge = ProbeDshDesktopBridge();
+    if (bridge.alive) {
+      res.mode = "desktop_live";
+      std::string body = "{\"cwd\":\"" + JsonEscape(cwd) + "\",\"prompt\":\"" +
+                         JsonEscape(prompt) + "\"}";
+      std::string cmd = "curl -sS --max-time 15 -X POST -H 'Content-Type: application/json' -H " +
+                        ShellQuote("x-agent-pocket-token: " + bridge.token) + " -d " +
+                        ShellQuote(body) + " " +
+                        ShellQuote("http://127.0.0.1:" + std::to_string(bridge.port) + "/create");
+      auto r = RunCommand(cmd, cwd, 16000);
+      res.session_id = ExtractJsonStringField(r.stdout_text, "sessionId");
+      if (r.exit_code == 0 && r.stdout_text.find("\"ok\":true") != std::string::npos &&
+          !res.session_id.empty()) {
+        res.ok = true;
+        res.reply_text = "已通过 DSH 桌面桥接插件创建并启动会话（免 Key · 桌面侧边栏实时可见）";
+        return res;
+      }
+      res.error_code = "BRIDGE_CREATE_FAILED";
+      res.error_message = Trim(r.stdout_text + " " + r.stderr_text);
+      return res;
+    }
     res.mode = "cli_native";
     if (!IsExecutable(kDshCliPath)) {
       res.error_code = "TOOL_NOT_READY";
@@ -694,6 +756,25 @@ ActionResult SendToolMessage(const std::string& tool_id,
   }
 
   if (tool_id == "dsh") {
+    auto bridge = ProbeDshDesktopBridge();
+    if (bridge.alive) {
+      res.mode = "desktop_live";
+      std::string body = "{\"sessionId\":\"" + JsonEscape(session_id) + "\",\"prompt\":\"" +
+                         JsonEscape(prompt) + "\"}";
+      std::string cmd = "curl -sS --max-time 15 -X POST -H 'Content-Type: application/json' -H " +
+                        ShellQuote("x-agent-pocket-token: " + bridge.token) + " -d " +
+                        ShellQuote(body) + " " +
+                        ShellQuote("http://127.0.0.1:" + std::to_string(bridge.port) + "/prompt");
+      auto r = RunCommand(cmd, cwd, 16000);
+      if (r.exit_code == 0 && r.stdout_text.find("\"ok\":true") != std::string::npos) {
+        res.ok = true;
+        res.reply_text = "已通过 DSH 桌面桥接插件向会话发送消息（免 Key · 桌面实时可见）";
+        return res;
+      }
+      res.error_code = "BRIDGE_PROMPT_FAILED";
+      res.error_message = Trim(r.stdout_text + " " + r.stderr_text);
+      return res;
+    }
     res.mode = "cli_native";
     std::string cmd = std::string(ShellQuote(kDshCliPath)) +
                       " headless --json --approval-policy never --session-id " +

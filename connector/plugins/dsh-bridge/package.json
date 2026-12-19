@@ -1,0 +1,13 @@
+{
+  "name": "@agent-pocket/dsh-bridge",
+  "version": "0.1.0",
+  "description": "Agent-Pocket local desktop bridge plugin for DeepSeek Harness (reuses signed-in desktop account and syncs sidebar live)",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs"
+  },
+  "dsh": {
+    "bundle": "./bundle.yml"
+  }
+}
