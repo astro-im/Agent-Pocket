@@ -652,19 +652,32 @@ std::vector<SessionMessage> ReadToolSession(const std::string& tool_id,
       }
     }
   } else if (tool_id == "codex") {
-    std::string path = FindSessionFileByPrefix(HomeDir() + "/.codex/sessions", session_id, ".jsonl");
-    std::ifstream in(path);
-    std::string line;
-    while (std::getline(in, line)) {
-      if (line.find("\"type\":\"task_complete\"") != std::string::npos) {
-        push_trimmed("assistant", ExtractJsonStringField(line, "last_agent_message"));
-      } else if (line.find("\"role\":\"user\"") != std::string::npos &&
-                 line.find("\"input_text\"") != std::string::npos) {
-        std::string t = ExtractJsonStringField(line, "text");
-        if (t.find("<environment_context>") == std::string::npos &&
-            t.find("# AGENTS.md instructions") == std::string::npos) {
-          push_trimmed("user", t);
+    auto parse_codex_stream = [&](std::istream& in) {
+      std::string line;
+      while (std::getline(in, line)) {
+        if (line.find("\"type\":\"task_complete\"") != std::string::npos) {
+          push_trimmed("assistant", ExtractJsonStringField(line, "last_agent_message"));
+        } else if (line.find("\"role\":\"user\"") != std::string::npos &&
+                   line.find("\"input_text\"") != std::string::npos) {
+          std::string t = ExtractJsonStringField(line, "text");
+          if (t.find("<environment_context>") == std::string::npos &&
+              t.find("# AGENTS.md instructions") == std::string::npos) {
+            push_trimmed("user", t);
+          }
         }
+      }
+    };
+    std::string path = FindSessionFileByPrefix(HomeDir() + "/.codex/sessions", session_id, ".jsonl");
+    if (!path.empty()) {
+      std::ifstream in(path);
+      parse_codex_stream(in);
+    } else {
+      std::string zpath =
+          FindSessionFileByPrefix(HomeDir() + "/.codex/sessions", session_id, ".jsonl.zst");
+      if (!zpath.empty()) {
+        auto r = RunCommand("zstd -dc " + ShellQuote(zpath), "", 8000);
+        std::istringstream iss(r.stdout_text);
+        parse_codex_stream(iss);
       }
     }
   } else if (tool_id == "dsh") {

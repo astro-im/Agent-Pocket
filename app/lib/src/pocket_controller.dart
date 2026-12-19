@@ -583,6 +583,8 @@ class PocketController extends ChangeNotifier {
       final canReply = payload['can_reply_remotely'] != false;
       final dataObj = payload['data'];
       if (target != null && dataObj is Map<String, dynamic>) {
+        target.running = false;
+        target.loadingHistory = false;
         final qs = dataObj['questions'];
         if (qs is List && qs.isNotEmpty) {
           for (final item in qs) {
@@ -591,12 +593,17 @@ class PocketController extends ChangeNotifier {
               final opts = (item['options'] is List)
                   ? (item['options'] as List).map((e) => e.toString()).toList()
                   : <String>[];
-              target.messages.add(ChatEntry(
-                kind: MessageKind.question,
-                text: qText,
-                options: opts,
-                canReplyRemotely: canReply,
-              ));
+              final dup = target.messages.any(
+                (m) => m.kind == MessageKind.question && m.text == qText,
+              );
+              if (!dup) {
+                target.messages.add(ChatEntry(
+                  kind: MessageKind.question,
+                  text: qText,
+                  options: opts,
+                  canReplyRemotely: canReply,
+                ));
+              }
             }
           }
           notifyListeners();

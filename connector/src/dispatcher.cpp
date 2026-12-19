@@ -525,7 +525,44 @@ for tc in d.get("tool_calls") or []:
          << JsonEscape(msgs[i].text) << "\"}";
     }
     os << "]}";
-    SendReply(owner_user_id_, "session.history", os.str(), true, false);
+    SendReply(owner_user_id_, "session.history", os.str(), true, true);
+
+    if (tool == "antigravity" && !sid.empty()) {
+      std::string tr_path = HomeDir() + "/.gemini/antigravity/brain/" + sid +
+                            "/.system_generated/logs/transcript.jsonl";
+      if (PathExists(tr_path)) {
+        const char* py_q = R"(
+import json, sys
+p = sys.argv[1]
+last = ""
+with open(p) as f:
+    for line in f:
+        if line.strip():
+            last = line
+if not last:
+    raise SystemExit(0)
+d = json.loads(last)
+for tc in d.get("tool_calls") or []:
+    if tc.get("name") == "ask_question":
+        raw = (tc.get("args") or {}).get("questions", "[]")
+        qs = json.loads(raw) if isinstance(raw, str) else raw
+        if qs:
+            print(json.dumps({"step": d.get("step_index", 0), "questions": qs}, ensure_ascii=False))
+            break
+)";
+        auto qr = RunCommand(
+            std::string("python3 -c ") + ShellQuote(py_q) + " " + ShellQuote(tr_path), "", 3000);
+        std::string qjson = Trim(qr.stdout_text);
+        if (!qjson.empty()) {
+          SendReply(owner_user_id_, "question.request",
+                    "{\"session_id\":\"" + JsonEscape(client_sid) +
+                        "\",\"tool\":\"antigravity\",\"runtime_session_id\":\"" +
+                        JsonEscape(sid) +
+                        "\",\"can_reply_remotely\":false,\"data\":" + qjson + "}",
+                    true, true);
+        }
+      }
+    }
     return true;
   }
 
