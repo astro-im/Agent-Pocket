@@ -3,18 +3,49 @@
 #include "shell_util.hpp"
 #include "tools.hpp"
 
+#include <signal.h>
 #include <sys/stat.h>
 
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace fs = std::filesystem;
 using namespace agent_pocket;
 
 namespace {
+
+std::atomic<bool> g_stop_requested{false};
+
+void OnSignal(int) {
+  g_stop_requested.store(true);
+}
+
+std::unordered_map<std::string, std::string> LoadDotEnv(const std::string& path) {
+  std::unordered_map<std::string, std::string> kv;
+  std::ifstream in(path);
+  std::string line;
+  while (std::getline(in, line)) {
+    std::string t = Trim(line);
+    if (t.empty() || t[0] == '#') continue;
+    size_t eq = t.find('=');
+    if (eq == std::string::npos) continue;
+    std::string k = Trim(t.substr(0, eq));
+    std::string v = Trim(t.substr(eq + 1));
+    if (v.size() >= 2 && ((v.front() == '"' && v.back() == '"') ||
+                          (v.front() == '\'' && v.back() == '\''))) {
+      v = v.substr(1, v.size() - 2);
+    }
+    kv[k] = v;
+  }
+  return kv;
+}
 
 void PrintUsage() {
   std::cout
@@ -181,32 +212,49 @@ int main(int argc, char** argv) {
   }
 
   if (cmd == "up") {
+    bool run_once = false;
+    for (int i = 2; i < argc; ++i) {
+      if (std::string("--once") == argv[i]) run_once = true;
+    }
+
     std::cout << "\n  Agent-Pocket Connector v0.1.0 (C++ · im_net_sdk "
               << RelayClient::SdkVersion() << ")\n";
     auto results = RunFourToolDoctor();
     int ready = PrintDoctorReport(results);
 
-    auto pair = RelayClient::GeneratePairingCode();
-    std::cout << "\n  [2/2] 连接手机（已就绪 " << ready
-              << " 款工具可立即使用，其余补齐后自动热生效）\n";
-    std::cout << "    配对码  " << pair.Formatted()
-              << "     10 分钟后失效（错 3 次或超时自动换新码）\n";
-    std::cout << "    配对页  pocket.astro/pair（非 TTY / Agent 窗口直接复制上面配对码粘贴）\n";
+    std::string state_dir = HomeDir() + "/.agent-pocket";
+    std::error_code ec;
+    fs::create_directories(state_dir + "/sdk_data", ec);
+    ::chmod(state_dir.c_str(), 0700);
 
-    std::string app_id = ArgValue(argc, argv, "--app-id", GetEnvString("AGENT_POCKET_APP_ID"));
-    std::string secret = ArgValue(argc, argv, "--secret", GetEnvString("AGENT_POCKET_CLIENT_SECRET"));
-    std::string nav = ArgValue(argc, argv, "--nav", GetEnvString("AGENT_POCKET_NAV_URL"));
+    auto dotenv = LoadDotEnv(state_dir + "/.env");
+    auto get_cfg = [&](const std::string& flag, const char* env_key) {
+      std::string v = ArgValue(argc, argv, flag, GetEnvString(env_key));
+      if (v.empty()) {
+        auto it = dotenv.find(env_key);
+        if (it != dotenv.end()) v = it->second;
+      }
+      return v;
+    };
+
+    std::string app_id = get_cfg("--app-id", "AGENT_POCKET_APP_ID");
+    std::string secret = get_cfg("--secret", "AGENT_POCKET_CLIENT_SECRET");
+    std::string nav = get_cfg("--nav", "AGENT_POCKET_NAV_URL");
 
     if (app_id.empty() || secret.empty() || nav.empty()) {
-      std::cout << "\n  [提示] 尚未传入中转租户配置（--app-id / --secret / --nav），当前仅完成本机引导自检。\n"
-                << "         在 im-admin 开通独立 app_id 租户后，运行：\n"
-                << "         agent-pocket up --app-id POCKET01 --secret <secret> --nav https://<nav-host>\n\n";
+      auto pair = RelayClient::GeneratePairingCode();
+      std::cout << "\n  [2/2] 连接手机（已就绪 " << ready
+                << " 款工具可立即使用，其余补齐后自动热生效）\n";
+      std::cout << "    配对码  " << pair.Formatted()
+                << "     10 分钟后失效（错 3 次或超时自动换新码）\n";
+      std::cout << "    配对页  pocket.astro/pair（非 TTY / Agent 窗口直接复制上面配对码粘贴）\n";
+      std::cout << "\n  [提示] 尚未配置 ~/.agent-pocket/.env（AGENT_POCKET_APP_ID / CLIENT_SECRET / NAV_URL），当前仅完成本机自检。\n\n";
       return 0;
     }
 
     RelayConfig cfg;
-    cfg.storage_dir = HomeDir() + "/.agent-pocket/sdk_data";
-    cfg.environment = "dev";
+    cfg.storage_dir = state_dir + "/sdk_data";
+    cfg.environment = "prod";
     cfg.app_id = app_id;
     cfg.client_secret = secret;
     cfg.nav_type = (nav.rfind("http", 0) == 0) ? "http" : "tcp";
@@ -214,7 +262,27 @@ int main(int argc, char** argv) {
     cfg.nav_port = 0;
 
     RelayClient relay;
-    std::string state_dir = HomeDir() + "/.agent-pocket";
+    ConnectorDispatcher* active_dispatcher = nullptr;
+    std::string err;
+    if (!relay.Initialize(
+            cfg,
+            [&](const IncomingCustomEvent& ev) {
+              if (active_dispatcher) active_dispatcher->HandleIncoming(ev);
+            },
+            &err)) {
+      std::cerr << "\n  ✗ IM 中转层初始化失败: " << err << "\n";
+      return 1;
+    }
+
+    std::cout << "\n  [2/2] 正在连接 Astro IM 中转服务（app_id=" << app_id
+              << ", nav=" << nav << "）...\n";
+    std::string endpoint_uid;
+    if (!relay.ConnectAndAuthenticate(state_dir, &endpoint_uid, &err)) {
+      std::cerr << "  ✗ 连接/登录中转服务失败: " << err << "\n";
+      return 1;
+    }
+
+    auto pair = RelayClient::GeneratePairingCode(endpoint_uid);
     ConnectorDispatcher dispatcher(
         state_dir,
         pair,
@@ -224,20 +292,32 @@ int main(int argc, char** argv) {
         },
         [&]() {
           std::cout << "\n  ✓ 收到主人 pair.revoke 指令：已清空绑定并停止工作。\n";
-          relay.Shutdown();
+          g_stop_requested.store(true);
         });
+    active_dispatcher = &dispatcher;
 
-    std::string err;
-    if (!relay.Initialize(
-            cfg,
-            [&](const IncomingCustomEvent& ev) {
-              dispatcher.HandleIncoming(ev);
-            },
-            &err)) {
-      std::cerr << "\n  ✗ IM 中转层初始化失败: " << err << "\n";
-      return 1;
+    std::cout << "  ✓ 已接入 Astro IM 中转通道！本机端点 ID: " << endpoint_uid << "\n";
+    if (dispatcher.IsPaired()) {
+      std::cout << "  ✓ 已绑定主人账号: " << dispatcher.OwnerUserId() << "（自动恢复监听中）\n";
+    } else {
+      std::cout << "    配对码  " << pair.Formatted()
+                << "     10 分钟后失效（错 3 次或超时自动换新码）\n";
+      std::cout << "    配对页  pocket.astro/pair（手机扫码或粘贴配对码即可认领）\n";
     }
-    std::cout << "\n  ✓ im_net_sdk 中转通道与四工具路由已就绪，等待手机配对确认...\n";
+
+    if (run_once) {
+      std::cout << "  ✓ --once 联调检查通过，正在安全断开退出。\n\n";
+      relay.Shutdown();
+      return 0;
+    }
+
+    ::signal(SIGINT, OnSignal);
+    ::signal(SIGTERM, OnSignal);
+    std::cout << "  ✓ 后台中转监听运行中（按 Ctrl+C 退出）...\n";
+    while (!g_stop_requested.load()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
+    relay.Shutdown();
     return 0;
   }
 

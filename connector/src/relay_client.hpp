@@ -11,7 +11,7 @@ namespace agent_pocket {
 
 struct RelayConfig {
   std::string storage_dir;
-  std::string environment = "dev";
+  std::string environment = "prod";
   std::string app_id;
   std::string client_secret;
   std::string nav_host;
@@ -51,11 +51,17 @@ class RelayClient {
   // Queries compiled im_net_sdk semver string (no init required).
   static std::string SdkVersion();
 
-  // Generates a local pairing code ({6-digit-id}-{6-char-code}, 10 min TTL).
+  // Generates a local pairing code ({endpoint-id}-{6-char-code}, 10 min TTL).
   static PairingCode GeneratePairingCode(const std::string& endpoint_short_id = "");
 
   // Initializes im_net_sdk client, storage dir, nav source, and custom listener.
   bool Initialize(const RelayConfig& cfg, CustomMessageHandler on_custom, std::string* err);
+
+  // Connects to Astro IM, auto-registers or signs in the computer endpoint account,
+  // and opens who_can_message=EVERYONE so phones can pair by uid without friend requests.
+  bool ConnectAndAuthenticate(const std::string& state_dir,
+                              std::string* out_endpoint_uid,
+                              std::string* err);
 
   // Sends a CUSTOM=9 JSON envelope with explicit need_persist & need_push headers.
   bool SendCustom(const std::string& to_uid,

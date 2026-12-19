@@ -2,15 +2,106 @@
 
 #include "im_sdk/client.h"
 #include "im_sdk/message.h"
+#include "im_sdk/user.h"
+#include "shell_util.hpp"
+
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <chrono>
 #include <cstdio>
+#include <fstream>
+#include <future>
 #include <iostream>
 #include <random>
+#include <sstream>
 
 namespace agent_pocket {
 
 namespace {
+
+struct OpOutcome {
+  int code = -1;
+  std::string message;
+};
+
+struct SessionOutcome {
+  int code = -1;
+  std::string message;
+  std::string user_id;
+  std::string access_token;
+  std::string refresh_token;
+};
+
+void OnSyncOpCallback(uint64_t /*req_id*/,
+                      int code,
+                      const char* message,
+                      const uint8_t* payload,
+                      uint32_t /*payload_len*/,
+                      void* user_data) {
+  auto* prom = static_cast<std::promise<OpOutcome>*>(user_data);
+  OpOutcome out;
+  out.code = code;
+  if (message) out.message = message;
+  if (message) im_sdk_client_free_callback_buffer(const_cast<char*>(message));
+  if (payload) im_sdk_client_free_callback_buffer(const_cast<uint8_t*>(payload));
+  if (prom) prom->set_value(std::move(out));
+}
+
+void OnSyncSessionCallback(uint64_t /*op_id*/,
+                           int code,
+                           const char* message,
+                           const char* user_id,
+                           const char* access_token,
+                           const char* refresh_token,
+                           int64_t /*expires_at*/,
+                           int64_t /*refresh_expires_at*/,
+                           void* user_data) {
+  auto* prom = static_cast<std::promise<SessionOutcome>*>(user_data);
+  SessionOutcome out;
+  out.code = code;
+  if (message) out.message = message;
+  if (user_id) out.user_id = user_id;
+  if (access_token) out.access_token = access_token;
+  if (refresh_token) out.refresh_token = refresh_token;
+  if (message) im_sdk_client_free_callback_buffer(const_cast<char*>(message));
+  if (user_id) im_sdk_client_free_callback_buffer(const_cast<char*>(user_id));
+  if (access_token) im_sdk_client_free_callback_buffer(const_cast<char*>(access_token));
+  if (refresh_token) im_sdk_client_free_callback_buffer(const_cast<char*>(refresh_token));
+  if (prom) prom->set_value(std::move(out));
+}
+
+void OnSyncSettingsCallback(uint64_t /*req_id*/,
+                            int code,
+                            const char* message,
+                            const im_sdk_user_settings_t* /*settings*/,
+                            void* user_data) {
+  auto* prom = static_cast<std::promise<OpOutcome>*>(user_data);
+  OpOutcome out;
+  out.code = code;
+  if (message) out.message = message;
+  if (message) im_sdk_client_free_callback_buffer(const_cast<char*>(message));
+  if (prom) prom->set_value(std::move(out));
+}
+
+std::string RandomAlphaNum(size_t len) {
+  static constexpr char kChars[] = "abcdefghijklmnopqrstuvwxyz0123456789";
+  std::random_device rd;
+  std::mt19937 gen(rd());
+  std::uniform_int_distribution<size_t> dist(0, sizeof(kChars) - 2);
+  std::string out;
+  out.reserve(len);
+  for (size_t i = 0; i < len; ++i) out.push_back(kChars[dist(gen)]);
+  return out;
+}
+
+std::string HostNickname() {
+  char buf[128] = {0};
+  if (::gethostname(buf, sizeof(buf) - 1) == 0 && buf[0] != '\0') {
+    return std::string("PC-") + buf;
+  }
+  return "PC-AgentPocket";
+}
 
 void OnSdkCustomMessage(const im_sdk_custom_message_event_t* ev, void* user_data) {
   if (!ev || !user_data) return;
@@ -24,7 +115,6 @@ void OnSdkCustomMessage(const im_sdk_custom_message_event_t* ev, void* user_data
   msg.server_seq = ev->server_seq;
   msg.is_persistent = (ev->is_persistent != 0);
 
-  // Free SDK heap copies per im_sdk/message.h contract.
   if (ev->message_id) im_sdk_client_free_callback_buffer(const_cast<char*>(ev->message_id));
   if (ev->conversation_id) im_sdk_client_free_callback_buffer(const_cast<char*>(ev->conversation_id));
   if (ev->client_nonce) im_sdk_client_free_callback_buffer(const_cast<char*>(ev->client_nonce));
@@ -168,6 +258,141 @@ bool RelayClient::Initialize(const RelayConfig& cfg,
     if (err) *err = "im_sdk_message_listen_custom_messages failed";
     return false;
   }
+  return true;
+}
+
+bool RelayClient::ConnectAndAuthenticate(const std::string& state_dir,
+                                         std::string* out_endpoint_uid,
+                                         std::string* err) {
+  if (!client_) {
+    if (err) *err = "RelayClient not initialized";
+    return false;
+  }
+
+  // 1. Connect to Astro IM gateway via nav
+  {
+    std::promise<OpOutcome> prom;
+    auto fut = prom.get_future();
+    uint64_t req_id = im_sdk_client_connect(client_, 15000, &OnSyncOpCallback, &prom);
+    if (req_id == 0) {
+      if (err) *err = "im_sdk_client_connect returned 0";
+      return false;
+    }
+    if (fut.wait_for(std::chrono::seconds(20)) != std::future_status::ready) {
+      if (err) *err = "im_sdk_client_connect timed out";
+      return false;
+    }
+    auto res = fut.get();
+    if (res.code != 0) {
+      if (err) *err = "connect failed (code=" + std::to_string(res.code) + "): " + res.message;
+      return false;
+    }
+  }
+
+  // 2. Load or generate local computer endpoint credentials
+  std::string ep_file = state_dir + "/endpoint.json";
+  std::string account_id;
+  std::string password;
+  if (PathExists(ep_file)) {
+    std::ifstream in(ep_file);
+    std::stringstream buf;
+    buf << in.rdbuf();
+    std::string j = buf.str();
+    account_id = ExtractJsonStringField(j, "account_id");
+    password = ExtractJsonStringField(j, "password");
+  }
+  bool newly_generated = false;
+  if (account_id.empty() || password.empty()) {
+    account_id = "pc_" + RandomAlphaNum(10);
+    password = "Ap!" + RandomAlphaNum(16);
+    newly_generated = true;
+  }
+
+  auto try_sign_in = [&]() -> SessionOutcome {
+    std::promise<SessionOutcome> prom;
+    auto fut = prom.get_future();
+    uint64_t id = im_sdk_user_sign_in(client_, account_id.c_str(), password.c_str(), 15000,
+                                      &OnSyncSessionCallback, &prom);
+    if (id == 0) return {-1, "im_sdk_user_sign_in returned 0", "", "", ""};
+    if (fut.wait_for(std::chrono::seconds(20)) != std::future_status::ready) {
+      return {-2, "im_sdk_user_sign_in timed out", "", "", ""};
+    }
+    return fut.get();
+  };
+
+  SessionOutcome sess;
+  if (newly_generated) {
+    // Register first, then sign in
+    std::promise<OpOutcome> rprom;
+    auto rfut = rprom.get_future();
+    std::string nick = HostNickname();
+    uint64_t rid = im_sdk_user_create_user(client_, account_id.c_str(), password.c_str(),
+                                           nick.c_str(), "", "", 15000, &OnSyncOpCallback, &rprom);
+    if (rid == 0) {
+      if (err) *err = "im_sdk_user_create_user returned 0";
+      return false;
+    }
+    if (rfut.wait_for(std::chrono::seconds(20)) != std::future_status::ready) {
+      if (err) *err = "im_sdk_user_create_user timed out";
+      return false;
+    }
+    auto rres = rfut.get();
+    if (rres.code != 0) {
+      if (err) *err = "create_user failed (code=" + std::to_string(rres.code) + "): " + rres.message;
+      return false;
+    }
+    sess = try_sign_in();
+  } else {
+    sess = try_sign_in();
+    if (sess.code != 0) {
+      // Account might have been wiped on server; try creating it once
+      std::promise<OpOutcome> rprom;
+      auto rfut = rprom.get_future();
+      std::string nick = HostNickname();
+      im_sdk_user_create_user(client_, account_id.c_str(), password.c_str(),
+                              nick.c_str(), "", "", 15000, &OnSyncOpCallback, &rprom);
+      if (rfut.wait_for(std::chrono::seconds(20)) == std::future_status::ready &&
+          rfut.get().code == 0) {
+        sess = try_sign_in();
+      }
+    }
+  }
+
+  if (sess.code != 0 || sess.user_id.empty()) {
+    if (err) *err = "sign_in failed (code=" + std::to_string(sess.code) + "): " + sess.message;
+    return false;
+  }
+
+  // Persist credentials & resolved endpoint user_id (0600)
+  {
+    std::ofstream out(ep_file);
+    out << "{\n"
+        << "  \"account_id\": \"" << JsonEscape(account_id) << "\",\n"
+        << "  \"password\": \"" << JsonEscape(password) << "\",\n"
+        << "  \"user_id\": \"" << JsonEscape(sess.user_id) << "\"\n"
+        << "}\n";
+    ::chmod(ep_file.c_str(), 0600);
+  }
+
+  // 3. Open who_can_message=EVERYONE so phone can pair by uid without friend requests
+  {
+    std::promise<OpOutcome> sprom;
+    auto sfut = sprom.get_future();
+    im_sdk_user_settings_patch_t patch{};
+    patch.struct_size = sizeof(patch);
+    patch.has_who_can_message = 1;
+    patch.who_can_message = IM_WHO_CAN_MESSAGE_EVERYONE;
+    uint64_t sid = im_sdk_user_update_settings(client_, &patch, 10000, &OnSyncSettingsCallback, &sprom);
+    if (sid != 0 && sfut.wait_for(std::chrono::seconds(12)) == std::future_status::ready) {
+      auto sres = sfut.get();
+      if (sres.code != 0) {
+        std::cerr << "  ⚠ who_can_message=EVERYONE 设置返回 code=" << sres.code
+                  << " (" << sres.message << ")\n";
+      }
+    }
+  }
+
+  if (out_endpoint_uid) *out_endpoint_uid = sess.user_id;
   return true;
 }
 
