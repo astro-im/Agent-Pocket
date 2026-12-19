@@ -35,6 +35,51 @@ std::string FindCodexCommand() {
   return "";
 }
 
+std::string DetectCodexModel() {
+  // Prefer a recent working model from ~/.codex/sessions (avoids unsupported config.toml defaults).
+  auto r = RunCommand(
+      "find \"$HOME/.codex/sessions\" -name '*.jsonl' -type f 2>/dev/null | sort | tail -n 5 | "
+      "xargs grep -oh '\"model\":\"[^\"]*\"' 2>/dev/null | grep -v 'gpt-6.2-sol' | tail -n 1 | cut -d'\"' -f4",
+      "", 3000);
+  std::string m = Trim(r.stdout_text);
+  return m.empty() ? "gpt-6-luna" : m;
+}
+
+std::string ExtractTagInner(const std::string& s, const std::string& tag) {
+  std::string open = "<" + tag + ">";
+  std::string close = "</" + tag + ">";
+  size_t b = s.find(open);
+  if (b == std::string::npos) return Trim(s);
+  b += open.size();
+  size_t e = s.find(close, b);
+  if (e == std::string::npos) return Trim(s.substr(b));
+  return Trim(s.substr(b, e - b));
+}
+
+std::string ExtractTextBlockAfterTypeText(const std::string& json) {
+  size_t pos = json.rfind("\"type\":\"text\"");
+  if (pos == std::string::npos) return "";
+  return ExtractJsonStringField(json.substr(pos), "text");
+}
+
+std::string FindSessionFileByPrefix(const std::string& root,
+                                    const std::string& session_prefix,
+                                    const std::string& suffix) {
+  if (!PathExists(root) || session_prefix.empty()) return "";
+  std::error_code ec;
+  for (const auto& entry : fs::recursive_directory_iterator(
+           root, fs::directory_options::skip_permission_denied, ec)) {
+    if (!entry.is_regular_file(ec)) continue;
+    std::string p = entry.path().string();
+    if (p.find(session_prefix) != std::string::npos &&
+        p.size() >= suffix.size() &&
+        p.compare(p.size() - suffix.size(), suffix.size(), suffix) == 0) {
+      return p;
+    }
+  }
+  return "";
+}
+
 int CountFilesMatching(const std::string& root, const std::string& suffix, int max_depth = 5) {
   if (!PathExists(root)) return 0;
   int count = 0;
@@ -394,6 +439,94 @@ std::vector<SessionSummary> ListToolSessions(const std::string& tool_filter, int
   return out;
 }
 
+std::vector<SessionMessage> ReadToolSession(const std::string& tool_id,
+                                            const std::string& session_id,
+                                            int max_messages) {
+  std::vector<SessionMessage> msgs;
+
+  auto push_trimmed = [&](const std::string& role, const std::string& text) {
+    std::string t = Trim(text);
+    if (!t.empty()) msgs.push_back({role, t});
+  };
+
+  if (tool_id == "antigravity") {
+    std::string brain_root = HomeDir() + "/.gemini/antigravity/brain";
+    std::string path = brain_root + "/" + session_id + "/.system_generated/logs/transcript.jsonl";
+    if (!PathExists(path)) {
+      path = FindSessionFileByPrefix(brain_root, session_id, "transcript.jsonl");
+    }
+    std::ifstream in(path);
+    std::string line;
+    while (std::getline(in, line)) {
+      if (line.find("\"type\":\"USER_INPUT\"") != std::string::npos) {
+        std::string c = ExtractJsonStringField(line, "content");
+        push_trimmed("user", ExtractTagInner(c, "USER_REQUEST"));
+      } else if (line.find("\"type\":\"PLANNER_RESPONSE\"") != std::string::npos) {
+        std::string c = ExtractJsonStringField(line, "content");
+        push_trimmed("assistant", c);
+      }
+    }
+  } else if (tool_id == "codex") {
+    std::string path = FindSessionFileByPrefix(HomeDir() + "/.codex/sessions", session_id, ".jsonl");
+    std::ifstream in(path);
+    std::string line;
+    while (std::getline(in, line)) {
+      if (line.find("\"type\":\"task_complete\"") != std::string::npos) {
+        push_trimmed("assistant", ExtractJsonStringField(line, "last_agent_message"));
+      } else if (line.find("\"role\":\"user\"") != std::string::npos &&
+                 line.find("\"input_text\"") != std::string::npos) {
+        std::string t = ExtractJsonStringField(line, "text");
+        if (t.find("<environment_context>") == std::string::npos &&
+            t.find("# AGENTS.md instructions") == std::string::npos) {
+          push_trimmed("user", t);
+        }
+      }
+    }
+  } else if (tool_id == "dsh") {
+    std::string path =
+        FindSessionFileByPrefix(HomeDir() + "/.dsh/sessions", session_id, "session.v4.jsonl.zstd");
+    if (!path.empty()) {
+      auto r = RunCommand("zstd -dc " + ShellQuote(path), "", 8000);
+      std::istringstream iss(r.stdout_text);
+      std::string line;
+      while (std::getline(iss, line)) {
+        if (line.find("\"type\":\"user/message\"") != std::string::npos) {
+          std::string t = ExtractJsonStringField(line, "text");
+          if (t.rfind("<system-reminder>", 0) != 0 &&
+              t.rfind("Time sampled while preparing turn", 0) != 0) {
+            push_trimmed("user", t);
+          }
+        } else if (line.find("\"type\":\"assistant/message\"") != std::string::npos &&
+                   line.find("\"type\":\"text\"") != std::string::npos) {
+          std::string t = ExtractTextBlockAfterTypeText(line);
+          if (t != "tool-call" && t != "append") {
+            push_trimmed("assistant", t);
+          }
+        }
+      }
+    }
+  } else if (tool_id == "cursor") {
+    std::string path =
+        FindSessionFileByPrefix(HomeDir() + "/.cursor/projects", session_id, ".jsonl");
+    std::ifstream in(path);
+    std::string line;
+    while (std::getline(in, line)) {
+      if (line.find("\"role\":\"user\"") != std::string::npos) {
+        std::string t = ExtractJsonStringField(line, "text");
+        push_trimmed("user", ExtractTagInner(t, "user_query"));
+      } else if (line.find("\"role\":\"assistant\"") != std::string::npos) {
+        std::string t = ExtractJsonStringField(line, "text");
+        push_trimmed("assistant", t);
+      }
+    }
+  }
+
+  if (static_cast<int>(msgs.size()) > max_messages) {
+    msgs.erase(msgs.begin(), msgs.end() - max_messages);
+  }
+  return msgs;
+}
+
 ActionResult CreateToolSession(const std::string& tool_id,
                                const std::string& cwd,
                                const std::string& prompt,
@@ -443,7 +576,9 @@ ActionResult CreateToolSession(const std::string& tool_id,
       res.fix_hint = "执行: npm i -g @openai/codex";
       return res;
     }
-    std::string cmd = cmd_bin + " exec --skip-git-repo-check --json " + ShellQuote(prompt);
+    std::string model = DetectCodexModel();
+    std::string cmd = cmd_bin + " exec --skip-git-repo-check --json -m " +
+                      ShellQuote(model) + " " + ShellQuote(prompt);
     auto r = RunCommand(cmd, cwd, 60000);
     res.session_id = ExtractJsonStringField(r.stdout_text, "thread_id");
     std::string msg = ExtractJsonStringField(r.stdout_text, "text");
@@ -513,19 +648,37 @@ ActionResult CreateToolSession(const std::string& tool_id,
 ActionResult SendToolMessage(const std::string& tool_id,
                              const std::string& session_id,
                              const std::string& cwd,
-                             const std::string& prompt) {
+                             const std::string& prompt,
+                             const std::string& mode_override) {
   ActionResult res;
   res.tool_id = tool_id;
   res.session_id = session_id;
 
   if (tool_id == "codex") {
-    res.mode = "desktop_live";
     std::string cmd_bin = FindCodexCommand();
     if (cmd_bin.empty()) {
       res.error_code = "TOOL_NOT_READY";
       res.error_message = "未找到 codex CLI";
       return res;
     }
+    if (mode_override == "exec") {
+      res.mode = "cli_native";
+      std::string model = DetectCodexModel();
+      std::string cmd = cmd_bin + " exec resume --skip-git-repo-check --json -m " +
+                        ShellQuote(model) + " " + ShellQuote(session_id) + " " +
+                        ShellQuote(prompt);
+      auto r = RunCommand(cmd, cwd, 60000);
+      std::string msg = ExtractJsonStringField(r.stdout_text, "text");
+      if (r.exit_code == 0) {
+        res.ok = true;
+        res.reply_text = msg.empty() ? Trim(r.stdout_text) : msg;
+        return res;
+      }
+      res.error_code = "RESUME_FAILED";
+      res.error_message = Trim(r.stdout_text + " " + r.stderr_text);
+      return res;
+    }
+    res.mode = "desktop_live";
     std::string cmd = cmd_bin + " queue --thread " + ShellQuote(session_id) +
                       " --message " + ShellQuote(prompt) + " --resume";
     auto r = RunCommand(cmd, cwd, 15000);

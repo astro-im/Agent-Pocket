@@ -18,8 +18,9 @@ void PrintUsage() {
       << "  agent-pocket up [--app-id ID --secret S --nav URL]   启动本机引导、生成配对码并初始化 IM 中转\n"
       << "  agent-pocket sessions [--tool all|antigravity|codex|dsh|cursor] [--limit 5]\n"
       << "                                                       读取本地会话列表\n"
+      << "  agent-pocket read --tool T --session ID [--limit 6]  读取指定会话的最近消息正文\n"
       << "  agent-pocket create --tool T --cwd PATH --prompt P   在指定工具创建会话\n"
-      << "  agent-pocket send --tool T --session ID --cwd PATH --prompt P\n"
+      << "  agent-pocket send --tool T --session ID --cwd PATH --prompt P [--mode queue|exec]\n"
       << "                                                       向指定会话发送消息 / 续跑\n"
       << "  agent-pocket status                                  查看 SDK 版本与本机就绪摘要\n";
 }
@@ -152,6 +153,28 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+  if (cmd == "read") {
+    std::string tool = ArgValue(argc, argv, "--tool");
+    std::string sid = ArgValue(argc, argv, "--session");
+    int limit = std::stoi(ArgValue(argc, argv, "--limit", "6"));
+    if (tool.empty() || sid.empty()) {
+      std::cerr << "缺少参数: --tool 和 --session 为必填\n";
+      return 2;
+    }
+    auto msgs = ReadToolSession(tool, sid, limit);
+    std::cout << "读取到 " << msgs.size() << " 条消息 [" << tool << ":" << sid << "]：\n";
+    for (const auto& m : msgs) {
+      std::string preview = m.text;
+      if (preview.size() > 180) {
+        size_t cut = 180;
+        while (cut > 0 && (static_cast<unsigned char>(preview[cut]) & 0xC0) == 0x80) --cut;
+        preview = preview.substr(0, cut) + "...";
+      }
+      std::cout << "  [" << m.role << "] " << preview << "\n";
+    }
+    return 0;
+  }
+
   if (cmd == "create") {
     std::string tool = ArgValue(argc, argv, "--tool");
     std::string cwd = ArgValue(argc, argv, "--cwd", "/Users/dylan/workspace");
@@ -178,11 +201,12 @@ int main(int argc, char** argv) {
     std::string sid = ArgValue(argc, argv, "--session");
     std::string cwd = ArgValue(argc, argv, "--cwd", "/Users/dylan/workspace");
     std::string prompt = ArgValue(argc, argv, "--prompt");
+    std::string mode = ArgValue(argc, argv, "--mode");
     if (tool.empty() || sid.empty() || prompt.empty()) {
       std::cerr << "缺少参数: --tool、--session 和 --prompt 为必填\n";
       return 2;
     }
-    auto res = SendToolMessage(tool, sid, cwd, prompt);
+    auto res = SendToolMessage(tool, sid, cwd, prompt, mode);
     if (res.ok) {
       std::cout << "✓ 发送成功 [" << res.tool_id << "] mode=" << res.mode
                 << " session_id=" << res.session_id << "\n"

@@ -30,6 +30,11 @@ struct SessionSummary {
   std::string status;
 };
 
+struct SessionMessage {
+  std::string role;  // "user" | "assistant"
+  std::string text;
+};
+
 struct ActionResult {
   bool ok = false;
   std::string tool_id;
@@ -48,6 +53,11 @@ std::vector<ToolCheckResult> RunFourToolDoctor();
 std::vector<SessionSummary> ListToolSessions(const std::string& tool_filter = "all",
                                              int limit_per_tool = 5);
 
+// Reads recent user/assistant messages from a session across any of the 4 tools.
+std::vector<SessionMessage> ReadToolSession(const std::string& tool_id,
+                                            const std::string& session_id,
+                                            int max_messages = 6);
+
 // Creates a new session in the target tool & sends initial prompt.
 ActionResult CreateToolSession(const std::string& tool_id,
                                const std::string& cwd,
@@ -55,9 +65,11 @@ ActionResult CreateToolSession(const std::string& tool_id,
                                const std::string& title = "");
 
 // Sends a follow-up message / resumes an existing session in the target tool.
+// For codex: mode="queue" (default, desktop visible) or "exec" (immediate CLI reply).
 ActionResult SendToolMessage(const std::string& tool_id,
                              const std::string& session_id,
                              const std::string& cwd,
-                             const std::string& prompt);
+                             const std::string& prompt,
+                             const std::string& mode_override = "");
 
 }  // namespace agent_pocket
