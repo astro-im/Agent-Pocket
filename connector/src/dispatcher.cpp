@@ -93,9 +93,11 @@ std::string BuildSessionsJson(const std::vector<ProjectSummary>& projects) {
       }
     }
     if (proj_name == "outside-of-project") proj_name = "未归属项目";
+    std::string custom_title = GetCustomSessionTitle(s.tool_id, s.session_id);
+    std::string eff_title = custom_title.empty() ? s.title : custom_title;
     os << "{\"tool_id\":\"" << JsonEscape(s.tool_id) << "\","
        << "\"runtime_session_id\":\"" << JsonEscape(s.session_id) << "\","
-       << "\"title\":\"" << JsonEscape(s.title) << "\","
+       << "\"title\":\"" << JsonEscape(eff_title) << "\","
        << "\"project_name\":\"" << JsonEscape(proj_name) << "\","
        << "\"project_path\":\"" << JsonEscape(proj_path) << "\","
        << "\"updated_at\":\"" << JsonEscape(s.updated_at) << "\","
@@ -726,7 +728,53 @@ for tc in d.get("tool_calls") or []:
               "\",\"status\":\"finished\",\"exit_code\":" + std::to_string(r.exit_code) +
               ",\"timed_out\":" + (r.timed_out ? "true" : "false") +
               ",\"output\":\"" + JsonEscape(combined) + "\"}",
-              true, false);
+              true, true);
+    return true;
+  }
+
+  if (kind == "session.update") {
+    std::string client_sid = ExtractJsonStringField(ev.custom_data, "session_id");
+    std::string tool = ExtractJsonStringField(ev.custom_data, "tool");
+    std::string sid = ExtractJsonStringField(ev.custom_data, "runtime_session_id");
+    std::string new_title = ExtractJsonStringField(ev.custom_data, "title");
+    bool archived = (ev.custom_data.find("\"archived\":true") != std::string::npos);
+    auto res = UpdateToolSession(tool, sid, new_title, archived);
+    if (!res.ok) {
+      SendReply(owner_user_id_, "error",
+                "{\"session_id\":\"" + JsonEscape(client_sid) +
+                    "\",\"code\":\"" + JsonEscape(res.error_code) +
+                    "\",\"message\":\"" + JsonEscape(res.error_message) + "\"}",
+                true, true);
+      return false;
+    }
+    SendReply(owner_user_id_, "session.updated",
+              "{\"ok\":true,\"session_id\":\"" + JsonEscape(client_sid) +
+                  "\",\"tool\":\"" + JsonEscape(tool) +
+                  "\",\"runtime_session_id\":\"" + JsonEscape(sid) +
+                  "\",\"title\":\"" + JsonEscape(new_title) +
+                  "\",\"archived\":" + (archived ? "true" : "false") + "}",
+              true, true);
+    return true;
+  }
+
+  if (kind == "session.delete") {
+    std::string client_sid = ExtractJsonStringField(ev.custom_data, "session_id");
+    std::string tool = ExtractJsonStringField(ev.custom_data, "tool");
+    std::string sid = ExtractJsonStringField(ev.custom_data, "runtime_session_id");
+    auto res = DeleteToolSession(tool, sid);
+    if (!res.ok) {
+      SendReply(owner_user_id_, "error",
+                "{\"session_id\":\"" + JsonEscape(client_sid) +
+                    "\",\"code\":\"" + JsonEscape(res.error_code) +
+                    "\",\"message\":\"" + JsonEscape(res.error_message) + "\"}",
+                true, true);
+      return false;
+    }
+    SendReply(owner_user_id_, "session.deleted",
+              "{\"ok\":true,\"session_id\":\"" + JsonEscape(client_sid) +
+                  "\",\"tool\":\"" + JsonEscape(tool) +
+                  "\",\"runtime_session_id\":\"" + JsonEscape(sid) + "\"}",
+              true, true);
     return true;
   }
 

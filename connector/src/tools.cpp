@@ -1083,4 +1083,179 @@ ActionResult SendToolMessage(const std::string& tool_id,
   return res;
 }
 
+namespace {
+
+std::string TitleOverridePath(const std::string& tool_id, const std::string& session_id) {
+  std::string key = tool_id + "_" + session_id;
+  for (char& c : key) {
+    if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_') c = '_';
+  }
+  return HomeDir() + "/.agent-pocket/titles/" + key + ".txt";
+}
+
+}  // namespace
+
+std::string GetCustomSessionTitle(const std::string& tool_id, const std::string& session_id) {
+  std::string path = TitleOverridePath(tool_id, session_id);
+  if (!PathExists(path)) return "";
+  std::ifstream in(path);
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  return Trim(ss.str());
+}
+
+ActionResult UpdateToolSession(const std::string& tool_id,
+                               const std::string& session_id,
+                               const std::string& new_title,
+                               bool archive_flag) {
+  ActionResult res;
+  res.tool_id = tool_id;
+  res.session_id = session_id;
+
+  if (session_id.empty()) {
+    res.error_code = "INVALID_SESSION";
+    res.error_message = "缺少 runtime_session_id";
+    return res;
+  }
+
+  // Persist local title override for all 4 tools so renamed titles survive sync.
+  if (!new_title.empty()) {
+    std::error_code ec;
+    fs::create_directories(HomeDir() + "/.agent-pocket/titles", ec);
+    std::ofstream out(TitleOverridePath(tool_id, session_id));
+    out << new_title;
+  }
+
+  if (tool_id == "antigravity") {
+    std::string ls_addr = GetEnvString("ANTIGRAVITY_LS_ADDRESS");
+    std::string csrf = GetEnvString("ANTIGRAVITY_CSRF_TOKEN");
+    if (!ls_addr.empty() && !csrf.empty()) {
+      std::ostringstream ann;
+      ann << "{";
+      bool first = true;
+      if (!new_title.empty()) {
+        ann << "\"title\":\"" << JsonEscape(new_title) << "\"";
+        first = false;
+      }
+      if (archive_flag) {
+        if (!first) ann << ",";
+        ann << "\"archived\":true";
+      }
+      ann << "}";
+      std::string body = "{\"conversationId\":\"" + JsonEscape(session_id) +
+                         "\",\"annotations\":" + ann.str() + "}";
+      std::string cmd =
+          "curl -sS --max-time 6 -X POST " +
+          ShellQuote("http://" + ls_addr + "/product.v1.ConversationService/UpdateConversation") +
+          " -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1'" +
+          " -H " + ShellQuote("x-antigravity-csrf-token: " + csrf) +
+          " -d " + ShellQuote(body);
+      auto r = RunCommand(cmd, "", 7000);
+      if (r.exit_code == 0 && r.stdout_text.find("\"code\":") == std::string::npos) {
+        res.ok = true;
+        res.mode = "desktop_live";
+        res.reply_text = "已同步更新 Antigravity 会话";
+        return res;
+      }
+      res.error_code = "UPDATE_FAILED";
+      res.error_message = Trim(r.stdout_text + " " + r.stderr_text);
+      return res;
+    }
+  }
+
+  res.ok = true;
+  res.mode = "local_meta";
+  res.reply_text = "已更新会话标题";
+  return res;
+}
+
+ActionResult DeleteToolSession(const std::string& tool_id,
+                               const std::string& session_id) {
+  ActionResult res;
+  res.tool_id = tool_id;
+  res.session_id = session_id;
+
+  if (session_id.empty()) {
+    res.error_code = "INVALID_SESSION";
+    res.error_message = "缺少 runtime_session_id";
+    return res;
+  }
+
+  std::error_code ec;
+  fs::remove(TitleOverridePath(tool_id, session_id), ec);
+  fs::remove(HomeDir() + "/.agent-pocket/agy-bridge/sessions/" + session_id + ".active", ec);
+  fs::remove(HomeDir() + "/.agent-pocket/agy-bridge/pending/" + session_id + ".idle", ec);
+  fs::remove(HomeDir() + "/.agent-pocket/agy-bridge/pending/" + session_id + ".question.json", ec);
+
+  if (tool_id == "antigravity") {
+    std::string ls_addr = GetEnvString("ANTIGRAVITY_LS_ADDRESS");
+    std::string csrf = GetEnvString("ANTIGRAVITY_CSRF_TOKEN");
+    if (ls_addr.empty() || csrf.empty()) {
+      res.error_code = "TOOL_NOT_READY";
+      res.error_message = "未检测到 Antigravity 服务连接";
+      return res;
+    }
+    std::string body = "{\"conversationId\":\"" + JsonEscape(session_id) + "\"}";
+    std::string cmd =
+        "curl -sS --max-time 6 -X POST " +
+        ShellQuote("http://" + ls_addr + "/product.v1.ConversationService/DeleteConversation") +
+        " -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1'" +
+        " -H " + ShellQuote("x-antigravity-csrf-token: " + csrf) +
+        " -d " + ShellQuote(body);
+    auto r = RunCommand(cmd, "", 7000);
+    if (r.exit_code == 0 && r.stdout_text.find("\"code\":") == std::string::npos) {
+      res.ok = true;
+      res.mode = "desktop_live";
+      res.reply_text = "已删除 Antigravity 会话";
+      return res;
+    }
+    res.error_code = "DELETE_FAILED";
+    res.error_message = Trim(r.stdout_text + " " + r.stderr_text);
+    return res;
+  }
+
+  std::string trash_dir = HomeDir() + "/.agent-pocket/trash/" + tool_id;
+  fs::create_directories(trash_dir, ec);
+
+  if (tool_id == "dsh") {
+    std::string src = HomeDir() + "/.dsh/sessions/" + session_id;
+    if (PathExists(src)) {
+      fs::rename(src, trash_dir + "/" + session_id, ec);
+    }
+    res.ok = true;
+    res.mode = "soft_delete";
+    res.reply_text = "已移入回收站 (~/.agent-pocket/trash/dsh)";
+    return res;
+  }
+
+  if (tool_id == "codex") {
+    std::string p = FindSessionFileByPrefix(HomeDir() + "/.codex/sessions", session_id, ".jsonl");
+    if (p.empty()) {
+      p = FindSessionFileByPrefix(HomeDir() + "/.codex/sessions", session_id, ".jsonl.zst");
+    }
+    if (!p.empty()) {
+      fs::rename(p, trash_dir + "/" + fs::path(p).filename().string(), ec);
+    }
+    res.ok = true;
+    res.mode = "soft_delete";
+    res.reply_text = "已移入回收站 (~/.agent-pocket/trash/codex)";
+    return res;
+  }
+
+  if (tool_id == "cursor") {
+    std::string p = FindSessionFileByPrefix(HomeDir() + "/.cursor/projects", session_id, ".jsonl");
+    if (!p.empty()) {
+      fs::rename(p, trash_dir + "/" + fs::path(p).filename().string(), ec);
+    }
+    res.ok = true;
+    res.mode = "soft_delete";
+    res.reply_text = "已移入回收站 (~/.agent-pocket/trash/cursor)";
+    return res;
+  }
+
+  res.error_code = "UNSUPPORTED_TOOL";
+  res.error_message = "不支持的工具: " + tool_id;
+  return res;
+}
+
 }  // namespace agent_pocket

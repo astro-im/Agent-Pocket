@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -81,17 +82,33 @@ class ChatEntry {
   }) : at = at ?? DateTime.now();
 }
 
+class PocketNotice {
+  final PocketSession session;
+  final String title;
+  final String body;
+  final bool isQuestion;
+
+  PocketNotice({
+    required this.session,
+    required this.title,
+    required this.body,
+    this.isQuestion = false,
+  });
+}
+
 class PocketSession {
   final String localId;
   String runtimeSessionId;
   final String toolId;
   final String projectName;
   final String cwd;
-  final String title;
-  final String updatedAt;
+  String title;
+  String updatedAt;
   final List<ChatEntry> messages;
   bool running;
   bool loadingHistory;
+  int unreadCount;
+  String lastPreview;
 
   PocketSession({
     required this.localId,
@@ -104,6 +121,8 @@ class PocketSession {
     List<ChatEntry>? messages,
     this.running = false,
     this.loadingHistory = false,
+    this.unreadCount = 0,
+    this.lastPreview = '',
   }) : messages = messages ?? [];
 }
 
@@ -117,6 +136,10 @@ class PocketController extends ChangeNotifier {
 
   final ImSdkFfi _sdk = ImSdkFfi();
   StreamSubscription<CustomMessageEvent>? _sub;
+  final StreamController<PocketNotice> _noticeCtrl =
+      StreamController<PocketNotice>.broadcast();
+
+  Stream<PocketNotice> get notices => _noticeCtrl.stream;
 
   String sdkVersion = '';
   String phoneUid = '';
@@ -124,7 +147,35 @@ class PocketController extends ChangeNotifier {
   bool busy = false;
   bool syncing = false;
   bool isDarkMode = true;
+  bool isViewingDetail = false;
   String statusBanner = '正在连接 Astro IM 中转层...';
+
+  int get totalUnread => sessions.fold(0, (sum, s) => sum + s.unreadCount);
+
+  void _notifyNewReply(PocketSession target, String preview, {bool isQuestion = false}) {
+    final clean = preview.replaceAll(RegExp(r'\s+'), ' ').trim();
+    target.lastPreview = clean.length > 60 ? '${clean.substring(0, 60)}...' : clean;
+    target.updatedAt = '刚刚';
+    // Move session with fresh activity to top of list
+    final idx = sessions.indexOf(target);
+    if (idx > 0) {
+      sessions.removeAt(idx);
+      sessions.insert(0, target);
+    }
+    final currentlyViewing = isViewingDetail && activeSession?.localId == target.localId;
+    if (!currentlyViewing) {
+      target.unreadCount += 1;
+      HapticFeedback.mediumImpact();
+      _noticeCtrl.add(PocketNotice(
+        session: target,
+        title: isQuestion ? '等待你的选择 · ${target.title}' : '新回复 · ${target.title}',
+        body: target.lastPreview.isEmpty ? '收到电脑端新消息' : target.lastPreview,
+        isQuestion: isQuestion,
+      ));
+    } else {
+      HapticFeedback.selectionClick();
+    }
+  }
 
   void toggleTheme() {
     isDarkMode = !isDarkMode;
@@ -258,6 +309,7 @@ class PocketController extends ChangeNotifier {
 
   Future<void> openSession(PocketSession sess) async {
     activeSession = sess;
+    sess.unreadCount = 0;
     if (sess.messages.isEmpty && sess.runtimeSessionId.isNotEmpty && isPaired) {
       sess.loadingHistory = true;
       notifyListeners();
@@ -398,6 +450,46 @@ class PocketController extends ChangeNotifier {
         },
       );
     }
+  }
+
+  Future<void> renameSession(PocketSession sess, String newTitle) async {
+    final clean = newTitle.trim();
+    if (clean.isEmpty) return;
+    sess.title = clean;
+    notifyListeners();
+    if (!isPaired || sess.runtimeSessionId.isEmpty) return;
+    await _sdk.sendCustom(
+      toUid: pairedNodeUid!,
+      envelope: {
+        'v': 1,
+        'kind': 'session.update',
+        'id': 'upd_${DateTime.now().millisecondsSinceEpoch}',
+        'session_id': sess.localId,
+        'tool': sess.toolId,
+        'runtime_session_id': sess.runtimeSessionId,
+        'title': clean,
+      },
+    );
+  }
+
+  Future<void> deleteSession(PocketSession sess) async {
+    sessions.remove(sess);
+    if (activeSession?.localId == sess.localId) {
+      activeSession = null;
+    }
+    notifyListeners();
+    if (!isPaired || sess.runtimeSessionId.isEmpty) return;
+    await _sdk.sendCustom(
+      toUid: pairedNodeUid!,
+      envelope: {
+        'v': 1,
+        'kind': 'session.delete',
+        'id': 'del_${DateTime.now().millisecondsSinceEpoch}',
+        'session_id': sess.localId,
+        'tool': sess.toolId,
+        'runtime_session_id': sess.runtimeSessionId,
+      },
+    );
   }
 
   Future<void> revokePairedComputer() async {
@@ -586,6 +678,7 @@ class PocketController extends ChangeNotifier {
             target.messages.add(ChatEntry(kind: MessageKind.assistant, text: md));
           }
         }
+        _notifyNewReply(target, md);
         notifyListeners();
       }
       return;
@@ -600,9 +693,12 @@ class PocketController extends ChangeNotifier {
         target.loadingHistory = false;
         final qs = dataObj['questions'];
         if (qs is List && qs.isNotEmpty) {
+          String firstQ = '';
+          bool addedAny = false;
           for (final item in qs) {
             if (item is Map<String, dynamic>) {
               final qText = (item['question'] ?? '请选择一项').toString();
+              if (firstQ.isEmpty) firstQ = qText;
               final opts = (item['options'] is List)
                   ? (item['options'] as List).map((e) => e.toString()).toList()
                   : <String>[];
@@ -610,6 +706,7 @@ class PocketController extends ChangeNotifier {
                 (m) => m.kind == MessageKind.question && m.text == qText,
               );
               if (!dup) {
+                addedAny = true;
                 target.messages.add(ChatEntry(
                   kind: MessageKind.question,
                   text: qText,
@@ -618,6 +715,9 @@ class PocketController extends ChangeNotifier {
                 ));
               }
             }
+          }
+          if (addedAny) {
+            _notifyNewReply(target, firstQ, isQuestion: true);
           }
           notifyListeners();
         }
@@ -635,8 +735,29 @@ class PocketController extends ChangeNotifier {
           kind: MessageKind.cli,
           text: 'exit=$code\n$out',
         ));
+        _notifyNewReply(target, '命令执行完成 (exit=$code)');
         notifyListeners();
       }
+      return;
+    }
+
+    if (kind == 'session.updated' && ev.senderUserId == pairedNodeUid) {
+      final target = _findSession(payload);
+      final newTitle = (payload['title'] ?? '').toString();
+      if (target != null && newTitle.isNotEmpty) {
+        target.title = newTitle;
+        notifyListeners();
+      }
+      return;
+    }
+
+    if (kind == 'session.deleted' && ev.senderUserId == pairedNodeUid) {
+      final sid = (payload['session_id'] ?? '').toString();
+      final rsid = (payload['runtime_session_id'] ?? '').toString();
+      sessions.removeWhere(
+        (s) => (sid.isNotEmpty && s.localId == sid) || (rsid.isNotEmpty && s.runtimeSessionId == rsid),
+      );
+      notifyListeners();
       return;
     }
 
@@ -714,6 +835,7 @@ class PocketController extends ChangeNotifier {
   @override
   void dispose() {
     _sub?.cancel();
+    _noticeCtrl.close();
     _sdk.dispose();
     super.dispose();
   }

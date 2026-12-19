@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
@@ -289,6 +291,69 @@ class _HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<_HomeShell> {
   int _tab = 0;
+  StreamSubscription<PocketNotice>? _noticeSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _noticeSub = widget.ctrl.notices.listen(_onNotice);
+  }
+
+  @override
+  void dispose() {
+    _noticeSub?.cancel();
+    super.dispose();
+  }
+
+  void _onNotice(PocketNotice n) {
+    if (!mounted) return;
+    final p = widget.p;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: p.surface2,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: n.isQuestion ? p.accent : p.border),
+        ),
+        margin: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+        duration: const Duration(seconds: 4),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              n.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: p.text),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              n.body,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: p.text2),
+            ),
+          ],
+        ),
+        action: SnackBarAction(
+          label: '查看',
+          textColor: p.accent,
+          onPressed: () {
+            widget.ctrl.openSession(n.session);
+            if (!mounted) return;
+            Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => _SessionDetailPage(ctrl: widget.ctrl)),
+            );
+          },
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -378,6 +443,7 @@ class _HomeShellState extends State<_HomeShell> {
                   icon: _tab == 0 ? Icons.chat_bubble_rounded : Icons.chat_bubble_outline_rounded,
                   label: '会话',
                   selected: _tab == 0,
+                  badgeCount: c.totalUnread,
                   p: p,
                   onTap: () => setState(() => _tab = 0),
                 ),
@@ -625,6 +691,7 @@ class _BottomTabButton extends StatelessWidget {
   final IconData icon;
   final String label;
   final bool selected;
+  final int badgeCount;
   final _PocketPalette p;
   final VoidCallback onTap;
 
@@ -632,6 +699,7 @@ class _BottomTabButton extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.selected,
+    this.badgeCount = 0,
     required this.p,
     required this.onTap,
   });
@@ -645,7 +713,32 @@ class _BottomTabButton extends StatelessWidget {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, size: 22, color: color),
+            Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Icon(icon, size: 22, color: color),
+                if (badgeCount > 0)
+                  Positioned(
+                    right: -8,
+                    top: -4,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: p.danger,
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                      child: Text(
+                        badgeCount > 99 ? '99+' : '$badgeCount',
+                        style: const TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
             const SizedBox(height: 3),
             Text(
               label,
@@ -770,6 +863,8 @@ class _SessionsTabState extends State<_SessionsTab> {
                             MaterialPageRoute(builder: (_) => _SessionDetailPage(ctrl: ctrl)),
                           );
                         },
+                        onRename: () => _showRenameSessionDialog(context, ctrl, s, p),
+                        onDelete: () => _showDeleteSessionDialog(context, ctrl, s, p),
                       );
                     },
                   ),
@@ -848,11 +943,15 @@ class _SessionCard extends StatelessWidget {
   final PocketSession session;
   final _PocketPalette p;
   final VoidCallback onTap;
+  final VoidCallback onRename;
+  final VoidCallback onDelete;
 
   const _SessionCard({
     required this.session,
     required this.p,
     required this.onTap,
+    required this.onRename,
+    required this.onDelete,
   });
 
   @override
@@ -867,11 +966,14 @@ class _SessionCard extends StatelessWidget {
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
         onTap: onTap,
+        onLongPress: () => _showSessionActionSheet(context, s, p, onRename, onDelete),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: p.border),
+            border: Border.all(
+              color: s.unreadCount > 0 ? p.accent.withValues(alpha: 0.45) : p.border,
+            ),
           ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -888,7 +990,9 @@ class _SessionCard extends StatelessWidget {
                         width: 8,
                         height: 8,
                         decoration: BoxDecoration(
-                          color: s.messages.isNotEmpty ? p.success : p.text3,
+                          color: s.unreadCount > 0
+                              ? p.accent
+                              : (s.messages.isNotEmpty ? p.success : p.text3),
                           shape: BoxShape.circle,
                         ),
                       ),
@@ -898,17 +1002,50 @@ class _SessionCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      s.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w500,
-                        height: 1.35,
-                        color: p.text,
-                      ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            s.title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: s.unreadCount > 0 ? FontWeight.w600 : FontWeight.w500,
+                              height: 1.35,
+                              color: p.text,
+                            ),
+                          ),
+                        ),
+                        if (s.unreadCount > 0) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: p.accent,
+                              borderRadius: BorderRadius.circular(99),
+                            ),
+                            child: Text(
+                              '${s.unreadCount}',
+                              style: const TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
+                    if (s.lastPreview.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        s.lastPreview,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: p.text2),
+                      ),
+                    ],
                     const SizedBox(height: 7),
                     Row(
                       children: [
@@ -945,12 +1082,143 @@ class _SessionCard extends StatelessWidget {
                   ],
                 ),
               ),
+              PopupMenuButton<String>(
+                padding: EdgeInsets.zero,
+                iconSize: 18,
+                icon: Icon(Icons.more_vert_rounded, color: p.text3, size: 18),
+                color: p.sheetBg,
+                onSelected: (v) {
+                  if (v == 'rename') onRename();
+                  if (v == 'delete') onDelete();
+                },
+                itemBuilder: (_) => [
+                  PopupMenuItem(
+                    value: 'rename',
+                    child: Text('重命名', style: TextStyle(color: p.text, fontSize: 14)),
+                  ),
+                  PopupMenuItem(
+                    value: 'delete',
+                    child: Text('删除会话', style: TextStyle(color: p.danger, fontSize: 14)),
+                  ),
+                ],
+              ),
             ],
           ),
         ),
       ),
     );
   }
+}
+
+void _showSessionActionSheet(
+  BuildContext context,
+  PocketSession s,
+  _PocketPalette p,
+  VoidCallback onRename,
+  VoidCallback onDelete,
+) {
+  showModalBottomSheet(
+    context: context,
+    backgroundColor: p.sheetBg,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+    ),
+    builder: (ctx) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(
+            leading: Icon(Icons.edit_outlined, color: p.text),
+            title: Text('重命名会话', style: TextStyle(color: p.text)),
+            onTap: () {
+              Navigator.pop(ctx);
+              onRename();
+            },
+          ),
+          ListTile(
+            leading: Icon(Icons.delete_outline_rounded, color: p.danger),
+            title: Text('删除会话', style: TextStyle(color: p.danger)),
+            onTap: () {
+              Navigator.pop(ctx);
+              onDelete();
+            },
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+void _showRenameSessionDialog(
+  BuildContext context,
+  PocketController ctrl,
+  PocketSession s,
+  _PocketPalette p,
+) {
+  final tc = TextEditingController(text: s.title);
+  showDialog(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: p.sheetBg,
+      title: Text('重命名会话', style: TextStyle(color: p.text, fontSize: 16)),
+      content: TextField(
+        controller: tc,
+        autofocus: true,
+        style: TextStyle(color: p.text),
+        decoration: InputDecoration(
+          hintText: '输入新标题',
+          hintStyle: TextStyle(color: p.text3),
+          filled: true,
+          fillColor: p.surface2,
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+        FilledButton(
+          onPressed: () {
+            final t = tc.text.trim();
+            if (t.isNotEmpty) ctrl.renameSession(s, t);
+            Navigator.pop(ctx);
+          },
+          style: FilledButton.styleFrom(backgroundColor: p.accent),
+          child: const Text('保存'),
+        ),
+      ],
+    ),
+  );
+}
+
+Future<bool> _showDeleteSessionDialog(
+  BuildContext context,
+  PocketController ctrl,
+  PocketSession s,
+  _PocketPalette p,
+) async {
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: p.sheetBg,
+      title: Text('删除会话？', style: TextStyle(color: p.text, fontSize: 16)),
+      content: Text(
+        '将通过自定义消息同步删除「${s.title}」（Antigravity 直接删除，其余工具移入回收站）。',
+        style: TextStyle(color: p.text2, fontSize: 13.5),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+        FilledButton(
+          onPressed: () => Navigator.pop(ctx, true),
+          style: FilledButton.styleFrom(backgroundColor: p.danger),
+          child: const Text('确认删除'),
+        ),
+      ],
+    ),
+  );
+  if (ok == true) {
+    await ctrl.deleteSession(s);
+    return true;
+  }
+  return false;
 }
 
 class _SessionDetailPage extends StatefulWidget {
@@ -966,7 +1234,14 @@ class _SessionDetailPageState extends State<_SessionDetailPage> {
   final _scrollCtrl = ScrollController();
 
   @override
+  void initState() {
+    super.initState();
+    widget.ctrl.isViewingDetail = true;
+  }
+
+  @override
   void dispose() {
+    widget.ctrl.isViewingDetail = false;
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
@@ -1125,6 +1400,28 @@ class _SessionDetailPageState extends State<_SessionDetailPage> {
                     widget.ctrl.openSession(s);
                   },
                 ),
+              PopupMenuButton<String>(
+                icon: Icon(Icons.more_vert_rounded, size: 20, color: p.text2),
+                color: p.sheetBg,
+                onSelected: (v) async {
+                  if (v == 'rename') {
+                    _showRenameSessionDialog(context, widget.ctrl, s, p);
+                  } else if (v == 'delete') {
+                    final deleted = await _showDeleteSessionDialog(context, widget.ctrl, s, p);
+                    if (deleted && context.mounted) Navigator.pop(context);
+                  }
+                },
+                itemBuilder: (_) => [
+                  PopupMenuItem(
+                    value: 'rename',
+                    child: Text('重命名', style: TextStyle(color: p.text, fontSize: 14)),
+                  ),
+                  PopupMenuItem(
+                    value: 'delete',
+                    child: Text('删除会话', style: TextStyle(color: p.danger, fontSize: 14)),
+                  ),
+                ],
+              ),
             ],
             bottom: (s.loadingHistory || s.running)
                 ? PreferredSize(

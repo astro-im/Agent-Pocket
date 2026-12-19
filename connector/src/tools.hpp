@@ -83,4 +83,17 @@ ActionResult SendToolMessage(const std::string& tool_id,
                              const std::string& prompt,
                              const std::string& mode_override = "");
 
+// Updates a session's title or archived state (Antigravity native UpdateConversation + local title store).
+ActionResult UpdateToolSession(const std::string& tool_id,
+                               const std::string& session_id,
+                               const std::string& new_title,
+                               bool archive_flag = false);
+
+// Deletes (Antigravity native DeleteConversation) or soft-deletes (DSH/Codex/Cursor -> trash) a session.
+ActionResult DeleteToolSession(const std::string& tool_id,
+                               const std::string& session_id);
+
+// Returns persisted custom title override if any, or empty string.
+std::string GetCustomSessionTitle(const std::string& tool_id, const std::string& session_id);
+
 }  // namespace agent_pocket
