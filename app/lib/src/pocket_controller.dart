@@ -60,7 +60,7 @@ class ProjectItem {
       );
 }
 
-enum MessageKind { user, assistant, status, cli, error, question }
+enum MessageKind { user, assistant, status, cli, error, question, diff }
 
 class ChatEntry {
   final MessageKind kind;
@@ -69,6 +69,8 @@ class ChatEntry {
   final List<String> options;
   final bool canReplyRemotely;
   String? selectedOption;
+  final String gitBranch;
+  final int changedFiles;
   final DateTime at;
 
   ChatEntry({
@@ -78,6 +80,8 @@ class ChatEntry {
     this.options = const [],
     this.canReplyRemotely = true,
     this.selectedOption,
+    this.gitBranch = '',
+    this.changedFiles = 0,
     DateTime? at,
   }) : at = at ?? DateTime.now();
 }
@@ -680,6 +684,20 @@ class PocketController extends ChangeNotifier {
           }
           if (lastAssistant == null || lastAssistant.text != md) {
             target.messages.add(ChatEntry(kind: MessageKind.assistant, text: md));
+          }
+        }
+        final gd = payload['git_diff'];
+        if (gd is Map<String, dynamic> && gd['has_changes'] == true) {
+          final stat = (gd['stat'] ?? '').toString();
+          final branch = (gd['branch'] ?? '').toString();
+          final count = (gd['changed_files'] as num?)?.toInt() ?? 0;
+          if (stat.isNotEmpty) {
+            target.messages.add(ChatEntry(
+              kind: MessageKind.diff,
+              text: stat,
+              gitBranch: branch,
+              changedFiles: count,
+            ));
           }
         }
         _notifyNewReply(target, md);

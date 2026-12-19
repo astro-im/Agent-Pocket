@@ -422,7 +422,8 @@ for tc in d.get("tool_calls") or []:
              "{\"session_id\":\"" + JsonEscape(client_sid) +
                  "\",\"tool\":\"" + JsonEscape(tool) +
                  "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
-                 "\",\"markdown\":\"" + JsonEscape(final_md) + "\"}",
+                 "\",\"markdown\":\"" + JsonEscape(final_md) +
+                 "\",\"git_diff\":" + BuildGitDiffJson(cwd) + "}",
              true, true);
         return;
       }
@@ -431,7 +432,8 @@ for tc in d.get("tool_calls") or []:
            "{\"session_id\":\"" + JsonEscape(client_sid) +
                "\",\"tool\":\"" + JsonEscape(res.tool_id) +
                "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
-               "\",\"markdown\":\"" + JsonEscape(res.reply_text) + "\"}",
+               "\",\"markdown\":\"" + JsonEscape(res.reply_text) +
+               "\",\"git_diff\":" + BuildGitDiffJson(cwd) + "}",
            true, true);
     }).detach();
     return true;
@@ -602,7 +604,7 @@ for tc in d.get("tool_calls") or []:
                "{\"session_id\":\"" + JsonEscape(client_sid) +
                    "\",\"tool\":\"antigravity\",\"runtime_session_id\":\"" +
                    JsonEscape(res.session_id) + "\",\"markdown\":\"" +
-                   JsonEscape(final_md) + "\"}",
+                   JsonEscape(final_md) + "\",\"git_diff\":" + BuildGitDiffJson(cwd) + "}",
                true, true);
         }
         return;
@@ -641,7 +643,8 @@ for tc in d.get("tool_calls") or []:
              "{\"session_id\":\"" + JsonEscape(client_sid) +
                  "\",\"tool\":\"dsh\",\"runtime_session_id\":\"" +
                  JsonEscape(res.session_id) + "\",\"markdown\":\"" +
-                 JsonEscape(last_text.empty() ? "DSH 桌面端已接收续聊指令" : last_text) + "\"}",
+                 JsonEscape(last_text.empty() ? "DSH 桌面端已接收续聊指令" : last_text) +
+                 "\",\"git_diff\":" + BuildGitDiffJson(cwd) + "}",
              true, true);
         return;
       }
@@ -650,7 +653,8 @@ for tc in d.get("tool_calls") or []:
            "{\"session_id\":\"" + JsonEscape(client_sid) +
                "\",\"tool\":\"" + JsonEscape(res.tool_id) +
                "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
-               "\",\"markdown\":\"" + JsonEscape(res.reply_text) + "\"}",
+               "\",\"markdown\":\"" + JsonEscape(res.reply_text) +
+               "\",\"git_diff\":" + BuildGitDiffJson(cwd) + "}",
            true, true);
     }).detach();
     return true;

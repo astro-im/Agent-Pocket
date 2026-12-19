@@ -96,4 +96,7 @@ ActionResult DeleteToolSession(const std::string& tool_id,
 // Returns persisted custom title override if any, or empty string.
 std::string GetCustomSessionTitle(const std::string& tool_id, const std::string& session_id);
 
+// Inspects cwd for uncommitted Git changes and returns a JSON object string (or "{}" if none/non-git).
+std::string BuildGitDiffJson(const std::string& cwd);
+
 }  // namespace agent_pocket

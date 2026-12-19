@@ -94,6 +94,8 @@ String _toolDisplayName(String toolId) {
       return 'GPT Codex';
     case 'cursor':
       return 'Cursor';
+    case 'pocket':
+      return '托管线程';
     default:
       return toolId;
   }
@@ -516,7 +518,7 @@ class _HomeShellState extends State<_HomeShell> {
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
-                    children: ['antigravity', 'dsh', 'codex', 'cursor'].map((id) {
+                    children: ['antigravity', 'dsh', 'codex', 'pocket', 'cursor'].map((id) {
                       final match = c.tools.where((t) => t.id == id);
                       final ready = match.isNotEmpty && match.first.state == 'ready';
                       final selected = selectedTool == id;
@@ -1536,7 +1538,130 @@ class _SessionDetailPageState extends State<_SessionDetailPage> {
     );
   }
 
+  void _openQuickCommitDialog(BuildContext context, _PocketPalette p) {
+    final msgCtrl = TextEditingController(text: 'chore: update via Agent-Pocket');
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: p.sheetBg,
+        title: Text('一键提交改动', style: TextStyle(color: p.text, fontSize: 16)),
+        content: TextField(
+          controller: msgCtrl,
+          autofocus: true,
+          style: TextStyle(color: p.text, fontSize: 13.5),
+          decoration: InputDecoration(
+            labelText: 'Commit 信息',
+            labelStyle: TextStyle(color: p.text2),
+            filled: true,
+            fillColor: p.surface2,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+            onPressed: () {
+              final raw = msgCtrl.text.trim().replaceAll("'", "'\\''");
+              if (raw.isEmpty) return;
+              Navigator.pop(ctx);
+              widget.ctrl.sendInActiveSession("/run git add -A && git commit -m '$raw'");
+            },
+            style: FilledButton.styleFrom(backgroundColor: p.accent),
+            child: const Text('提交'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildMessageItem(BuildContext context, ChatEntry m, _PocketPalette p) {
+    if (m.kind == MessageKind.diff) {
+      return Container(
+        margin: const EdgeInsets.only(bottom: 12),
+        padding: const EdgeInsets.all(13),
+        decoration: BoxDecoration(
+          color: p.surface,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: p.success.withValues(alpha: 0.45)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.difference_outlined, size: 16, color: p.success),
+                const SizedBox(width: 6),
+                Text(
+                  '工作区改动 · ${m.changedFiles} 个文件',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.success),
+                ),
+                const Spacer(),
+                if (m.gitBranch.isNotEmpty)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: p.surface2,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      m.gitBranch,
+                      style: TextStyle(fontSize: 11, fontFamily: 'Menlo', color: p.text2),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(9),
+              decoration: BoxDecoration(
+                color: p.codeBg,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: p.border),
+              ),
+              child: SelectableText(
+                m.text,
+                style: TextStyle(fontFamily: 'Menlo', fontSize: 11.5, height: 1.4, color: p.text2),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () {
+                      widget.ctrl.sendInActiveSession('/run git diff --stat && git diff | head -n 120');
+                    },
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: p.text,
+                      side: BorderSide(color: p.border),
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+                    ),
+                    icon: const Icon(Icons.code_rounded, size: 15),
+                    label: const Text('查看 Diff', style: TextStyle(fontSize: 12.5)),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: () => _openQuickCommitDialog(context, p),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: p.accent,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+                    ),
+                    icon: const Icon(Icons.check_rounded, size: 15),
+                    label: const Text('一键提交', style: TextStyle(fontSize: 12.5)),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
+
     if (m.kind == MessageKind.question) {
       return Container(
         margin: const EdgeInsets.only(bottom: 12),
