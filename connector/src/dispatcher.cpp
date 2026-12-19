@@ -58,6 +58,22 @@ std::string BuildToolsJson() {
   return os.str();
 }
 
+std::string BuildProjectsJson() {
+  auto projects = ListToolProjects("all");
+  std::ostringstream os;
+  os << "[";
+  for (size_t i = 0; i < projects.size(); ++i) {
+    if (i > 0) os << ",";
+    const auto& p = projects[i];
+    os << "{\"tool_id\":\"" << JsonEscape(p.tool_id) << "\","
+       << "\"id\":\"" << JsonEscape(p.id) << "\","
+       << "\"name\":\"" << JsonEscape(p.name) << "\","
+       << "\"path\":\"" << JsonEscape(p.path) << "\"}";
+  }
+  os << "]";
+  return os.str();
+}
+
 }  // namespace
 
 ConnectorDispatcher::ConnectorDispatcher(std::string state_dir,
@@ -170,7 +186,8 @@ bool ConnectorDispatcher::HandleIncoming(const IncomingCustomEvent& ev) {
     owner_pub_key_ = ExtractJsonStringField(ev.custom_data, "owner_pub");
     SaveOwnerState();
     SendReply(owner_user_id_, "pair.ack",
-              "{\"host\":\"" + JsonEscape(HostName()) + "\",\"tools\":" + BuildToolsJson() + "}",
+              "{\"host\":\"" + JsonEscape(HostName()) + "\",\"tools\":" + BuildToolsJson() +
+                  ",\"projects\":" + BuildProjectsJson() + "}",
               true, false);
     return true;
   }
@@ -191,7 +208,8 @@ bool ConnectorDispatcher::HandleIncoming(const IncomingCustomEvent& ev) {
 
   if (kind == "node.sync") {
     SendReply(owner_user_id_, "node.sync",
-              "{\"host\":\"" + JsonEscape(HostName()) + "\",\"tools\":" + BuildToolsJson() + "}",
+              "{\"host\":\"" + JsonEscape(HostName()) + "\",\"tools\":" + BuildToolsJson() +
+                  ",\"projects\":" + BuildProjectsJson() + "}",
               true, false);
     return true;
   }
@@ -199,9 +217,10 @@ bool ConnectorDispatcher::HandleIncoming(const IncomingCustomEvent& ev) {
   if (kind == "session.create") {
     std::string tool = ExtractJsonStringField(ev.custom_data, "tool");
     std::string cwd = ExtractJsonStringField(ev.custom_data, "cwd");
+    std::string project_id = ExtractJsonStringField(ev.custom_data, "project_id");
     std::string prompt = ExtractJsonStringField(ev.custom_data, "prompt");
     std::string title = ExtractJsonStringField(ev.custom_data, "title");
-    auto res = CreateToolSession(tool, cwd, prompt, title);
+    auto res = CreateToolSession(tool, cwd, prompt, title, project_id);
     if (res.ok) {
       SendReply(owner_user_id_, "task.ack",
                 "{\"ok\":true,\"tool\":\"" + JsonEscape(res.tool_id) +

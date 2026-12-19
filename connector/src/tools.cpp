@@ -339,6 +339,149 @@ std::vector<ToolCheckResult> RunFourToolDoctor() {
   };
 }
 
+std::vector<ProjectSummary> ListToolProjects(const std::string& tool_filter) {
+  std::vector<ProjectSummary> out;
+  auto want = [&](const std::string& id) {
+    return tool_filter.empty() || tool_filter == "all" || tool_filter == id;
+  };
+
+  auto parse_tsv_lines = [&](const std::string& tool_id, const std::string& stdout_text) {
+    std::istringstream iss(stdout_text);
+    std::string line;
+    while (std::getline(iss, line)) {
+      if (line.empty()) continue;
+      size_t p1 = line.find('\t');
+      if (p1 == std::string::npos) continue;
+      size_t p2 = line.find('\t', p1 + 1);
+      if (p2 == std::string::npos) continue;
+      ProjectSummary ps;
+      ps.tool_id = tool_id;
+      ps.id = line.substr(0, p1);
+      ps.name = line.substr(p1 + 1, p2 - p1 - 1);
+      ps.path = line.substr(p2 + 1);
+      if (!ps.id.empty() || !ps.path.empty()) out.push_back(std::move(ps));
+    }
+  };
+
+  // 1. Antigravity projects (projectId + name + path via ListConversations + db-events-cache)
+  if (want("antigravity")) {
+    const char* py = R"(
+import json, os, urllib.request
+addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "")
+csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "")
+if not addr or not csrf:
+    raise SystemExit(0)
+req = urllib.request.Request(
+    f"http://{addr}/product.v1.ConversationService/ListConversations",
+    data=b'{"pageSize":100}',
+    headers={"Content-Type":"application/json","Connect-Protocol-Version":"1","x-antigravity-csrf-token":csrf},
+)
+with urllib.request.urlopen(req, timeout=4) as resp:
+    convs = json.loads(resp.read()).get("conversations", [])
+pids = {}
+for c in convs:
+    pid = c.get("metadata", {}).get("projectId", "")
+    if pid and pid != "outside-of-project":
+        pids.setdefault(pid, c.get("annotations", {}).get("title") or pid[:8])
+conv_to_proj = {}
+cache_path = os.path.expanduser("~/.gemini/antigravity/plugin_data/agy-powertools/db-events-cache.json")
+if os.path.exists(cache_path):
+    try:
+        d = json.load(open(cache_path))
+        for fobj in d.get("files", {}).values():
+            for ev in fobj.get("events", []):
+                cid = ev.get("conversationId")
+                if cid and ev.get("projectPath"):
+                    conv_to_proj[cid] = (ev.get("projectName", ""), ev.get("projectPath", ""))
+    except Exception:
+        pass
+pid_info = {}
+for c in convs:
+    pid = c.get("metadata", {}).get("projectId", "")
+    cid = c.get("id", "")
+    if pid and cid in conv_to_proj and pid not in pid_info:
+        pid_info[pid] = conv_to_proj[cid]
+for pid, fallback in pids.items():
+    name, path = pid_info.get(pid, (fallback[:24], ""))
+    name = (name or os.path.basename(path) or pid[:8]).replace("\t", " ").replace("\n", " ")
+    path = (path or "").replace("\t", " ").replace("\n", " ")
+    print(f"{pid}\t{name}\t{path}")
+)";
+    auto r = RunCommand(std::string("python3 -c ") + ShellQuote(py), "", 5000);
+    if (r.exit_code == 0) parse_tsv_lines("antigravity", r.stdout_text);
+  }
+
+  // 2. DSH registered workspaces from ~/.dsh/storages/workspace.json
+  if (want("dsh")) {
+    const char* py = R"(
+import json, os
+p = os.path.expanduser("~/.dsh/storages/workspace.json")
+if not os.path.exists(p):
+    raise SystemExit(0)
+d = json.load(open(p))
+ws_map = d.get("tables", {}).get("workspaces", {})
+order = d.get("global", {}).get("workspaceIds", list(ws_map.keys()))
+seen = set()
+for wid in list(order) + list(ws_map.keys()):
+    if wid in seen or wid not in ws_map:
+        continue
+    seen.add(wid)
+    w = ws_map[wid] or {}
+    wpath = w.get("path") or ""
+    wname = w.get("name") or os.path.basename(wpath) or wid[:8]
+    if wpath:
+        print(f"{wid}\t{wname}\t{wpath}")
+)";
+    auto r = RunCommand(std::string("python3 -c ") + ShellQuote(py), "", 3000);
+    if (r.exit_code == 0) parse_tsv_lines("dsh", r.stdout_text);
+  }
+
+  // 3. Codex registered local-projects from ~/.codex/.codex-global-state.json
+  if (want("codex")) {
+    const char* py = R"(
+import json, os
+p = os.path.expanduser("~/.codex/.codex-global-state.json")
+if not os.path.exists(p):
+    raise SystemExit(0)
+d = json.load(open(p))
+projs = d.get("local-projects", {})
+for pid, info in list(projs.items())[:20]:
+    roots = info.get("rootPaths") or []
+    wpath = roots[0] if roots else ""
+    wname = info.get("name") or os.path.basename(wpath) or pid[:8]
+    if wpath:
+        print(f"{pid}\t{wname}\t{wpath}")
+)";
+    auto r = RunCommand(std::string("python3 -c ") + ShellQuote(py), "", 3000);
+    if (r.exit_code == 0) parse_tsv_lines("codex", r.stdout_text);
+  }
+
+  // 4. Cursor recent workspace slugs
+  if (want("cursor")) {
+    std::string root = HomeDir() + "/.cursor/projects";
+    if (PathExists(root)) {
+      std::error_code ec;
+      int added = 0;
+      for (const auto& entry : fs::directory_iterator(root, ec)) {
+        if (!entry.is_directory(ec)) continue;
+        std::string slug = entry.path().filename().string();
+        if (slug.rfind("Users-", 0) != 0) continue;
+        if (!fs::is_directory(entry.path() / "agent-transcripts", ec)) continue;
+        ProjectSummary ps;
+        ps.tool_id = "cursor";
+        ps.id = slug;
+        ps.name = slug.size() > 28 ? slug.substr(slug.size() - 28) : slug;
+        ps.path = "/" + slug;
+        std::replace(ps.path.begin(), ps.path.end(), '-', '/');
+        out.push_back(std::move(ps));
+        if (++added >= 10) break;
+      }
+    }
+  }
+
+  return out;
+}
+
 std::vector<SessionSummary> ListToolSessions(const std::string& tool_filter, int limit_per_tool) {
   std::vector<SessionSummary> out;
   auto want = [&](const std::string& id) {
@@ -572,7 +715,8 @@ std::vector<SessionMessage> ReadToolSession(const std::string& tool_id,
 ActionResult CreateToolSession(const std::string& tool_id,
                                const std::string& cwd,
                                const std::string& prompt,
-                               const std::string& title) {
+                               const std::string& title,
+                               const std::string& project_id) {
   ActionResult res;
   res.tool_id = tool_id;
 
@@ -586,7 +730,20 @@ ActionResult CreateToolSession(const std::string& tool_id,
       res.fix_hint = "在 Antigravity 环境内运行或启动 Antigravity 桌面端";
       return res;
     }
-    std::string body = "{\"title\":\"" + JsonEscape(title.empty() ? prompt.substr(0, 32) : title) +
+    std::string resolved_pid = project_id;
+    if (resolved_pid.empty() && !cwd.empty()) {
+      for (const auto& p : ListToolProjects("antigravity")) {
+        if (p.path == cwd || p.name == cwd || p.id == cwd) {
+          resolved_pid = p.id;
+          break;
+        }
+      }
+    }
+    std::string pid_field = resolved_pid.empty()
+                                ? ""
+                                : ("\"projectId\":\"" + JsonEscape(resolved_pid) + "\",");
+    std::string body = "{" + pid_field + "\"title\":\"" +
+                       JsonEscape(title.empty() ? prompt.substr(0, 32) : title) +
                        "\",\"model\":\"flash\",\"tags\":[\"agent-pocket\"],\"prompt\":[{\"text\":\"" +
                        JsonEscape(prompt) + "\"}]}";
     std::string cmd =

@@ -213,10 +213,17 @@ class _HomeShellState extends State<_HomeShell> {
   }
 
   void _openNewSessionSheet(BuildContext context, PocketController c) {
-    String selectedTool = c.tools.any((t) => t.id == 'dsh' && t.state == 'ready')
-        ? 'dsh'
-        : (c.tools.isNotEmpty ? c.tools.first.id : 'dsh');
-    final cwdCtrl = TextEditingController(text: '/Users/dylan/workspace/promotion');
+    String selectedTool = c.tools.any((t) => t.id == 'antigravity' && t.state == 'ready')
+        ? 'antigravity'
+        : (c.tools.any((t) => t.id == 'dsh' && t.state == 'ready') ? 'dsh' : 'codex');
+
+    List<ProjectItem> initialProjects = c.projectsForTool(selectedTool);
+    String selectedProjectId = initialProjects.isNotEmpty ? initialProjects.first.id : '';
+    final cwdCtrl = TextEditingController(
+      text: initialProjects.isNotEmpty
+          ? initialProjects.first.path
+          : '/Users/dylan/workspace/promotion',
+    );
     final promptCtrl = TextEditingController();
 
     showModalBottomSheet(
@@ -227,72 +234,120 @@ class _HomeShellState extends State<_HomeShell> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheet) => Padding(
-          padding: EdgeInsets.fromLTRB(
-            20,
-            20,
-            20,
-            MediaQuery.of(ctx).viewInsets.bottom + 24,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text('新建会话', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
-              const SizedBox(height: 14),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: ['dsh', 'antigravity', 'codex', 'cursor'].map((id) {
-                  final match = c.tools.where((t) => t.id == id);
-                  final ready = match.isNotEmpty && match.first.state == 'ready';
-                  return ChoiceChip(
-                    label: Text('${ready ? "● " : "○ "}$id'),
-                    selected: selectedTool == id,
-                    onSelected: (_) => setSheet(() => selectedTool = id),
-                  );
-                }).toList(),
+        builder: (ctx, setSheet) {
+          final toolProjects = c.projectsForTool(selectedTool);
+          return Padding(
+            padding: EdgeInsets.fromLTRB(
+              20,
+              20,
+              20,
+              MediaQuery.of(ctx).viewInsets.bottom + 24,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text('新建会话', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 12),
+                  const Text('1. 选择工具', style: TextStyle(fontSize: 12, color: Colors.white54)),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: ['antigravity', 'dsh', 'codex', 'cursor'].map((id) {
+                      final match = c.tools.where((t) => t.id == id);
+                      final ready = match.isNotEmpty && match.first.state == 'ready';
+                      return ChoiceChip(
+                        label: Text('${ready ? "● " : "○ "}$id'),
+                        selected: selectedTool == id,
+                        onSelected: (_) {
+                          setSheet(() {
+                            selectedTool = id;
+                            final nextProjects = c.projectsForTool(id);
+                            if (nextProjects.isNotEmpty) {
+                              selectedProjectId = nextProjects.first.id;
+                              cwdCtrl.text = nextProjects.first.path;
+                            } else {
+                              selectedProjectId = '';
+                            }
+                          });
+                        },
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    '2. 选择工区（共 ${toolProjects.length} 个）',
+                    style: const TextStyle(fontSize: 12, color: Colors.white54),
+                  ),
+                  const SizedBox(height: 6),
+                  if (toolProjects.isNotEmpty)
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: toolProjects.map((p) {
+                        final isSel = selectedProjectId == p.id;
+                        return ChoiceChip(
+                          label: Text(p.name),
+                          selected: isSel,
+                          onSelected: (_) {
+                            setSheet(() {
+                              selectedProjectId = p.id;
+                              cwdCtrl.text = p.path;
+                            });
+                          },
+                        );
+                      }).toList(),
+                    )
+                  else
+                    const Text(
+                      '未拉取到该工具工区，请点首页右上角刷新或手动填写路径',
+                      style: TextStyle(fontSize: 12, color: Colors.amber),
+                    ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: cwdCtrl,
+                    decoration: const InputDecoration(
+                      labelText: '项目目录（自动回填，可修改）',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: promptCtrl,
+                    maxLines: 2,
+                    decoration: const InputDecoration(
+                      labelText: '首条任务',
+                      hintText: '例如：武汉天气怎么样',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  FilledButton(
+                    onPressed: () async {
+                      if (promptCtrl.text.trim().isEmpty) return;
+                      Navigator.pop(ctx);
+                      final sess = await c.createSession(
+                        toolId: selectedTool,
+                        projectId: selectedProjectId,
+                        cwd: cwdCtrl.text.trim(),
+                        prompt: promptCtrl.text.trim(),
+                      );
+                      if (sess != null && context.mounted) {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(builder: (_) => _SessionDetailPage(ctrl: c)),
+                        );
+                      }
+                    },
+                    child: const Text('开始会话'),
+                  ),
+                ],
               ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: cwdCtrl,
-                decoration: const InputDecoration(
-                  labelText: '项目目录',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: promptCtrl,
-                maxLines: 2,
-                decoration: const InputDecoration(
-                  labelText: '首条任务',
-                  hintText: '例如：武汉天气怎么样',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 16),
-              FilledButton(
-                onPressed: () async {
-                  if (promptCtrl.text.trim().isEmpty) return;
-                  Navigator.pop(ctx);
-                  final sess = await c.createSession(
-                    toolId: selectedTool,
-                    cwd: cwdCtrl.text.trim(),
-                    prompt: promptCtrl.text.trim(),
-                  );
-                  if (sess != null && context.mounted) {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (_) => _SessionDetailPage(ctrl: c)),
-                    );
-                  }
-                },
-                child: const Text('开始会话'),
-              ),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       ),
     );
   }

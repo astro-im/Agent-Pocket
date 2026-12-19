@@ -30,6 +30,13 @@ struct SessionSummary {
   std::string status;
 };
 
+struct ProjectSummary {
+  std::string tool_id;
+  std::string id;
+  std::string name;
+  std::string path;
+};
+
 struct SessionMessage {
   std::string role;  // "user" | "assistant"
   std::string text;
@@ -49,6 +56,9 @@ struct ActionResult {
 // Runs 4-tool onboarding doctor (Antigravity, Codex, DSH, Cursor).
 std::vector<ToolCheckResult> RunFourToolDoctor();
 
+// Lists real workspaces / projects configured across all 4 tools.
+std::vector<ProjectSummary> ListToolProjects(const std::string& tool_filter = "all");
+
 // Lists recent sessions across requested tool ("all" or specific tool_id).
 std::vector<SessionSummary> ListToolSessions(const std::string& tool_filter = "all",
                                              int limit_per_tool = 5);
@@ -62,7 +72,8 @@ std::vector<SessionMessage> ReadToolSession(const std::string& tool_id,
 ActionResult CreateToolSession(const std::string& tool_id,
                                const std::string& cwd,
                                const std::string& prompt,
-                               const std::string& title = "");
+                               const std::string& title = "",
+                               const std::string& project_id = "");
 
 // Sends a follow-up message / resumes an existing session in the target tool.
 // For codex: mode="queue" (default, desktop visible) or "exec" (immediate CLI reply).

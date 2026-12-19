@@ -38,6 +38,27 @@ class ToolBadge {
       );
 }
 
+class ProjectItem {
+  final String toolId;
+  final String id;
+  final String name;
+  final String path;
+
+  ProjectItem({
+    required this.toolId,
+    required this.id,
+    required this.name,
+    required this.path,
+  });
+
+  factory ProjectItem.fromJson(Map<String, dynamic> j) => ProjectItem(
+        toolId: (j['tool_id'] ?? '').toString(),
+        id: (j['id'] ?? '').toString(),
+        name: (j['name'] ?? '').toString(),
+        path: (j['path'] ?? '').toString(),
+      );
+}
+
 class ChatEntry {
   final String role; // user | assistant | cli | system
   final String text;
@@ -88,8 +109,12 @@ class PocketController extends ChangeNotifier {
   String? pairedNodeUid;
   String? pairedHostName;
   List<ToolBadge> tools = [];
+  List<ProjectItem> projects = [];
   final List<PocketSession> sessions = [];
   PocketSession? activeSession;
+
+  List<ProjectItem> projectsForTool(String toolId) =>
+      projects.where((p) => p.toolId == toolId).toList();
 
   String? _pendingPairUid;
   String? _pendingPairCode;
@@ -206,6 +231,7 @@ class PocketController extends ChangeNotifier {
     required String toolId,
     required String cwd,
     required String prompt,
+    String projectId = '',
   }) async {
     if (!isPaired) return null;
     final sess = PocketSession(
@@ -227,6 +253,7 @@ class PocketController extends ChangeNotifier {
         'kind': 'session.create',
         'id': 'create_${DateTime.now().millisecondsSinceEpoch}',
         'tool': toolId,
+        'project_id': projectId,
         'cwd': cwd,
         'prompt': prompt,
       },
@@ -348,6 +375,7 @@ class PocketController extends ChangeNotifier {
       pairedNodeUid = ev.senderUserId;
       pairedHostName = (payload['host'] ?? ev.senderUserId).toString();
       _parseTools(payload['tools']);
+      _parseProjects(payload['projects']);
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('paired_node_uid', pairedNodeUid!);
       await prefs.setString('paired_host_name', pairedHostName!);
@@ -360,6 +388,7 @@ class PocketController extends ChangeNotifier {
     if (kind == 'node.sync' && ev.senderUserId == pairedNodeUid) {
       pairedHostName = (payload['host'] ?? pairedHostName).toString();
       _parseTools(payload['tools']);
+      _parseProjects(payload['projects']);
       statusBanner = '已在线 · $pairedHostName';
       notifyListeners();
       return;
@@ -418,6 +447,15 @@ class PocketController extends ChangeNotifier {
       tools = raw
           .whereType<Map<String, dynamic>>()
           .map(ToolBadge.fromJson)
+          .toList();
+    }
+  }
+
+  void _parseProjects(dynamic raw) {
+    if (raw is List) {
+      projects = raw
+          .whereType<Map<String, dynamic>>()
+          .map(ProjectItem.fromJson)
           .toList();
     }
   }
