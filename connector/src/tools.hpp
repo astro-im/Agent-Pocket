@@ -1,0 +1,63 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+namespace agent_pocket {
+
+enum class ToolState {
+  kReady,
+  kNeedsSetup,
+  kNotInstalled,
+};
+
+struct ToolCheckResult {
+  std::string id;            // "antigravity" | "codex" | "dsh" | "cursor"
+  std::string display_name;
+  ToolState state = ToolState::kNotInstalled;
+  std::string mode;          // "desktop_live" | "cli_native" | "summary_handoff"
+  int session_count = 0;
+  std::string detail;
+  std::string fix_hint;
+};
+
+struct SessionSummary {
+  std::string tool_id;
+  std::string session_id;
+  std::string title;
+  std::string project_path;
+  std::string updated_at;
+  std::string status;
+};
+
+struct ActionResult {
+  bool ok = false;
+  std::string tool_id;
+  std::string session_id;
+  std::string mode;
+  std::string reply_text;
+  std::string error_code;
+  std::string error_message;
+  std::string fix_hint;
+};
+
+// Runs 4-tool onboarding doctor (Antigravity, Codex, DSH, Cursor).
+std::vector<ToolCheckResult> RunFourToolDoctor();
+
+// Lists recent sessions across requested tool ("all" or specific tool_id).
+std::vector<SessionSummary> ListToolSessions(const std::string& tool_filter = "all",
+                                             int limit_per_tool = 5);
+
+// Creates a new session in the target tool & sends initial prompt.
+ActionResult CreateToolSession(const std::string& tool_id,
+                               const std::string& cwd,
+                               const std::string& prompt,
+                               const std::string& title = "");
+
+// Sends a follow-up message / resumes an existing session in the target tool.
+ActionResult SendToolMessage(const std::string& tool_id,
+                             const std::string& session_id,
+                             const std::string& cwd,
+                             const std::string& prompt);
+
+}  // namespace agent_pocket

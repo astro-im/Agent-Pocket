@@ -1,0 +1,607 @@
+#include "tools.hpp"
+
+#include "shell_util.hpp"
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+namespace fs = std::filesystem;
+
+namespace agent_pocket {
+
+namespace {
+
+constexpr const char* kDshCliPath =
+    "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh";
+
+std::string FindCursorAgentBin() {
+  std::string local_agent = HomeDir() + "/.local/bin/agent";
+  if (IsExecutable(local_agent)) return local_agent;
+  std::string local_ca = HomeDir() + "/.local/bin/cursor-agent";
+  if (IsExecutable(local_ca)) return local_ca;
+  auto r = RunCommand("which agent 2>/dev/null || which cursor-agent 2>/dev/null", "", 2000);
+  std::string p = Trim(r.stdout_text);
+  return (!p.empty() && IsExecutable(p)) ? p : "";
+}
+
+std::string FindCodexCommand() {
+  auto r = RunCommand("which codex 2>/dev/null", "", 2000);
+  std::string p = Trim(r.stdout_text);
+  if (!p.empty() && IsExecutable(p)) return ShellQuote(p);
+  auto npx = RunCommand("which npx 2>/dev/null", "", 2000);
+  if (!Trim(npx.stdout_text).empty()) return "npx -y @openai/codex";
+  return "";
+}
+
+int CountFilesMatching(const std::string& root, const std::string& suffix, int max_depth = 5) {
+  if (!PathExists(root)) return 0;
+  int count = 0;
+  std::error_code ec;
+  fs::recursive_directory_iterator it(
+      root, fs::directory_options::skip_permission_denied, ec);
+  fs::recursive_directory_iterator end;
+  while (it != end && !ec) {
+    if (it.depth() > max_depth) {
+      it.disable_recursion_pending();
+    } else if (it->is_regular_file(ec)) {
+      std::string name = it->path().filename().string();
+      if (name.size() >= suffix.size() &&
+          name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+        ++count;
+      }
+    }
+    it.increment(ec);
+  }
+  return count;
+}
+
+int CountLines(const std::string& path) {
+  std::ifstream in(path);
+  if (!in.is_open()) return 0;
+  int n = 0;
+  std::string line;
+  while (std::getline(in, line)) {
+    if (!line.empty()) ++n;
+  }
+  return n;
+}
+
+ToolCheckResult CheckAntigravity() {
+  ToolCheckResult r;
+  r.id = "antigravity";
+  r.display_name = "Antigravity";
+  r.mode = "desktop_live";
+
+  bool app_installed = PathExists("/Applications/Antigravity.app");
+  std::string ls_addr = GetEnvString("ANTIGRAVITY_LS_ADDRESS");
+  std::string csrf = GetEnvString("ANTIGRAVITY_CSRF_TOKEN");
+  std::string brain_dir = HomeDir() + "/.gemini/antigravity/brain";
+
+  if (!app_installed && ls_addr.empty() && !PathExists(brain_dir)) {
+    r.state = ToolState::kNotInstalled;
+    r.detail = "未检测到 Antigravity.app";
+    r.fix_hint = "安装 Antigravity 桌面端后重新运行 agent-pocket doctor";
+    return r;
+  }
+
+  if (!ls_addr.empty() && !csrf.empty()) {
+    std::string cmd =
+        "curl -sS --max-time 3 -X POST " +
+        ShellQuote("http://" + ls_addr + "/product.v1.ConversationService/ListConversations") +
+        " -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1'" +
+        " -H " + ShellQuote("x-antigravity-csrf-token: " + csrf) +
+        " -d '{\"pageSize\": 100}'";
+    auto out = RunCommand(cmd, "", 4000);
+    if (out.exit_code == 0 && out.stdout_text.find("\"conversations\"") != std::string::npos) {
+      int count = 0;
+      size_t pos = 0;
+      while ((pos = out.stdout_text.find("\"rootConversationId\"", pos)) != std::string::npos) {
+        ++count;
+        pos += 20;
+      }
+      r.session_count = count;
+      r.state = ToolState::kReady;
+      r.detail = "ConversationService 在线（桌面侧边栏实时联动）";
+      return r;
+    }
+  }
+
+  // Fallback count from local brain transcripts
+  if (PathExists(brain_dir)) {
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(brain_dir, ec)) {
+      if (entry.is_directory(ec)) ++r.session_count;
+    }
+  }
+  r.state = ToolState::kNeedsSetup;
+  r.detail = "已安装桌面端，当前 shell 未注入 ANTIGRAVITY_LS_ADDRESS";
+  r.fix_hint = "在 Antigravity 会话内运行 `agent-pocket up`，或启动 Antigravity 桌面端后复检";
+  return r;
+}
+
+ToolCheckResult CheckCodex() {
+  ToolCheckResult r;
+  r.id = "codex";
+  r.display_name = "GPT (Codex)";
+  r.mode = "desktop_live";
+
+  std::string codex_dir = HomeDir() + "/.codex";
+  std::string auth_file = codex_dir + "/auth.json";
+  std::string index_file = codex_dir + "/session_index.jsonl";
+  bool has_dir = PathExists(codex_dir);
+  bool has_auth = PathExists(auth_file);
+  r.session_count = CountLines(index_file);
+  if (r.session_count == 0) {
+    r.session_count = CountFilesMatching(codex_dir + "/sessions", ".jsonl", 4);
+  }
+
+  std::string codex_cmd = FindCodexCommand();
+  if (!has_dir && codex_cmd.empty()) {
+    r.state = ToolState::kNotInstalled;
+    r.detail = "未检测到 ~/.codex 或 codex CLI";
+    r.fix_hint = "执行: npm i -g @openai/codex && codex login";
+    return r;
+  }
+
+  if (has_auth && !codex_cmd.empty()) {
+    r.state = ToolState::kReady;
+    r.detail = "已复用 ~/.codex/auth.json（支持 codex queue 桌面入队与 exec resume）";
+    return r;
+  }
+
+  r.state = ToolState::kNeedsSetup;
+  if (!has_auth) {
+    r.detail = "缺少 ~/.codex/auth.json 登录态";
+    r.fix_hint = "执行: codex login";
+  } else {
+    r.detail = "已有历史会话与登录态，但缺少 codex CLI";
+    r.fix_hint = "执行: npm i -g @openai/codex";
+  }
+  return r;
+}
+
+ToolCheckResult CheckDsh() {
+  ToolCheckResult r;
+  r.id = "dsh";
+  r.display_name = "DSH";
+  r.mode = "cli_native";
+
+  std::string dsh_dir = HomeDir() + "/.dsh";
+  bool has_cli = IsExecutable(kDshCliPath);
+  bool has_dir = PathExists(dsh_dir);
+  r.session_count = CountFilesMatching(dsh_dir + "/sessions", ".jsonl.zstd", 4);
+
+  if (!has_cli && !has_dir) {
+    r.state = ToolState::kNotInstalled;
+    r.detail = "未检测到 DeepSeek Harness.app";
+    r.fix_hint = "安装 DeepSeek Harness.app 后重新运行 agent-pocket doctor";
+    return r;
+  }
+
+  bool has_api_key = !GetEnvString("DEEPSEEK_API_KEY").empty();
+  bool has_desktop_cred = PathExists(dsh_dir + "/.credentials.yaml");
+
+  if (has_cli && has_api_key) {
+    r.state = ToolState::kReady;
+    r.detail = "dsh headless --json 与 --session-id 已就绪（DEEPSEEK_API_KEY 已配置）";
+    return r;
+  }
+
+  r.state = ToolState::kNeedsSetup;
+  if (has_desktop_cred) {
+    r.detail = "已检测到桌面 DeepSeek 账号登录态，headless 需插件桥接或 API Key";
+    r.fix_hint = "装桌面插件: dsh plugin --profile desktop add <agent-pocket-dsh>（或 export DEEPSEEK_API_KEY=...）";
+  } else {
+    r.detail = "已发现 DSH，待配置凭证";
+    r.fix_hint = "在 DeepSeek Harness.app 登录账号或设置 export DEEPSEEK_API_KEY=...";
+  }
+  return r;
+}
+
+ToolCheckResult CheckCursor() {
+  ToolCheckResult r;
+  r.id = "cursor";
+  r.display_name = "Cursor";
+  r.mode = "summary_handoff";
+
+  bool app_installed = PathExists("/Applications/Cursor.app");
+  std::string cursor_projects = HomeDir() + "/.cursor/projects";
+  r.session_count = CountFilesMatching(cursor_projects, ".jsonl", 5);
+  std::string agent_bin = FindCursorAgentBin();
+
+  if (!app_installed && agent_bin.empty() && !PathExists(cursor_projects)) {
+    r.state = ToolState::kNotInstalled;
+    r.detail = "未检测到 Cursor.app 或 cursor-agent CLI";
+    r.fix_hint = "执行: curl -fsS https://cursor.com/install | bash && agent login";
+    return r;
+  }
+
+  if (agent_bin.empty()) {
+    r.state = ToolState::kNeedsSetup;
+    r.detail = "已发现 IDE 历史 transcript（不碰 state.vscdb），尚未安装 cursor-agent CLI";
+    r.fix_hint = "执行: curl -fsS https://cursor.com/install | bash && agent login";
+    return r;
+  }
+
+  auto st = RunCommand(ShellQuote(agent_bin) + " status 2>&1", "", 4000);
+  std::string combined = st.stdout_text + st.stderr_text;
+  if (st.exit_code == 0 &&
+      combined.find("Not logged in") == std::string::npos &&
+      combined.find("Authentication required") == std::string::npos) {
+    r.state = ToolState::kReady;
+    r.detail = "cursor-agent 已登录（支持 stream-json 续跑与 IDE 历史摘要接力）";
+    return r;
+  }
+
+  r.state = ToolState::kNeedsSetup;
+  r.detail = "cursor-agent CLI 已安装，尚未登录（历史记录已可读）";
+  r.fix_hint = "终端执行一次: agent login（或设置 CURSOR_API_KEY）";
+  return r;
+}
+
+}  // namespace
+
+std::vector<ToolCheckResult> RunFourToolDoctor() {
+  return {
+      CheckAntigravity(),
+      CheckCodex(),
+      CheckDsh(),
+      CheckCursor(),
+  };
+}
+
+std::vector<SessionSummary> ListToolSessions(const std::string& tool_filter, int limit_per_tool) {
+  std::vector<SessionSummary> out;
+  auto want = [&](const std::string& id) {
+    return tool_filter.empty() || tool_filter == "all" || tool_filter == id;
+  };
+
+  // 1. Antigravity via ConversationService
+  if (want("antigravity")) {
+    std::string ls_addr = GetEnvString("ANTIGRAVITY_LS_ADDRESS");
+    std::string csrf = GetEnvString("ANTIGRAVITY_CSRF_TOKEN");
+    if (!ls_addr.empty() && !csrf.empty()) {
+      std::string cmd =
+          "curl -sS --max-time 4 -X POST " +
+          ShellQuote("http://" + ls_addr + "/product.v1.ConversationService/ListConversations") +
+          " -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1'" +
+          " -H " + ShellQuote("x-antigravity-csrf-token: " + csrf) +
+          " -d '{\"pageSize\": " + std::to_string(limit_per_tool) + "}'";
+      auto r = RunCommand(cmd, "", 5000);
+      if (r.exit_code == 0) {
+        // Parse conversation objects simply by splitting on `"id":"`
+        size_t pos = 0;
+        int added = 0;
+        while (added < limit_per_tool && (pos = r.stdout_text.find("{\"id\":\"", pos)) != std::string::npos) {
+          size_t next = r.stdout_text.find("{\"id\":\"", pos + 7);
+          std::string chunk = (next == std::string::npos)
+                                  ? r.stdout_text.substr(pos)
+                                  : r.stdout_text.substr(pos, next - pos);
+          SessionSummary s;
+          s.tool_id = "antigravity";
+          s.session_id = ExtractJsonStringField(chunk, "id");
+          s.title = ExtractJsonStringField(chunk, "title");
+          if (s.title.empty()) s.title = ExtractJsonStringField(chunk, "summary");
+          s.status = ExtractJsonStringField(chunk, "runState");
+          s.updated_at = ExtractJsonStringField(chunk, "updateTime");
+          s.project_path = ExtractJsonStringField(chunk, "projectId");
+          if (!s.session_id.empty()) {
+            out.push_back(std::move(s));
+            ++added;
+          }
+          pos += 7;
+        }
+      }
+    }
+  }
+
+  // 2. Codex via ~/.codex/session_index.jsonl (tail N)
+  if (want("codex")) {
+    std::ifstream in(HomeDir() + "/.codex/session_index.jsonl");
+    std::vector<std::string> lines;
+    std::string line;
+    while (std::getline(in, line)) {
+      if (!line.empty()) lines.push_back(line);
+    }
+    int start = std::max(0, static_cast<int>(lines.size()) - limit_per_tool);
+    for (int i = static_cast<int>(lines.size()) - 1; i >= start; --i) {
+      SessionSummary s;
+      s.tool_id = "codex";
+      s.session_id = ExtractJsonStringField(lines[i], "id");
+      s.title = ExtractJsonStringField(lines[i], "thread_name");
+      s.updated_at = ExtractJsonStringField(lines[i], "updated_at");
+      s.status = "indexed";
+      if (!s.session_id.empty()) out.push_back(std::move(s));
+    }
+  }
+
+  // 3. DSH via ~/.dsh/sessions/<workspace>/<session-id>/session.v4.jsonl.zstd
+  if (want("dsh")) {
+    std::string dsh_sessions = HomeDir() + "/.dsh/sessions";
+    if (PathExists(dsh_sessions)) {
+      struct Item {
+        fs::file_time_type mtime;
+        std::string workspace;
+        std::string sid;
+      };
+      std::vector<Item> items;
+      std::error_code ec;
+      for (const auto& ws : fs::directory_iterator(dsh_sessions, ec)) {
+        if (!ws.is_directory(ec)) continue;
+        for (const auto& sess : fs::directory_iterator(ws.path(), ec)) {
+          if (!sess.is_directory(ec)) continue;
+          fs::path data = sess.path() / "session.v4.jsonl.zstd";
+          if (fs::exists(data, ec)) {
+            items.push_back({fs::last_write_time(data, ec),
+                             ws.path().filename().string(),
+                             sess.path().filename().string()});
+          }
+        }
+      }
+      std::sort(items.begin(), items.end(),
+                [](const Item& a, const Item& b) { return a.mtime > b.mtime; });
+      for (int i = 0; i < std::min<int>(limit_per_tool, static_cast<int>(items.size())); ++i) {
+        SessionSummary s;
+        s.tool_id = "dsh";
+        s.session_id = items[i].sid;
+        s.project_path = items[i].workspace;
+        s.title = items[i].sid;
+        s.status = "zstd_local";
+        out.push_back(std::move(s));
+      }
+    }
+  }
+
+  // 4. Cursor via ~/.cursor/projects/*/agent-transcripts/<uuid>/<uuid>.jsonl
+  if (want("cursor")) {
+    std::string cursor_projects = HomeDir() + "/.cursor/projects";
+    if (PathExists(cursor_projects)) {
+      struct Item {
+        fs::file_time_type mtime;
+        std::string project;
+        std::string sid;
+      };
+      std::vector<Item> items;
+      std::error_code ec;
+      for (const auto& proj : fs::directory_iterator(cursor_projects, ec)) {
+        fs::path tr = proj.path() / "agent-transcripts";
+        if (!fs::is_directory(tr, ec)) continue;
+        for (const auto& sess : fs::directory_iterator(tr, ec)) {
+          if (!sess.is_directory(ec)) continue;
+          std::string sid = sess.path().filename().string();
+          fs::path f = sess.path() / (sid + ".jsonl");
+          if (fs::exists(f, ec)) {
+            items.push_back({fs::last_write_time(f, ec), proj.path().filename().string(), sid});
+          }
+        }
+      }
+      std::sort(items.begin(), items.end(),
+                [](const Item& a, const Item& b) { return a.mtime > b.mtime; });
+      for (int i = 0; i < std::min<int>(limit_per_tool, static_cast<int>(items.size())); ++i) {
+        SessionSummary s;
+        s.tool_id = "cursor";
+        s.session_id = items[i].sid;
+        s.project_path = items[i].project;
+        s.title = items[i].sid;
+        s.status = "transcript_jsonl";
+        out.push_back(std::move(s));
+      }
+    }
+  }
+
+  return out;
+}
+
+ActionResult CreateToolSession(const std::string& tool_id,
+                               const std::string& cwd,
+                               const std::string& prompt,
+                               const std::string& title) {
+  ActionResult res;
+  res.tool_id = tool_id;
+
+  if (tool_id == "antigravity") {
+    res.mode = "desktop_live";
+    std::string ls_addr = GetEnvString("ANTIGRAVITY_LS_ADDRESS");
+    std::string csrf = GetEnvString("ANTIGRAVITY_CSRF_TOKEN");
+    if (ls_addr.empty() || csrf.empty()) {
+      res.error_code = "TOOL_NOT_READY";
+      res.error_message = "未检测到 ANTIGRAVITY_LS_ADDRESS / CSRF token";
+      res.fix_hint = "在 Antigravity 环境内运行或启动 Antigravity 桌面端";
+      return res;
+    }
+    std::string body = "{\"title\":\"" + JsonEscape(title.empty() ? prompt.substr(0, 32) : title) +
+                       "\",\"model\":\"flash\",\"tags\":[\"agent-pocket\"],\"prompt\":[{\"text\":\"" +
+                       JsonEscape(prompt) + "\"}]}";
+    std::string cmd =
+        "curl -sS --max-time 10 -X POST " +
+        ShellQuote("http://" + ls_addr + "/product.v1.ConversationService/CreateConversation") +
+        " -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1'" +
+        " -H " + ShellQuote("x-antigravity-csrf-token: " + csrf) +
+        " -d " + ShellQuote(body);
+    auto r = RunCommand(cmd, cwd, 12000);
+    if (r.exit_code == 0) {
+      res.session_id = ExtractJsonStringField(r.stdout_text, "id");
+      if (!res.session_id.empty()) {
+        res.ok = true;
+        res.reply_text = "已在 Antigravity 创建会话并启动执行（桌面侧边栏实时可见）";
+        return res;
+      }
+    }
+    res.error_code = "CREATE_FAILED";
+    res.error_message = Trim(r.stdout_text + " " + r.stderr_text);
+    return res;
+  }
+
+  if (tool_id == "codex") {
+    res.mode = "cli_native";
+    std::string cmd_bin = FindCodexCommand();
+    if (cmd_bin.empty()) {
+      res.error_code = "TOOL_NOT_READY";
+      res.error_message = "未找到 codex CLI";
+      res.fix_hint = "执行: npm i -g @openai/codex";
+      return res;
+    }
+    std::string cmd = cmd_bin + " exec --skip-git-repo-check --json " + ShellQuote(prompt);
+    auto r = RunCommand(cmd, cwd, 60000);
+    res.session_id = ExtractJsonStringField(r.stdout_text, "thread_id");
+    std::string msg = ExtractJsonStringField(r.stdout_text, "text");
+    if (r.exit_code == 0 && !res.session_id.empty()) {
+      res.ok = true;
+      res.reply_text = msg.empty() ? r.stdout_text : msg;
+      return res;
+    }
+    res.error_code = "EXEC_FAILED";
+    res.error_message = Trim(r.stdout_text + " " + r.stderr_text);
+    return res;
+  }
+
+  if (tool_id == "dsh") {
+    res.mode = "cli_native";
+    if (!IsExecutable(kDshCliPath)) {
+      res.error_code = "TOOL_NOT_READY";
+      res.error_message = "未找到 DSH CLI";
+      return res;
+    }
+    std::string cmd = std::string(ShellQuote(kDshCliPath)) +
+                      " headless --json --approval-policy never " + ShellQuote(prompt);
+    auto r = RunCommand(cmd, cwd, 60000);
+    res.session_id = ExtractJsonStringField(r.stdout_text, "sessionId");
+    if (r.stdout_text.find("MISSING_CREDENTIAL") != std::string::npos ||
+        r.stdout_text.find("ACCOUNT_SIGN_IN_REQUIRED") != std::string::npos) {
+      res.error_code = "MISSING_CREDENTIAL";
+      res.error_message = "DSH headless 缺少凭证（桌面账号态需走 DSH 插件）";
+      res.fix_hint = "配置 export DEEPSEEK_API_KEY=... 或安装 DSH desktop 插件";
+      return res;
+    }
+    if (r.exit_code == 0 && !res.session_id.empty()) {
+      res.ok = true;
+      res.reply_text = ExtractJsonStringField(r.stdout_text, "text");
+      return res;
+    }
+    res.error_code = "EXEC_FAILED";
+    res.error_message = Trim(r.stdout_text + " " + r.stderr_text);
+    return res;
+  }
+
+  if (tool_id == "cursor") {
+    res.mode = "summary_handoff";
+    std::string agent_bin = FindCursorAgentBin();
+    if (agent_bin.empty()) {
+      res.error_code = "TOOL_NOT_READY";
+      res.error_message = "未安装 cursor-agent CLI";
+      res.fix_hint = "执行: curl -fsS https://cursor.com/install | bash && agent login";
+      return res;
+    }
+    // Use stop_after_first_line=true so `agent create-chat` never hangs after printing UUID.
+    auto cr = RunCommand(ShellQuote(agent_bin) + " create-chat", cwd, 8000, true);
+    res.session_id = Trim(cr.stdout_text);
+    if (res.session_id.empty()) {
+      res.error_code = "CREATE_FAILED";
+      res.error_message = Trim(cr.stderr_text);
+      return res;
+    }
+    return SendToolMessage("cursor", res.session_id, cwd, prompt);
+  }
+
+  res.error_code = "UNSUPPORTED_TOOL";
+  res.error_message = "不支持的工具: " + tool_id;
+  return res;
+}
+
+ActionResult SendToolMessage(const std::string& tool_id,
+                             const std::string& session_id,
+                             const std::string& cwd,
+                             const std::string& prompt) {
+  ActionResult res;
+  res.tool_id = tool_id;
+  res.session_id = session_id;
+
+  if (tool_id == "codex") {
+    res.mode = "desktop_live";
+    std::string cmd_bin = FindCodexCommand();
+    if (cmd_bin.empty()) {
+      res.error_code = "TOOL_NOT_READY";
+      res.error_message = "未找到 codex CLI";
+      return res;
+    }
+    std::string cmd = cmd_bin + " queue --thread " + ShellQuote(session_id) +
+                      " --message " + ShellQuote(prompt) + " --resume";
+    auto r = RunCommand(cmd, cwd, 15000);
+    if (r.exit_code == 0) {
+      res.ok = true;
+      res.reply_text = Trim(r.stdout_text + "\n" + r.stderr_text);
+      return res;
+    }
+    res.error_code = "QUEUE_FAILED";
+    res.error_message = Trim(r.stdout_text + " " + r.stderr_text);
+    return res;
+  }
+
+  if (tool_id == "dsh") {
+    res.mode = "cli_native";
+    std::string cmd = std::string(ShellQuote(kDshCliPath)) +
+                      " headless --json --approval-policy never --session-id " +
+                      ShellQuote(session_id) + " " + ShellQuote(prompt);
+    auto r = RunCommand(cmd, cwd, 60000);
+    if (r.stdout_text.find("MISSING_CREDENTIAL") != std::string::npos) {
+      res.error_code = "MISSING_CREDENTIAL";
+      res.error_message = "DSH headless 缺少凭证";
+      res.fix_hint = "配置 export DEEPSEEK_API_KEY=... 或安装 DSH desktop 插件";
+      return res;
+    }
+    if (r.exit_code == 0) {
+      res.ok = true;
+      res.reply_text = ExtractJsonStringField(r.stdout_text, "text");
+      return res;
+    }
+    res.error_code = "RESUME_FAILED";
+    res.error_message = Trim(r.stdout_text + " " + r.stderr_text);
+    return res;
+  }
+
+  if (tool_id == "cursor") {
+    res.mode = "summary_handoff";
+    std::string agent_bin = FindCursorAgentBin();
+    if (agent_bin.empty()) {
+      res.error_code = "TOOL_NOT_READY";
+      res.error_message = "未安装 cursor-agent CLI";
+      return res;
+    }
+    std::string cmd = ShellQuote(agent_bin) +
+                      " -p --resume " + ShellQuote(session_id) +
+                      " --workspace " + ShellQuote(cwd) +
+                      " --output-format stream-json --stream-partial-output " +
+                      ShellQuote(prompt);
+    auto r = RunCommand(cmd, cwd, 60000);
+    std::string combined = r.stdout_text + r.stderr_text;
+    if (combined.find("Authentication required") != std::string::npos) {
+      res.error_code = "AUTH_REQUIRED";
+      res.error_message = "cursor-agent 尚未登录";
+      res.fix_hint = "终端执行一次: agent login（或设置 CURSOR_API_KEY）";
+      return res;
+    }
+    if (r.exit_code == 0) {
+      res.ok = true;
+      res.reply_text = Trim(r.stdout_text);
+      return res;
+    }
+    res.error_code = "SEND_FAILED";
+    res.error_message = Trim(combined);
+    return res;
+  }
+
+  if (tool_id == "antigravity") {
+    // Public ConversationService has no append-to-existing RPC; handoff via new conversation.
+    return CreateToolSession("antigravity", cwd,
+                             "[接力自会话 " + session_id + "] " + prompt,
+                             "接力：" + prompt.substr(0, 24));
+  }
+
+  res.error_code = "UNSUPPORTED_TOOL";
+  res.error_message = "不支持的工具: " + tool_id;
+  return res;
+}
+
+}  // namespace agent_pocket

@@ -1,0 +1,19 @@
+{
+  "name": "Agent-Pocket · 原型",
+  "short_name": "Agent-Pocket",
+  "description": "Agent-Pocket 三屏可点原型（throwaway）",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0B0B0F",
+  "theme_color": "#0B0B0F",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

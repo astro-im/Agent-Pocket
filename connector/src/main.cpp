@@ -1,0 +1,200 @@
+#include "relay_client.hpp"
+#include "shell_util.hpp"
+#include "tools.hpp"
+
+#include <iostream>
+#include <string>
+#include <vector>
+
+using namespace agent_pocket;
+
+namespace {
+
+void PrintUsage() {
+  std::cout
+      << "Agent-Pocket Connector (C++ · im_net_sdk " << RelayClient::SdkVersion() << ")\n\n"
+      << "用法:\n"
+      << "  agent-pocket doctor                                  体检四款主力工具并给出 1 步补齐引导\n"
+      << "  agent-pocket up [--app-id ID --secret S --nav URL]   启动本机引导、生成配对码并初始化 IM 中转\n"
+      << "  agent-pocket sessions [--tool all|antigravity|codex|dsh|cursor] [--limit 5]\n"
+      << "                                                       读取本地会话列表\n"
+      << "  agent-pocket create --tool T --cwd PATH --prompt P   在指定工具创建会话\n"
+      << "  agent-pocket send --tool T --session ID --cwd PATH --prompt P\n"
+      << "                                                       向指定会话发送消息 / 续跑\n"
+      << "  agent-pocket status                                  查看 SDK 版本与本机就绪摘要\n";
+}
+
+int PrintDoctorReport(const std::vector<ToolCheckResult>& results) {
+  int ready_count = 0;
+  std::cout << "\n  [1/2] 本机工具体检（Antigravity / GPT Codex / DSH / Cursor）\n";
+  for (const auto& t : results) {
+    const char* icon = "✗";
+    const char* label = "未安装";
+    if (t.state == ToolState::kReady) {
+      icon = "✓";
+      label = "就绪";
+      ++ready_count;
+    } else if (t.state == ToolState::kNeedsSetup) {
+      icon = "⚠";
+      label = "待补齐";
+    }
+    std::cout << "    " << icon << " " << t.display_name;
+    for (size_t i = t.display_name.size(); i < 14; ++i) std::cout << ' ';
+    std::cout << label << "（" << t.session_count << " 个会话 · " << t.detail << "）\n";
+    if (!t.fix_hint.empty()) {
+      std::cout << "        └─ 引导: " << t.fix_hint << "\n";
+    }
+  }
+  return ready_count;
+}
+
+std::string ArgValue(int argc, char** argv, const std::string& flag, const std::string& def = "") {
+  for (int i = 2; i + 1 < argc; ++i) {
+    if (flag == argv[i]) return argv[i + 1];
+  }
+  return def;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc < 2) {
+    PrintUsage();
+    return 0;
+  }
+
+  std::string cmd = argv[1];
+  if (cmd == "-h" || cmd == "--help" || cmd == "help") {
+    PrintUsage();
+    return 0;
+  }
+
+  if (cmd == "status") {
+    std::cout << "Agent-Pocket Connector v0.1.0\n";
+    std::cout << "  im_net_sdk: " << RelayClient::SdkVersion() << "\n";
+    auto results = RunFourToolDoctor();
+    int ready = PrintDoctorReport(results);
+    std::cout << "\n  摘要: " << ready << "/" << results.size() << " 款工具已就绪\n";
+    return 0;
+  }
+
+  if (cmd == "doctor") {
+    std::cout << "\n  Agent-Pocket Connector v0.1.0 (C++ · im_net_sdk "
+              << RelayClient::SdkVersion() << ")\n";
+    auto results = RunFourToolDoctor();
+    int ready = PrintDoctorReport(results);
+    std::cout << "\n  结论: " << ready << "/" << results.size()
+              << " 款工具已就绪（未就绪工具不影响其他工具使用，补齐后再次运行 doctor 即可热生效）。\n\n";
+    return 0;
+  }
+
+  if (cmd == "up") {
+    std::cout << "\n  Agent-Pocket Connector v0.1.0 (C++ · im_net_sdk "
+              << RelayClient::SdkVersion() << ")\n";
+    auto results = RunFourToolDoctor();
+    int ready = PrintDoctorReport(results);
+
+    auto pair = RelayClient::GeneratePairingCode();
+    std::cout << "\n  [2/2] 连接手机（已就绪 " << ready
+              << " 款工具可立即使用，其余补齐后自动热生效）\n";
+    std::cout << "    配对码  " << pair.Formatted()
+              << "     10 分钟后失效（错 3 次或超时自动换新码）\n";
+    std::cout << "    配对页  pocket.astro/pair（非 TTY / Agent 窗口直接复制上面配对码粘贴）\n";
+
+    std::string app_id = ArgValue(argc, argv, "--app-id", GetEnvString("AGENT_POCKET_APP_ID"));
+    std::string secret = ArgValue(argc, argv, "--secret", GetEnvString("AGENT_POCKET_CLIENT_SECRET"));
+    std::string nav = ArgValue(argc, argv, "--nav", GetEnvString("AGENT_POCKET_NAV_URL"));
+
+    if (app_id.empty() || secret.empty() || nav.empty()) {
+      std::cout << "\n  [提示] 尚未传入中转租户配置（--app-id / --secret / --nav），当前仅完成本机引导自检。\n"
+                << "         在 im-admin 开通独立 app_id 租户后，运行：\n"
+                << "         agent-pocket up --app-id POCKET01 --secret <secret> --nav https://<nav-host>\n\n";
+      return 0;
+    }
+
+    RelayConfig cfg;
+    cfg.storage_dir = HomeDir() + "/.agent-pocket/sdk_data";
+    cfg.environment = "dev";
+    cfg.app_id = app_id;
+    cfg.client_secret = secret;
+    cfg.nav_type = (nav.rfind("http", 0) == 0) ? "http" : "tcp";
+    cfg.nav_host = nav;
+    cfg.nav_port = 0;
+
+    RelayClient relay;
+    std::string err;
+    if (!relay.Initialize(
+            cfg,
+            [](const IncomingCustomEvent& ev) {
+              std::cout << "[recv] seq=" << ev.server_seq
+                        << " from=" << ev.sender_user_id
+                        << " persist=" << (ev.is_persistent ? "true" : "false")
+                        << " payload=" << ev.custom_data << "\n";
+            },
+            &err)) {
+      std::cerr << "\n  ✗ IM 中转层初始化失败: " << err << "\n";
+      return 1;
+    }
+    std::cout << "\n  ✓ im_net_sdk 中转通道已初始化，等待手机配对确认...\n";
+    return 0;
+  }
+
+  if (cmd == "sessions") {
+    std::string tool = ArgValue(argc, argv, "--tool", "all");
+    int limit = std::stoi(ArgValue(argc, argv, "--limit", "5"));
+    auto list = ListToolSessions(tool, limit);
+    std::cout << "共读取到 " << list.size() << " 条会话（filter=" << tool << "）：\n";
+    for (const auto& s : list) {
+      std::cout << "  [" << s.tool_id << "] " << s.session_id.substr(0, 12)
+                << " | " << s.status
+                << " | " << (s.title.empty() ? s.project_path : s.title) << "\n";
+    }
+    return 0;
+  }
+
+  if (cmd == "create") {
+    std::string tool = ArgValue(argc, argv, "--tool");
+    std::string cwd = ArgValue(argc, argv, "--cwd", "/Users/dylan/workspace");
+    std::string prompt = ArgValue(argc, argv, "--prompt");
+    std::string title = ArgValue(argc, argv, "--title");
+    if (tool.empty() || prompt.empty()) {
+      std::cerr << "缺少参数: --tool 和 --prompt 为必填\n";
+      return 2;
+    }
+    auto res = CreateToolSession(tool, cwd, prompt, title);
+    if (res.ok) {
+      std::cout << "✓ 创建成功 [" << res.tool_id << "] mode=" << res.mode
+                << " session_id=" << res.session_id << "\n"
+                << res.reply_text << "\n";
+      return 0;
+    }
+    std::cerr << "✗ 创建失败 [" << res.error_code << "]: " << res.error_message << "\n";
+    if (!res.fix_hint.empty()) std::cerr << "  引导: " << res.fix_hint << "\n";
+    return 1;
+  }
+
+  if (cmd == "send") {
+    std::string tool = ArgValue(argc, argv, "--tool");
+    std::string sid = ArgValue(argc, argv, "--session");
+    std::string cwd = ArgValue(argc, argv, "--cwd", "/Users/dylan/workspace");
+    std::string prompt = ArgValue(argc, argv, "--prompt");
+    if (tool.empty() || sid.empty() || prompt.empty()) {
+      std::cerr << "缺少参数: --tool、--session 和 --prompt 为必填\n";
+      return 2;
+    }
+    auto res = SendToolMessage(tool, sid, cwd, prompt);
+    if (res.ok) {
+      std::cout << "✓ 发送成功 [" << res.tool_id << "] mode=" << res.mode
+                << " session_id=" << res.session_id << "\n"
+                << res.reply_text << "\n";
+      return 0;
+    }
+    std::cerr << "✗ 发送失败 [" << res.error_code << "]: " << res.error_message << "\n";
+    if (!res.fix_hint.empty()) std::cerr << "  引导: " << res.fix_hint << "\n";
+    return 1;
+  }
+
+  std::cerr << "未知命令: " << cmd << "\n";
+  PrintUsage();
+  return 2;
+}

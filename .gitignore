@@ -1,0 +1,16 @@
+# Build artifacts
+build/
+connector/build/
+app/build/
+.dart_tool/
+*.o
+*.a
+*.dylib
+*.so
+
+# Local state & secrets
+.DS_Store
+.env
+*.pem
+*.key
+.agent-pocket/

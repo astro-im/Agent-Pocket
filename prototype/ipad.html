@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#12141a">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Agent-Pocket · iPad 原型</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css?v=20261218a">
+</head>
+<body data-layout="ipad">
+  <div class="stage">
+    <section class="ipad" id="ipad" aria-label="Agent-Pocket iPad 原型">
+      <div class="statusbar" aria-hidden="true">
+        <span class="clock">9:41</span>
+        <span class="status-icons">
+          <span class="signal"><i></i><i></i><i></i><i></i></span>
+          <span class="network">5G</span>
+          <svg class="battery" viewBox="0 0 28 14" width="28" height="14" aria-hidden="true">
+            <rect x="1" y="1" width="22" height="12" rx="3.5" fill="none" stroke="currentColor" stroke-width="1.2" opacity=".5"/>
+            <rect x="3" y="3" width="18" height="8" rx="2" fill="currentColor"/>
+            <path d="M25 5v4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity=".6"/>
+          </svg>
+        </span>
+      </div>
+
+      <div class="ipad-body">
+        <aside class="ipad-sidebar" aria-label="会话列表">
+          <div class="ipad-sidebar-scroll" id="ipadSidebar"></div>
+          <nav class="ipad-nav" aria-label="主导航">
+            <button class="tab is-active" type="button" data-action="tab" data-tab="home">
+              <span class="tab-icon">
+                <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7a2.5 2.5 0 0 1-2.5 2.5H10l-4.1 3.1c-.7.5-1.9 0-1.9-1v-2.5A2.5 2.5 0 0 1 4 13.5z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+                <span class="tab-badge" id="ipadBadge" hidden></span>
+              </span>
+              <span class="tab-label">会话</span>
+            </button>
+            <button class="tab" type="button" data-action="tab" data-tab="settings">
+              <span class="tab-icon">
+                <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M19.4 13.2a7.7 7.7 0 0 0 0-2.4l1.6-1.2-1.8-3.1-1.9.8a7.8 7.8 0 0 0-2.1-1.2L14.6 4h-3.6l-.6 2.1a7.8 7.8 0 0 0-2.1 1.2l-1.9-.8L4.6 9.6l1.6 1.2a7.7 7.7 0 0 0 0 2.4l-1.6 1.2 1.8 3.1 1.9-.8c.5.5 1.3.9 2.1 1.2l.6 2.1h3.6l.6-2.1c.8-.3 1.5-.7 2.1-1.2l1.9.8 1.8-3.1z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+              </span>
+              <span class="tab-label">设置</span>
+            </button>
+          </nav>
+        </aside>
+
+        <main class="view ipad-detail" id="ipadDetail" aria-live="polite"></main>
+      </div>
+
+      <button class="proto-toggle" id="protoToggle" type="button" aria-expanded="false" aria-controls="protoPanel">PROTO</button>
+
+      <aside class="proto-panel" id="protoPanel" hidden aria-label="原型状态切换">
+        <div class="proto-head">
+          <strong>原型状态</strong>
+          <button class="icon-btn" type="button" id="protoClose" aria-label="关闭原型面板"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+        </div>
+        <p class="proto-hint">这是 throwaway 原型，只切状态，不连真实后端。</p>
+
+        <div class="proto-group">
+          <div class="proto-title">首页</div>
+          <div class="proto-grid">
+            <button type="button" data-action="proto-home" data-value="default">默认 · 待审批</button>
+            <button type="button" data-action="proto-home" data-value="clear">无待审批</button>
+            <button type="button" data-action="proto-home" data-value="empty">还没有电脑</button>
+            <button type="button" data-action="proto-home" data-value="noSessions">有电脑无会话</button>
+            <button type="button" data-action="proto-home" data-value="loading">加载中</button>
+            <button type="button" data-action="proto-home" data-value="offline">离线</button>
+            <button type="button" data-action="proto-home" data-value="notify">通知关闭</button>
+            <button type="button" data-action="proto-home" data-value="expired">审批超时</button>
+          </div>
+        </div>
+
+        <div class="proto-group">
+          <div class="proto-title">外观</div>
+          <div class="proto-grid">
+            <button type="button" data-action="proto-theme" data-value="dark">护眼深色</button>
+            <button type="button" data-action="proto-theme" data-value="light">柔和浅色</button>
+          </div>
+        </div>
+
+        <div class="proto-group">
+          <div class="proto-title">多机</div>
+          <div class="proto-grid">
+            <button type="button" data-action="proto-multi" data-value="on">三台电脑</button>
+            <button type="button" data-action="proto-multi" data-value="off">单台电脑</button>
+          </div>
+        </div>
+
+        <div class="proto-group">
+          <div class="proto-title">连接确认</div>
+          <div class="proto-grid">
+            <button type="button" data-action="proto-connect" data-value="scan">扫码带入</button>
+            <button type="button" data-action="proto-connect" data-value="manual">手动输码</button>
+            <button type="button" data-action="proto-connect" data-value="expired">码过期</button>
+            <button type="button" data-action="proto-connect" data-value="bound">已绑其他账号</button>
+            <button type="button" data-action="proto-connect" data-value="canceled">电脑取消</button>
+            <button type="button" data-action="proto-connect" data-value="network">网络错误</button>
+            <button type="button" data-action="proto-connect" data-value="rate">限速</button>
+            <button type="button" data-action="proto-connect" data-value="unresponsive">电脑无响应</button>
+          </div>
+        </div>
+
+        <div class="proto-group">
+          <div class="proto-title">会话 / 审批</div>
+          <div class="proto-grid">
+            <button type="button" data-action="proto-session">打开会话</button>
+            <button type="button" data-action="proto-command">运行命令</button>
+            <button type="button" data-action="proto-approval">打开审批</button>
+            <button type="button" data-action="proto-approval-high">高风险审批</button>
+            <button type="button" data-action="proto-machine">我的电脑</button>
+            <button type="button" data-action="proto-reset">重置原型</button>
+          </div>
+        </div>
+
+        <div class="proto-state" id="protoState"></div>
+        <a class="proto-link" href="index.html">切换手机版</a>
+      </aside>
+
+      
+
+      <div class="sheet-root" id="sheetRoot"></div>
+      <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    </section>
+  </div>
+
+  <script src="app.js?v=20261218a"></script>
+</body>
+</html>
