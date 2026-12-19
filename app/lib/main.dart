@@ -1265,35 +1265,50 @@ class _SessionDetailPageState extends State<_SessionDetailPage> {
             const SizedBox(height: 8),
             Text(m.text, style: TextStyle(fontSize: 14, height: 1.45, color: p.text)),
             const SizedBox(height: 10),
-            ...m.options.map((opt) => Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: OutlinedButton(
-                    style: OutlinedButton.styleFrom(
-                      alignment: Alignment.centerLeft,
-                      backgroundColor: p.surface2,
-                      side: BorderSide(color: p.border),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                    ),
-                    onPressed: () {
-                      if (m.canReplyRemotely) {
-                        widget.ctrl.sendInActiveSession(opt);
-                      } else {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Antigravity 官方 API 暂不支持远程点击旧对话选项，请回桌面端点选，或直接发新消息接力'),
-                          ),
-                        );
-                      }
-                    },
-                    child: Text(opt, style: TextStyle(fontSize: 13.5, color: p.text)),
+            ...m.options.map((opt) {
+              final chosen = m.selectedOption == opt;
+              final answered = m.selectedOption != null;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    alignment: Alignment.centerLeft,
+                    backgroundColor: chosen ? p.accentSoft : p.surface2,
+                    side: BorderSide(color: chosen ? p.accent : p.border),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                   ),
-                )),
+                  onPressed: answered
+                      ? null
+                      : () => widget.ctrl.replyToQuestion(m, opt),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          opt,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: chosen ? FontWeight.w600 : FontWeight.w400,
+                            color: chosen ? p.accent : (answered ? p.text3 : p.text),
+                          ),
+                        ),
+                      ),
+                      if (chosen) ...[
+                        const SizedBox(width: 8),
+                        Icon(Icons.check_circle_rounded, size: 16, color: p.accent),
+                      ],
+                    ],
+                  ),
+                ),
+              );
+            }),
             if (!m.canReplyRemotely)
               Padding(
                 padding: const EdgeInsets.only(top: 4),
                 child: Text(
-                  '提示：Antigravity 公开 API 暂不支持远程提交旧会话选项，已同步题干与选项供你在电脑确认',
+                  m.selectedOption == null
+                      ? '点选后将在同工区自动带上下文接力执行'
+                      : '已按你的选择触发同工区上下文接力执行',
                   style: TextStyle(fontSize: 11.5, color: p.text3),
                 ),
               ),

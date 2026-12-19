@@ -462,6 +462,100 @@ for tc in d.get("tool_calls") or []:
                JsonEscape(res.session_id) + "\"}",
            true, false);
 
+      if (tool == "antigravity") {
+        std::string last_text;
+        std::string last_question_sig;
+        int stable_ticks = 0;
+        for (int tick = 0; tick < 80; ++tick) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+          bool still_running = false;
+          std::string ls_addr = GetEnvString("ANTIGRAVITY_LS_ADDRESS");
+          std::string csrf = GetEnvString("ANTIGRAVITY_CSRF_TOKEN");
+          if (!ls_addr.empty() && !csrf.empty()) {
+            std::string q =
+                "curl -sS --max-time 3 -X POST " +
+                ShellQuote("http://" + ls_addr + "/product.v1.ConversationService/GetConversation") +
+                " -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1'" +
+                " -H " + ShellQuote("x-antigravity-csrf-token: " + csrf) +
+                " -d " + ShellQuote("{\"conversationId\":\"" + JsonEscape(res.session_id) + "\"}");
+            auto gr = RunCommand(q, "", 4000);
+            still_running = (gr.stdout_text.find("RUN_STATE_RUNNING") != std::string::npos);
+          }
+
+          std::string tr_path = HomeDir() + "/.gemini/antigravity/brain/" + res.session_id +
+                                "/.system_generated/logs/transcript.jsonl";
+          if (PathExists(tr_path)) {
+            const char* py_q = R"(
+import json, sys
+p = sys.argv[1]
+last = ""
+with open(p) as f:
+    for line in f:
+        if line.strip():
+            last = line
+if not last:
+    raise SystemExit(0)
+d = json.loads(last)
+for tc in d.get("tool_calls") or []:
+    if tc.get("name") == "ask_question":
+        raw = (tc.get("args") or {}).get("questions", "[]")
+        qs = json.loads(raw) if isinstance(raw, str) else raw
+        if qs:
+            print(json.dumps({"step": d.get("step_index", 0), "questions": qs}, ensure_ascii=False))
+            break
+)";
+            auto qr = RunCommand(
+                std::string("python3 -c ") + ShellQuote(py_q) + " " + ShellQuote(tr_path), "", 3000);
+            std::string qjson = Trim(qr.stdout_text);
+            if (!qjson.empty() && qjson != last_question_sig) {
+              last_question_sig = qjson;
+              emit("question.request",
+                   "{\"session_id\":\"" + JsonEscape(client_sid) +
+                       "\",\"tool\":\"antigravity\",\"runtime_session_id\":\"" +
+                       JsonEscape(res.session_id) +
+                       "\",\"can_reply_remotely\":false,\"data\":" + qjson + "}",
+                   true, true);
+            }
+          }
+
+          auto msgs = ReadToolSession("antigravity", res.session_id, 6);
+          std::string latest_assistant;
+          for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) {
+            if (it->role == "assistant" && !it->text.empty()) {
+              latest_assistant = it->text;
+              break;
+            }
+          }
+          if (!latest_assistant.empty() && latest_assistant != last_text) {
+            last_text = latest_assistant;
+            stable_ticks = 0;
+            if (still_running) {
+              emit("stream.delta",
+                   "{\"session_id\":\"" + JsonEscape(client_sid) +
+                       "\",\"tool\":\"antigravity\",\"runtime_session_id\":\"" +
+                       JsonEscape(res.session_id) + "\",\"markdown\":\"" +
+                       JsonEscape(last_text) + "\"}",
+                   false, false);
+            }
+          } else if (!last_text.empty()) {
+            ++stable_ticks;
+          }
+          if (!still_running && !last_text.empty()) break;
+          if (!last_question_sig.empty() && tick >= 2) break;
+        }
+        if (!last_text.empty() || last_question_sig.empty()) {
+          std::string final_md =
+              last_text.empty() ? "Antigravity 已接力启动，请稍后刷新查看进度" : last_text;
+          emit("stream.final",
+               "{\"session_id\":\"" + JsonEscape(client_sid) +
+                   "\",\"tool\":\"antigravity\",\"runtime_session_id\":\"" +
+                   JsonEscape(res.session_id) + "\",\"markdown\":\"" +
+                   JsonEscape(final_md) + "\"}",
+               true, true);
+        }
+        return;
+      }
+
       if (tool == "dsh" && res.mode == "desktop_live") {
         std::string last_text;
         int stable_ticks = 0;

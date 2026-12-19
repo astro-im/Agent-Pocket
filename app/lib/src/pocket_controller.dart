@@ -67,6 +67,7 @@ class ChatEntry {
   bool streaming;
   final List<String> options;
   final bool canReplyRemotely;
+  String? selectedOption;
   final DateTime at;
 
   ChatEntry({
@@ -75,6 +76,7 @@ class ChatEntry {
     this.streaming = false,
     this.options = const [],
     this.canReplyRemotely = true,
+    this.selectedOption,
     DateTime? at,
   }) : at = at ?? DateTime.now();
 }
@@ -327,6 +329,17 @@ class PocketController extends ChangeNotifier {
       },
     );
     return sess;
+  }
+
+  Future<void> replyToQuestion(ChatEntry entry, String option) async {
+    final sess = activeSession;
+    if (!isPaired || sess == null || entry.selectedOption != null) return;
+    entry.selectedOption = option;
+    notifyListeners();
+    final prompt = entry.canReplyRemotely
+        ? option
+        : '针对问题「${entry.text}」，我的选择是：$option。请直接按此选择继续执行后续步骤。';
+    await sendInActiveSession(prompt);
   }
 
   Future<void> sendInActiveSession(String text) async {

@@ -998,10 +998,30 @@ ActionResult SendToolMessage(const std::string& tool_id,
   }
 
   if (tool_id == "antigravity") {
-    // Public ConversationService has no append-to-existing RPC; handoff via new conversation.
-    return CreateToolSession("antigravity", cwd,
-                             "[接力自会话 " + session_id + "] " + prompt,
-                             "接力：" + prompt.substr(0, 24));
+    // Public ConversationService has no append-to-existing RPC; handoff via a new conversation
+    // in the exact same projectId with the prior transcript path for full context continuity.
+    std::string orig_project_id;
+    std::string ls_addr = GetEnvString("ANTIGRAVITY_LS_ADDRESS");
+    std::string csrf = GetEnvString("ANTIGRAVITY_CSRF_TOKEN");
+    if (!session_id.empty() && !ls_addr.empty() && !csrf.empty()) {
+      std::string q =
+          "curl -sS --max-time 3 -X POST " +
+          ShellQuote("http://" + ls_addr + "/product.v1.ConversationService/GetConversation") +
+          " -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1'" +
+          " -H " + ShellQuote("x-antigravity-csrf-token: " + csrf) +
+          " -d " + ShellQuote("{\"conversationId\":\"" + JsonEscape(session_id) + "\"}");
+      auto gr = RunCommand(q, "", 4000);
+      orig_project_id = ExtractJsonStringField(gr.stdout_text, "projectId");
+    }
+    std::string tr_path = HomeDir() + "/.gemini/antigravity/brain/" + session_id +
+                          "/.system_generated/logs/transcript.jsonl";
+    std::string full_prompt =
+        "这是来自手机端的上下文接力指令（接力自会话 " + session_id + "）。\n";
+    if (PathExists(tr_path)) {
+      full_prompt += "如需回顾上一段对话执行记录，请先读取: " + tr_path + "\n";
+    }
+    full_prompt += "用户最新决策/指令：\n" + prompt;
+    return CreateToolSession("antigravity", cwd, full_prompt, "", orig_project_id);
   }
 
   res.error_code = "UNSUPPORTED_TOOL";
