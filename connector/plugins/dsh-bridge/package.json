@@ -8,6 +8,8 @@
     ".": "./index.mjs"
   },
   "dsh": {
-    "bundle": "./bundle.yml"
+    "bundle": {
+      "patch": "./bundle.yml"
+    }
   }
 }
