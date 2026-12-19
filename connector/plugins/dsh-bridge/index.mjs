@@ -60,7 +60,9 @@ export function apply(ctx) {
     }
     const url = new URL(req.url || '/', 'http://127.0.0.1')
     const ac = new AbortController()
-    req.on('close', () => ac.abort())
+    res.on('close', () => {
+      if (!res.writableEnded) ac.abort()
+    })
 
     try {
       if (req.method === 'GET' && url.pathname === '/health') {
