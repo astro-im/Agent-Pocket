@@ -164,9 +164,9 @@ class ImSdkFfi {
   late final int Function(
     Pointer<Void>,
     Pointer<NativeFunction<_CustomMsgCbNative>>,
-    Pointer<Void>,
     Pointer<Pointer<Void>>,
   ) _listenCustom;
+  late final void Function(Pointer<ImSdkCustomMessageEvent>) _freeCustomEvent;
   late final int Function(
     Pointer<Void>,
     Pointer<Utf8>,
@@ -281,15 +281,16 @@ class ImSdkFfi {
         Int32 Function(
           Pointer<Void>,
           Pointer<NativeFunction<_CustomMsgCbNative>>,
-          Pointer<Void>,
           Pointer<Pointer<Void>>,
         ),
         int Function(
           Pointer<Void>,
           Pointer<NativeFunction<_CustomMsgCbNative>>,
-          Pointer<Void>,
           Pointer<Pointer<Void>>,
-        )>('im_sdk_message_listen_custom_messages');
+        )>('agent_pocket_listen_custom_messages');
+    _freeCustomEvent = _lib.lookupFunction<
+        Void Function(Pointer<ImSdkCustomMessageEvent>),
+        void Function(Pointer<ImSdkCustomMessageEvent>)>('agent_pocket_free_custom_event');
     _sendCustom = _lib.lookupFunction<
         Uint64 Function(
           Pointer<Void>,
@@ -376,29 +377,33 @@ class ImSdkFfi {
     _customCallable = NativeCallable<_CustomMsgCbNative>.listener(
       (Pointer<ImSdkCustomMessageEvent> evPtr, Pointer<Void> _) {
         if (evPtr == nullptr) return;
-        final ev = evPtr.ref;
-        final msgId = _takeStr(ev.messageId);
-        _takeStr(ev.conversationId);
-        _takeStr(ev.clientNonce);
-        final sender = _takeStr(ev.senderUserId);
-        final target = _takeStr(ev.targetId);
-        final data = _takeStr(ev.customData);
-        _takeStr(ev.ext);
-        _customController.add(CustomMessageEvent(
-          messageId: msgId,
-          senderUserId: sender,
-          targetId: target,
-          customData: data,
-          serverSeq: ev.serverSeq,
-          isPersistent: ev.isPersistent != 0,
-        ));
+        try {
+          final ev = evPtr.ref;
+          final msgId = _takeStr(ev.messageId);
+          _takeStr(ev.conversationId);
+          _takeStr(ev.clientNonce);
+          final sender = _takeStr(ev.senderUserId);
+          final target = _takeStr(ev.targetId);
+          final data = _takeStr(ev.customData);
+          _takeStr(ev.ext);
+          _customController.add(CustomMessageEvent(
+            messageId: msgId,
+            senderUserId: sender,
+            targetId: target,
+            customData: data,
+            serverSeq: ev.serverSeq,
+            isPersistent: ev.isPersistent != 0,
+          ));
+        } finally {
+          _freeCustomEvent(evPtr);
+        }
       },
     );
 
     final outListen = calloc<Pointer<Void>>();
     try {
-      if (_listenCustom(_client, _customCallable!.nativeFunction, nullptr, outListen) != 0) {
-        throw StateError('im_sdk_message_listen_custom_messages failed');
+      if (_listenCustom(_client, _customCallable!.nativeFunction, outListen) != 0) {
+        throw StateError('agent_pocket_listen_custom_messages failed');
       }
       _listenHandle = outListen.value;
     } finally {
