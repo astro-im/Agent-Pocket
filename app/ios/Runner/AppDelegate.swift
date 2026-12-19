@@ -7,6 +7,7 @@ import UIKit
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    _ = agent_pocket_keep_im_sdk_symbols()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
