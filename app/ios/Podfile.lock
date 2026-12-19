@@ -1,0 +1,21 @@
+PODS:
+  - Flutter (1.0.0)
+  - im_net_sdk_local (1.1.5)
+
+DEPENDENCIES:
+  - Flutter (from `Flutter`)
+  - im_net_sdk_local (from `im_net_sdk_local`)
+
+EXTERNAL SOURCES:
+  Flutter:
+    :path: Flutter
+  im_net_sdk_local:
+    :path: im_net_sdk_local
+
+SPEC CHECKSUMS:
+  Flutter: 71a624a5bc0c04062bf19101d501e466baf2fb47
+  im_net_sdk_local: 7852c0e91e6b02be316546858b1aa82ecce2b1f9
+
+PODFILE CHECKSUM: c6eff42d1eeecf852408e2a64d4c9c8e768a9585
+
+COCOAPODS: 1.17.0
