@@ -21,6 +21,7 @@ add_executable(agent-pocket
   src/shell_util.cpp
   src/tools.cpp
   src/relay_client.cpp
+  src/dispatcher.cpp
 )
 
 target_include_directories(agent-pocket PRIVATE

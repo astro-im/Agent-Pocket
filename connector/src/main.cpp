@@ -1,3 +1,4 @@
+#include "dispatcher.hpp"
 #include "relay_client.hpp"
 #include "shell_util.hpp"
 #include "tools.hpp"
@@ -28,6 +29,7 @@ void PrintUsage() {
       << "  agent-pocket create --tool T --cwd PATH --prompt P   在指定工具创建会话\n"
       << "  agent-pocket send --tool T --session ID --cwd PATH --prompt P [--mode queue|exec]\n"
       << "                                                       向指定会话发送消息 / 续跑\n"
+      << "  agent-pocket selftest                                离线自测配对/防爆破/鉴权/去重/cli.exec/pair.revoke 闭环\n"
       << "  agent-pocket status                                  查看 SDK 版本与本机就绪摘要\n";
 }
 
@@ -212,20 +214,117 @@ int main(int argc, char** argv) {
     cfg.nav_port = 0;
 
     RelayClient relay;
+    std::string state_dir = HomeDir() + "/.agent-pocket";
+    ConnectorDispatcher dispatcher(
+        state_dir,
+        pair,
+        [&](const OutgoingEnvelope& out) {
+          std::string send_err;
+          return relay.SendCustom(out.to_uid, out.json, out.need_persist, out.need_push, &send_err);
+        },
+        [&]() {
+          std::cout << "\n  ✓ 收到主人 pair.revoke 指令：已清空绑定并停止工作。\n";
+          relay.Shutdown();
+        });
+
     std::string err;
     if (!relay.Initialize(
             cfg,
-            [](const IncomingCustomEvent& ev) {
-              std::cout << "[recv] seq=" << ev.server_seq
-                        << " from=" << ev.sender_user_id
-                        << " persist=" << (ev.is_persistent ? "true" : "false")
-                        << " payload=" << ev.custom_data << "\n";
+            [&](const IncomingCustomEvent& ev) {
+              dispatcher.HandleIncoming(ev);
             },
             &err)) {
       std::cerr << "\n  ✗ IM 中转层初始化失败: " << err << "\n";
       return 1;
     }
-    std::cout << "\n  ✓ im_net_sdk 中转通道已初始化，等待手机配对确认...\n";
+    std::cout << "\n  ✓ im_net_sdk 中转通道与四工具路由已就绪，等待手机配对确认...\n";
+    return 0;
+  }
+
+  if (cmd == "selftest") {
+    std::string tmp_dir = "/tmp/agent-pocket-selftest";
+    std::error_code ec;
+    fs::remove_all(tmp_dir, ec);
+
+    std::vector<OutgoingEnvelope> sent;
+    bool shutdown_called = false;
+    auto initial_pair = RelayClient::GeneratePairingCode("104829");
+    std::string orig_code = initial_pair.one_time_code;
+
+    ConnectorDispatcher d(
+        tmp_dir, initial_pair,
+        [&](const OutgoingEnvelope& out) {
+          sent.push_back(out);
+          return true;
+        },
+        [&]() { shutdown_called = true; });
+
+    auto fail = [&](const char* name) {
+      std::cerr << "✗ selftest failed: " << name << "\n";
+      fs::remove_all(tmp_dir, ec);
+      return 1;
+    };
+
+    // 1. 3 wrong pairing attempts must rotate the code
+    for (int i = 0; i < 3; ++i) {
+      d.HandleIncoming({"m" + std::to_string(i), "phone_1", "pc_1",
+                        "{\"v\":1,\"kind\":\"pair.hello\",\"id\":\"bad_" + std::to_string(i) +
+                            "\",\"code\":\"WRONG0\"}",
+                        "", i + 1, true});
+    }
+    if (d.ActivePairingCode().one_time_code == orig_code) return fail("3-strike code rotation");
+
+    // 2. Valid pair.hello + pair.confirm locks owner_user_id
+    std::string valid_code = d.ActivePairingCode().one_time_code;
+    if (!d.HandleIncoming({"m10", "phone_owner", "pc_1",
+                           "{\"v\":1,\"kind\":\"pair.hello\",\"id\":\"h1\",\"code\":\"" + valid_code + "\"}",
+                           "", 10, true})) {
+      return fail("pair.hello");
+    }
+    if (!d.HandleIncoming({"m11", "phone_owner", "pc_1",
+                           "{\"v\":1,\"kind\":\"pair.confirm\",\"id\":\"c1\",\"code\":\"" + valid_code +
+                               "\",\"owner_pub\":\"ed25519_test\"}",
+                           "", 11, true})) {
+      return fail("pair.confirm");
+    }
+    if (!d.IsPaired() || d.OwnerUserId() != "phone_owner") return fail("owner lock");
+
+    // 3. Stranger command must be dropped
+    if (d.HandleIncoming({"m12", "stranger", "pc_1",
+                          "{\"v\":1,\"kind\":\"node.sync\",\"id\":\"s1\"}", "", 12, true})) {
+      return fail("stranger rejection");
+    }
+
+    // 4. Owner node.sync + duplicate id dedup
+    if (!d.HandleIncoming({"m13", "phone_owner", "pc_1",
+                           "{\"v\":1,\"kind\":\"node.sync\",\"id\":\"sync_1\"}", "", 13, true})) {
+      return fail("owner node.sync");
+    }
+    if (d.HandleIncoming({"m14", "phone_owner", "pc_1",
+                          "{\"v\":1,\"kind\":\"node.sync\",\"id\":\"sync_1\"}", "", 14, true})) {
+      return fail("client_msg_id dedup");
+    }
+
+    // 5. Owner cli.exec
+    if (!d.HandleIncoming({"m15", "phone_owner", "pc_1",
+                           "{\"v\":1,\"kind\":\"cli.exec\",\"id\":\"cli_1\",\"cwd\":\"/tmp\",\"cmd\":\"echo pocket_ok\"}",
+                           "", 15, true})) {
+      return fail("cli.exec");
+    }
+    if (sent.empty() || sent.back().json.find("pocket_ok") == std::string::npos) {
+      return fail("cli.exec output");
+    }
+
+    // 6. Owner pair.revoke clears owner & invokes shutdown
+    if (!d.HandleIncoming({"m16", "phone_owner", "pc_1",
+                           "{\"v\":1,\"kind\":\"pair.revoke\",\"id\":\"rev_1\"}", "", 16, true})) {
+      return fail("pair.revoke");
+    }
+    if (!d.IsRevoked() || d.IsPaired() || !shutdown_called) return fail("revoke shutdown");
+
+    fs::remove_all(tmp_dir, ec);
+    std::cout << "✓ selftest 全部通过（6/6：配对错3次换码 / 公钥锁主 / 陌生人拦截 / 幂等去重 / cli.exec / pair.revoke 停机），共发出 "
+              << sent.size() << " 条协议回执。\n";
     return 0;
   }
 
