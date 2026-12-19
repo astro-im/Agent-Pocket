@@ -1,0 +1,431 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'im_sdk_ffi.dart';
+
+class ToolBadge {
+  final String id;
+  final String name;
+  final String state; // ready | needs_setup | not_installed
+  final String mode;
+  final int sessionCount;
+  final String detail;
+  final String fixHint;
+
+  ToolBadge({
+    required this.id,
+    required this.name,
+    required this.state,
+    required this.mode,
+    required this.sessionCount,
+    required this.detail,
+    required this.fixHint,
+  });
+
+  factory ToolBadge.fromJson(Map<String, dynamic> j) => ToolBadge(
+        id: (j['id'] ?? '').toString(),
+        name: (j['name'] ?? '').toString(),
+        state: (j['state'] ?? '').toString(),
+        mode: (j['mode'] ?? '').toString(),
+        sessionCount: (j['session_count'] as num?)?.toInt() ?? 0,
+        detail: (j['detail'] ?? '').toString(),
+        fixHint: (j['fix_hint'] ?? '').toString(),
+      );
+}
+
+class ChatEntry {
+  final String role; // user | assistant | cli | system
+  final String text;
+  final DateTime at;
+
+  ChatEntry({required this.role, required this.text, DateTime? at})
+      : at = at ?? DateTime.now();
+}
+
+class PocketSession {
+  final String localId;
+  String runtimeSessionId;
+  final String toolId;
+  final String cwd;
+  final String title;
+  final List<ChatEntry> messages;
+  bool running;
+
+  PocketSession({
+    required this.localId,
+    this.runtimeSessionId = '',
+    required this.toolId,
+    required this.cwd,
+    required this.title,
+    List<ChatEntry>? messages,
+    this.running = false,
+  }) : messages = messages ?? [];
+}
+
+class PocketController extends ChangeNotifier {
+  static const _appId = String.fromEnvironment('IM_APP_ID', defaultValue: '9H6WM4');
+  static const _clientSecret = String.fromEnvironment('IM_CLIENT_SECRET', defaultValue: '');
+  static const _navUrl = String.fromEnvironment(
+    'IM_NAV_URL',
+    defaultValue: 'https://nav.astro-talk.org',
+  );
+
+  final ImSdkFfi _sdk = ImSdkFfi();
+  StreamSubscription<CustomMessageEvent>? _sub;
+
+  String sdkVersion = '';
+  String phoneUid = '';
+  bool relayReady = false;
+  bool busy = false;
+  String statusBanner = '正在连接 Astro IM 中转层...';
+
+  // Paired computer node
+  String? pairedNodeUid;
+  String? pairedHostName;
+  List<ToolBadge> tools = [];
+  final List<PocketSession> sessions = [];
+  PocketSession? activeSession;
+
+  String? _pendingPairUid;
+  String? _pendingPairCode;
+
+  bool get isPaired => pairedNodeUid != null && pairedNodeUid!.isNotEmpty;
+
+  Future<void> bootstrap() async {
+    busy = true;
+    notifyListeners();
+    try {
+      sdkVersion = _sdk.sdkVersion();
+      if (_clientSecret.isEmpty) {
+        statusBanner = '缺少 IM_CLIENT_SECRET（请通过 --dart-define 传入）';
+        busy = false;
+        notifyListeners();
+        return;
+      }
+      final docs = await getApplicationDocumentsDirectory();
+      final storageDir = '${docs.path}/agent_pocket_sdk';
+      await Directory(storageDir).create(recursive: true);
+
+      await _sdk.initialize(
+        storageDir: storageDir,
+        appId: _appId,
+        clientSecret: _clientSecret,
+        navUrl: _navUrl,
+      );
+      _sub = _sdk.customMessages.listen(_onIncomingCustom);
+      await _sdk.connect();
+
+      final prefs = await SharedPreferences.getInstance();
+      var account = prefs.getString('phone_account') ?? '';
+      var password = prefs.getString('phone_password') ?? '';
+      if (account.isEmpty || password.isEmpty) {
+        account = 'ph_${ImSdkFfi.randomAlphaNum(10)}';
+        password = 'Ap!${ImSdkFfi.randomAlphaNum(16)}';
+        await _sdk.createUser(account, password, 'iPhone-AgentPocket');
+        await prefs.setString('phone_account', account);
+        await prefs.setString('phone_password', password);
+      }
+
+      try {
+        phoneUid = await _sdk.signIn(account, password);
+      } catch (_) {
+        await _sdk.createUser(account, password, 'iPhone-AgentPocket');
+        phoneUid = await _sdk.signIn(account, password);
+      }
+      await _sdk.allowEveryoneMessages();
+
+      pairedNodeUid = prefs.getString('paired_node_uid');
+      pairedHostName = prefs.getString('paired_host_name');
+      relayReady = true;
+      statusBanner = isPaired
+          ? '已在线 · 已绑定 ${pairedHostName ?? pairedNodeUid}'
+          : '已在线（$phoneUid）· 请粘贴电脑配对码';
+
+      if (isPaired) {
+        unawaited(syncNode());
+      }
+    } catch (e) {
+      statusBanner = '中转连接失败: $e';
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> pairWithCode(String rawInput) async {
+    final trimmed = rawInput.trim().toUpperCase();
+    final idx = trimmed.indexOf('-');
+    if (idx <= 0 || idx >= trimmed.length - 1) {
+      statusBanner = '配对码格式应为 {电脑ID}-{6位码}，例如 WU2XSR4A-R4BG5N';
+      notifyListeners();
+      return;
+    }
+    final uid = trimmed.substring(0, idx);
+    final code = trimmed.substring(idx + 1);
+    _pendingPairUid = uid;
+    _pendingPairCode = code;
+    busy = true;
+    statusBanner = '正在向 $uid 发送配对握手...';
+    notifyListeners();
+
+    try {
+      await _sdk.sendCustom(
+        toUid: uid,
+        envelope: {
+          'v': 1,
+          'kind': 'pair.hello',
+          'id': 'hello_${DateTime.now().millisecondsSinceEpoch}',
+          'code': code,
+        },
+      );
+    } catch (e) {
+      busy = false;
+      statusBanner = '配对发送失败: $e';
+      notifyListeners();
+    }
+  }
+
+  Future<void> syncNode() async {
+    if (!isPaired) return;
+    await _sdk.sendCustom(
+      toUid: pairedNodeUid!,
+      envelope: {
+        'v': 1,
+        'kind': 'node.sync',
+        'id': 'sync_${DateTime.now().millisecondsSinceEpoch}',
+      },
+    );
+  }
+
+  Future<PocketSession?> createSession({
+    required String toolId,
+    required String cwd,
+    required String prompt,
+  }) async {
+    if (!isPaired) return null;
+    final sess = PocketSession(
+      localId: 's_${DateTime.now().millisecondsSinceEpoch}',
+      toolId: toolId,
+      cwd: cwd,
+      title: prompt.length > 22 ? '${prompt.substring(0, 22)}...' : prompt,
+      messages: [ChatEntry(role: 'user', text: prompt)],
+      running: true,
+    );
+    sessions.insert(0, sess);
+    activeSession = sess;
+    notifyListeners();
+
+    await _sdk.sendCustom(
+      toUid: pairedNodeUid!,
+      envelope: {
+        'v': 1,
+        'kind': 'session.create',
+        'id': 'create_${DateTime.now().millisecondsSinceEpoch}',
+        'tool': toolId,
+        'cwd': cwd,
+        'prompt': prompt,
+      },
+    );
+    return sess;
+  }
+
+  Future<void> sendInActiveSession(String text) async {
+    final sess = activeSession;
+    if (!isPaired || sess == null || text.trim().isEmpty) return;
+    final clean = text.trim();
+
+    if (clean.startsWith('/run ')) {
+      final cmd = clean.substring(5).trim();
+      sess.messages.add(ChatEntry(role: 'cli', text: '\$ $cmd'));
+      sess.running = true;
+      notifyListeners();
+      await _sdk.sendCustom(
+        toUid: pairedNodeUid!,
+        envelope: {
+          'v': 1,
+          'kind': 'cli.exec',
+          'id': 'cli_${DateTime.now().millisecondsSinceEpoch}',
+          'cwd': sess.cwd,
+          'cmd': cmd,
+        },
+      );
+      return;
+    }
+
+    sess.messages.add(ChatEntry(role: 'user', text: clean));
+    sess.running = true;
+    notifyListeners();
+
+    if (sess.runtimeSessionId.isEmpty) {
+      await _sdk.sendCustom(
+        toUid: pairedNodeUid!,
+        envelope: {
+          'v': 1,
+          'kind': 'session.create',
+          'id': 'create_${DateTime.now().millisecondsSinceEpoch}',
+          'tool': sess.toolId,
+          'cwd': sess.cwd,
+          'prompt': clean,
+        },
+      );
+    } else {
+      await _sdk.sendCustom(
+        toUid: pairedNodeUid!,
+        envelope: {
+          'v': 1,
+          'kind': 'task.submit',
+          'id': 'submit_${DateTime.now().millisecondsSinceEpoch}',
+          'tool': sess.toolId,
+          'runtime_session_id': sess.runtimeSessionId,
+          'cwd': sess.cwd,
+          'prompt': clean,
+        },
+      );
+    }
+  }
+
+  Future<void> revokePairedComputer() async {
+    if (!isPaired) return;
+    final uid = pairedNodeUid!;
+    try {
+      await _sdk.sendCustom(
+        toUid: uid,
+        envelope: {
+          'v': 1,
+          'kind': 'pair.revoke',
+          'id': 'revoke_${DateTime.now().millisecondsSinceEpoch}',
+        },
+      );
+    } catch (_) {}
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('paired_node_uid');
+    await prefs.remove('paired_host_name');
+    pairedNodeUid = null;
+    pairedHostName = null;
+    tools = [];
+    sessions.clear();
+    activeSession = null;
+    statusBanner = '已移除电脑并下发停机指令';
+    notifyListeners();
+  }
+
+  void _onIncomingCustom(CustomMessageEvent ev) async {
+    if (ev.senderUserId == phoneUid) return;
+    Map<String, dynamic> data;
+    try {
+      data = jsonDecode(ev.customData) as Map<String, dynamic>;
+    } catch (_) {
+      return;
+    }
+    final kind = (data['kind'] ?? '').toString();
+    final payload = (data['payload'] is Map<String, dynamic>)
+        ? data['payload'] as Map<String, dynamic>
+        : <String, dynamic>{};
+
+    if (kind == 'pair.meta' && ev.senderUserId == _pendingPairUid) {
+      pairedHostName = (payload['host'] ?? ev.senderUserId).toString();
+      statusBanner = '校验通过（$pairedHostName），正在确认绑定...';
+      notifyListeners();
+      await _sdk.sendCustom(
+        toUid: _pendingPairUid!,
+        envelope: {
+          'v': 1,
+          'kind': 'pair.confirm',
+          'id': 'confirm_${DateTime.now().millisecondsSinceEpoch}',
+          'code': _pendingPairCode ?? '',
+          'owner_pub': 'ed25519_flutter_sim',
+        },
+      );
+      return;
+    }
+
+    if (kind == 'pair.ack' && ev.senderUserId == _pendingPairUid) {
+      pairedNodeUid = ev.senderUserId;
+      pairedHostName = (payload['host'] ?? ev.senderUserId).toString();
+      _parseTools(payload['tools']);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('paired_node_uid', pairedNodeUid!);
+      await prefs.setString('paired_host_name', pairedHostName!);
+      busy = false;
+      statusBanner = '已连接 $pairedHostName';
+      notifyListeners();
+      return;
+    }
+
+    if (kind == 'node.sync' && ev.senderUserId == pairedNodeUid) {
+      pairedHostName = (payload['host'] ?? pairedHostName).toString();
+      _parseTools(payload['tools']);
+      statusBanner = '已在线 · $pairedHostName';
+      notifyListeners();
+      return;
+    }
+
+    if (kind == 'task.ack' && ev.senderUserId == pairedNodeUid) {
+      final sid = (payload['runtime_session_id'] ?? '').toString();
+      if (activeSession != null && sid.isNotEmpty) {
+        activeSession!.runtimeSessionId = sid;
+        notifyListeners();
+      }
+      return;
+    }
+
+    if (kind == 'stream.final' && ev.senderUserId == pairedNodeUid) {
+      final md = (payload['markdown'] ?? '').toString();
+      final sid = (payload['runtime_session_id'] ?? '').toString();
+      if (activeSession != null) {
+        if (sid.isNotEmpty) activeSession!.runtimeSessionId = sid;
+        activeSession!.running = false;
+        activeSession!.messages.add(ChatEntry(role: 'assistant', text: md));
+        notifyListeners();
+      }
+      return;
+    }
+
+    if (kind == 'cli.event' && ev.senderUserId == pairedNodeUid) {
+      final code = payload['exit_code'];
+      final out = (payload['output'] ?? '').toString();
+      if (activeSession != null) {
+        activeSession!.running = false;
+        activeSession!.messages.add(ChatEntry(
+          role: 'cli',
+          text: 'exit=$code\n$out',
+        ));
+        notifyListeners();
+      }
+      return;
+    }
+
+    if (kind == 'error') {
+      final msg = (payload['message'] ?? payload['code'] ?? '未知错误').toString();
+      final hint = (payload['fix_hint'] ?? '').toString();
+      busy = false;
+      statusBanner = hint.isEmpty ? '错误: $msg' : '错误: $msg（$hint）';
+      if (activeSession != null) {
+        activeSession!.running = false;
+        activeSession!.messages.add(ChatEntry(role: 'system', text: statusBanner));
+      }
+      notifyListeners();
+    }
+  }
+
+  void _parseTools(dynamic raw) {
+    if (raw is List) {
+      tools = raw
+          .whereType<Map<String, dynamic>>()
+          .map(ToolBadge.fromJson)
+          .toList();
+    }
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    _sdk.dispose();
+    super.dispose();
+  }
+}

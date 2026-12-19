@@ -7,6 +7,9 @@ app/build/
 *.a
 *.dylib
 *.so
+*.xcframework/
+app/ios/Pods/
+app/ios/im_net_sdk_local/im_net_sdk.xcframework/
 
 # Local state & secrets
 .DS_Store
