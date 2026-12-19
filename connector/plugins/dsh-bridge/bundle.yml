@@ -1,2 +1,3 @@
-- id: agent-pocket-dsh-bridge
-  name: "@agent-pocket/dsh-bridge"
+- insert:
+    - id: agent-pocket-dsh-bridge
+      name: '@agent-pocket/dsh-bridge'
