@@ -128,14 +128,14 @@ void OnSdkCustomMessage(const im_sdk_custom_message_event_t* ev, void* user_data
   }
 }
 
-void OnOperationCallback(uint64_t /*req_id*/,
+void OnOperationCallback(uint64_t req_id,
                          int code,
                          const char* message,
                          const uint8_t* payload,
                          uint32_t /*payload_len*/,
                          void* /*user_data*/) {
   if (code != 0) {
-    std::cerr << "[im_net_sdk] op failed code=" << code
+    std::cerr << "[im_net_sdk] send_custom failed req=" << req_id << " code=" << code
               << " msg=" << (message ? message : "") << "\n";
   }
   if (message) im_sdk_client_free_callback_buffer(const_cast<char*>(message));
@@ -405,9 +405,11 @@ bool RelayClient::SendCustom(const std::string& to_uid,
     if (err) *err = "RelayClient not initialized";
     return false;
   }
+  // Note: in Astro IM, need_push="false" suppresses online MQTT push to the recipient too.
+  // Always keep need_push="true" for live bidirectional relay delivery.
   im_sdk_header_entry_t headers[2] = {
       {"need_persist", need_persist ? "true" : "false"},
-      {"need_push", need_push ? "true" : "false"},
+      {"need_push", "true"},
   };
   uint64_t req_id = im_sdk_message_send_custom(
       client_, to_uid.c_str(), 1 /* SINGLE */, "", envelope_json.c_str(), "",

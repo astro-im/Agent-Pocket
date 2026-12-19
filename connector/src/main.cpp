@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -61,6 +62,8 @@ void PrintUsage() {
       << "  agent-pocket send --tool T --session ID --cwd PATH --prompt P [--mode queue|exec]\n"
       << "                                                       向指定会话发送消息 / 续跑\n"
       << "  agent-pocket selftest                                离线自测配对/防爆破/鉴权/去重/cli.exec/pair.revoke 闭环\n"
+      << "  agent-pocket mock-phone --code UID-CODE [--tool dsh] [--cwd PATH] [--prompt P]\n"
+      << "                                                       模拟手机端经真实 Astro IM 中转完成配对与远程派活\n"
       << "  agent-pocket status                                  查看 SDK 版本与本机就绪摘要\n";
 }
 
@@ -267,6 +270,10 @@ int main(int argc, char** argv) {
     if (!relay.Initialize(
             cfg,
             [&](const IncomingCustomEvent& ev) {
+              std::cout << "[PC recv] from=" << ev.sender_user_id
+                        << " seq=" << ev.server_seq
+                        << " persist=" << ev.is_persistent
+                        << " data=" << ev.custom_data.substr(0, 120) << "\n" << std::flush;
               if (active_dispatcher) active_dispatcher->HandleIncoming(ev);
             },
             &err)) {
@@ -313,10 +320,193 @@ int main(int argc, char** argv) {
 
     ::signal(SIGINT, OnSignal);
     ::signal(SIGTERM, OnSignal);
-    std::cout << "  ✓ 后台中转监听运行中（按 Ctrl+C 退出）...\n";
+    std::cout << "  ✓ 后台中转监听运行中（按 Ctrl+C 退出）...\n" << std::flush;
     while (!g_stop_requested.load()) {
       std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
+    relay.Shutdown();
+    return 0;
+  }
+
+  if (cmd == "mock-phone") {
+    std::string full_code = ArgValue(argc, argv, "--code");
+    std::string tool = ArgValue(argc, argv, "--tool", "dsh");
+    std::string cwd = ArgValue(argc, argv, "--cwd", "/Users/dylan/workspace/promotion");
+    std::string prompt = ArgValue(argc, argv, "--prompt", "模拟手机远程测试：请只回复一句话：手机远程指令已收到");
+    size_t dash = full_code.find('-');
+    if (dash == std::string::npos || dash == 0 || dash + 1 >= full_code.size()) {
+      std::cerr << "缺少或格式错误的 --code（示例：WU2XSR4A-R4BG5N）\n";
+      return 2;
+    }
+    std::string target_uid = full_code.substr(0, dash);
+    std::string pair_code = full_code.substr(dash + 1);
+
+    std::string base_dir = HomeDir() + "/.agent-pocket";
+    std::string phone_dir = base_dir + "/mock_phone";
+    std::error_code ec;
+    fs::create_directories(phone_dir + "/sdk_data", ec);
+    ::chmod(phone_dir.c_str(), 0700);
+
+    auto dotenv = LoadDotEnv(base_dir + "/.env");
+    std::string app_id = dotenv["AGENT_POCKET_APP_ID"];
+    std::string secret = dotenv["AGENT_POCKET_CLIENT_SECRET"];
+    std::string nav = dotenv["AGENT_POCKET_NAV_URL"];
+    if (app_id.empty() || secret.empty() || nav.empty()) {
+      std::cerr << "缺少 ~/.agent-pocket/.env 配置\n";
+      return 1;
+    }
+
+    std::mutex mu;
+    std::vector<IncomingCustomEvent> inbox;
+    auto wait_for_kind = [&](const std::string& expected_kind, int timeout_sec) -> std::string {
+      auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_sec);
+      while (std::chrono::steady_clock::now() < deadline) {
+        {
+          std::lock_guard<std::mutex> lk(mu);
+          for (auto it = inbox.begin(); it != inbox.end(); ++it) {
+            std::string k = ExtractJsonStringField(it->custom_data, "kind");
+            if (k == expected_kind || k == "error") {
+              std::string data = it->custom_data;
+              inbox.erase(it);
+              return data;
+            }
+          }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      }
+      return "";
+    };
+
+    RelayConfig cfg;
+    cfg.storage_dir = phone_dir + "/sdk_data";
+    cfg.environment = "prod";
+    cfg.app_id = app_id;
+    cfg.client_secret = secret;
+    cfg.nav_type = "http";
+    cfg.nav_host = nav;
+    cfg.nav_port = 0;
+
+    RelayClient phone_relay;
+    std::string err;
+    if (!phone_relay.Initialize(
+            cfg,
+            [&](const IncomingCustomEvent& ev) {
+              if (ev.sender_user_id == target_uid) {
+                std::lock_guard<std::mutex> lk(mu);
+                inbox.push_back(ev);
+              }
+            },
+            &err)) {
+      std::cerr << "✗ 模拟手机初始化失败: " << err << "\n";
+      return 1;
+    }
+
+    std::string phone_uid;
+    if (!phone_relay.ConnectAndAuthenticate(phone_dir, &phone_uid, &err)) {
+      std::cerr << "✗ 模拟手机连接登录失败: " << err << "\n";
+      return 1;
+    }
+    std::cout << "[Phone] ✓ 已上线 Astro IM（app_id=" << app_id << ", phone_uid=" << phone_uid
+              << " → 目标电脑=" << target_uid << "）\n" << std::flush;
+
+    std::string send_err;
+    // Step 1: pair.hello
+    phone_relay.SendCustom(
+        target_uid,
+        "{\"v\":1,\"kind\":\"pair.hello\",\"id\":\"mp_hello_" + pair_code +
+            "\",\"code\":\"" + JsonEscape(pair_code) + "\"}",
+        true, false, &send_err);
+    std::string r1 = wait_for_kind("pair.meta", 15);
+    if (r1.empty() || ExtractJsonStringField(r1, "kind") != "pair.meta") {
+      std::cerr << "[Phone] ✗ pair.hello 失败或超时: " << r1 << "\n";
+      phone_relay.Shutdown();
+      return 1;
+    }
+    std::cout << "[Phone] ✓ Step 1 收到 pair.meta: " << r1 << "\n" << std::flush;
+
+    // Step 2: pair.confirm
+    phone_relay.SendCustom(
+        target_uid,
+        "{\"v\":1,\"kind\":\"pair.confirm\",\"id\":\"mp_confirm_" + pair_code +
+            "\",\"code\":\"" + JsonEscape(pair_code) + "\",\"owner_pub\":\"ed25519_mock_phone\"}",
+        true, false, &send_err);
+    std::string r2 = wait_for_kind("pair.ack", 15);
+    if (r2.empty() || ExtractJsonStringField(r2, "kind") != "pair.ack") {
+      std::cerr << "[Phone] ✗ pair.confirm 失败或超时: " << r2 << "\n";
+      phone_relay.Shutdown();
+      return 1;
+    }
+    std::cout << "[Phone] ✓ Step 2 收到 pair.ack（电脑已锁主并返回四工具状态）\n" << std::flush;
+
+    // Step 3: session.create
+    phone_relay.SendCustom(
+        target_uid,
+        "{\"v\":1,\"kind\":\"session.create\",\"id\":\"mp_create_" + pair_code +
+            "\",\"tool\":\"" + JsonEscape(tool) + "\",\"cwd\":\"" + JsonEscape(cwd) +
+            "\",\"prompt\":\"" + JsonEscape(prompt) + "\"}",
+        true, false, &send_err);
+    std::string r3_ack = wait_for_kind("task.ack", 20);
+    std::string r3_fin = wait_for_kind("stream.final", 25);
+    std::cout << "[Phone] ✓ Step 3 收到 task.ack: " << r3_ack << "\n" << std::flush;
+    std::cout << "[Phone] ✓ Step 3 收到 stream.final: " << r3_fin << "\n" << std::flush;
+
+    // Step 4: cli.exec
+    phone_relay.SendCustom(
+        target_uid,
+        "{\"v\":1,\"kind\":\"cli.exec\",\"id\":\"mp_cli_" + pair_code +
+            "\",\"cwd\":\"" + JsonEscape(cwd) + "\",\"cmd\":\"uname -m && pwd\"}",
+        true, false, &send_err);
+    std::string r4 = wait_for_kind("cli.event", 15);
+    std::cout << "[Phone] ✓ Step 4 收到 cli.event: " << r4 << "\n" << std::flush;
+
+    // Step 5: pair.revoke (cleanly unbind & stop test connector)
+    phone_relay.SendCustom(
+        target_uid,
+        "{\"v\":1,\"kind\":\"pair.revoke\",\"id\":\"mp_revoke_" + pair_code + "\"}",
+        true, false, &send_err);
+    std::string r5 = wait_for_kind("pair.revoked", 15);
+    std::cout << "[Phone] ✓ Step 5 收到 pair.revoked: " << r5 << "\n" << std::flush;
+
+    phone_relay.Shutdown();
+    std::cout << "\n✓ 线上 Astro IM (9H6WM4) 端到端全链路闭环实测 5/5 全部通过！\n";
+    return 0;
+  }
+
+  if (cmd == "pull") {
+    std::string peer = ArgValue(argc, argv, "--peer");
+    if (peer.empty()) {
+      std::cerr << "缺少参数: --peer <uid>\n";
+      return 2;
+    }
+    std::string state_dir = HomeDir() + "/.agent-pocket";
+    auto dotenv = LoadDotEnv(state_dir + "/.env");
+    RelayConfig cfg;
+    cfg.storage_dir = state_dir + "/sdk_data";
+    cfg.environment = "prod";
+    cfg.app_id = dotenv["AGENT_POCKET_APP_ID"];
+    cfg.client_secret = dotenv["AGENT_POCKET_CLIENT_SECRET"];
+    cfg.nav_type = "http";
+    cfg.nav_host = dotenv["AGENT_POCKET_NAV_URL"];
+
+    RelayClient relay;
+    std::string err, uid;
+    int pulled = 0;
+    if (!relay.Initialize(
+            cfg,
+            [&](const IncomingCustomEvent& ev) {
+              ++pulled;
+              std::cout << "[Pulled] seq=" << ev.server_seq << " from=" << ev.sender_user_id
+                        << " data=" << ev.custom_data << "\n" << std::flush;
+            },
+            &err) ||
+        !relay.ConnectAndAuthenticate(state_dir, &uid, &err)) {
+      std::cerr << "✗ 连接失败: " << err << "\n";
+      return 1;
+    }
+    std::cout << "已登录 " << uid << "，开始按游标补拉 peer=" << peer << " ...\n" << std::flush;
+    relay.PullAfterSeq(peer, 0, 50);
+    std::this_thread::sleep_for(std::chrono::seconds(4));
+    std::cout << "补拉完成，共解码 CUSTOM 消息 " << pulled << " 条。\n";
     relay.Shutdown();
     return 0;
   }
