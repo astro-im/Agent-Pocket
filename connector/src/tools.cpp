@@ -755,8 +755,17 @@ ActionResult CreateToolSession(const std::string& tool_id,
     std::string pid_field = resolved_pid.empty()
                                 ? ""
                                 : ("\"projectId\":\"" + JsonEscape(resolved_pid) + "\",");
+    auto truncate_utf8 = [](const std::string& s, size_t max_bytes) -> std::string {
+      if (s.size() <= max_bytes) return s;
+      size_t n = max_bytes;
+      while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) {
+        --n;
+      }
+      return s.substr(0, n);
+    };
+    std::string safe_title = title.empty() ? truncate_utf8(prompt, 48) : title;
     std::string body = "{" + pid_field + "\"title\":\"" +
-                       JsonEscape(title.empty() ? prompt.substr(0, 32) : title) +
+                       JsonEscape(safe_title) +
                        "\",\"model\":\"flash\",\"tags\":[\"agent-pocket\"],\"prompt\":[{\"text\":\"" +
                        JsonEscape(prompt) + "\"}]}";
     std::string cmd =
@@ -1021,7 +1030,7 @@ ActionResult SendToolMessage(const std::string& tool_id,
       full_prompt += "如需回顾上一段对话执行记录，请先读取: " + tr_path + "\n";
     }
     full_prompt += "用户最新决策/指令：\n" + prompt;
-    return CreateToolSession("antigravity", cwd, full_prompt, "", orig_project_id);
+    return CreateToolSession("antigravity", cwd, full_prompt, "接力续聊", orig_project_id);
   }
 
   res.error_code = "UNSUPPORTED_TOOL";
