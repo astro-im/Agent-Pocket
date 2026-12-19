@@ -474,8 +474,27 @@ class _SessionDetailPageState extends State<_SessionDetailPage> {
                   itemCount: s.messages.length,
                   itemBuilder: (_, i) {
                     final m = s.messages[i];
-                    final isUser = m.role == 'user';
-                    final isCli = m.role == 'cli';
+                    if (m.kind == MessageKind.status) {
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: Center(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.06),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Text(
+                              m.text,
+                              style: const TextStyle(fontSize: 11, color: Colors.white54),
+                            ),
+                          ),
+                        ),
+                      );
+                    }
+                    final isUser = m.kind == MessageKind.user;
+                    final isCli = m.kind == MessageKind.cli;
+                    final isErr = m.kind == MessageKind.error;
                     return Align(
                       alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
                       child: Container(
@@ -485,16 +504,20 @@ class _SessionDetailPageState extends State<_SessionDetailPage> {
                         decoration: BoxDecoration(
                           color: isUser
                               ? const Color(0xFF4F46E5)
-                              : (isCli ? const Color(0xFF10131C) : const Color(0xFF1A1E2B)),
+                              : (isErr
+                                  ? const Color(0xFF3A161D)
+                                  : (isCli ? const Color(0xFF10131C) : const Color(0xFF1A1E2B))),
                           borderRadius: BorderRadius.circular(14),
-                          border: isCli ? Border.all(color: Colors.white12) : null,
+                          border: (isCli || isErr)
+                              ? Border.all(color: isErr ? Colors.redAccent : Colors.white12)
+                              : null,
                         ),
                         child: SelectableText(
-                          m.text,
+                          m.streaming ? '${m.text}\n▋' : m.text,
                           style: TextStyle(
                             fontFamily: isCli ? 'Menlo' : null,
                             fontSize: isCli ? 12 : 14,
-                            color: Colors.white,
+                            color: isErr ? const Color(0xFFFFB4B4) : Colors.white,
                           ),
                         ),
                       ),

@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -215,53 +216,220 @@ bool ConnectorDispatcher::HandleIncoming(const IncomingCustomEvent& ev) {
   }
 
   if (kind == "session.create") {
+    std::string client_sid = ExtractJsonStringField(ev.custom_data, "session_id");
     std::string tool = ExtractJsonStringField(ev.custom_data, "tool");
     std::string cwd = ExtractJsonStringField(ev.custom_data, "cwd");
     std::string project_id = ExtractJsonStringField(ev.custom_data, "project_id");
     std::string prompt = ExtractJsonStringField(ev.custom_data, "prompt");
     std::string title = ExtractJsonStringField(ev.custom_data, "title");
-    auto res = CreateToolSession(tool, cwd, prompt, title, project_id);
-    if (res.ok) {
-      SendReply(owner_user_id_, "task.ack",
-                "{\"ok\":true,\"tool\":\"" + JsonEscape(res.tool_id) +
-                "\",\"mode\":\"" + JsonEscape(res.mode) +
-                "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) + "\"}",
-                true, false);
-      SendReply(owner_user_id_, "stream.final",
-                "{\"tool\":\"" + JsonEscape(res.tool_id) +
-                "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
-                "\",\"markdown\":\"" + JsonEscape(res.reply_text) + "\"}",
-                true, true);
-    } else {
-      SendReply(owner_user_id_, "error",
-                "{\"code\":\"" + JsonEscape(res.error_code) +
-                "\",\"message\":\"" + JsonEscape(res.error_message) +
-                "\",\"fix_hint\":\"" + JsonEscape(res.fix_hint) + "\"}",
-                true, true);
-    }
+    std::string to_uid = owner_user_id_;
+    auto send_fn = send_fn_;
+
+    auto emit = [to_uid, send_fn](const std::string& reply_kind,
+                                  const std::string& payload,
+                                  bool need_persist,
+                                  bool need_push) {
+      if (!send_fn) return;
+      std::ostringstream os;
+      os << "{\"v\":1,\"kind\":\"" << JsonEscape(reply_kind) << "\",\"ts\":" << NowMs()
+         << ",\"payload\":" << payload << "}";
+      send_fn({to_uid, os.str(), need_persist, need_push});
+    };
+
+    std::thread([client_sid, tool, cwd, project_id, prompt, title, emit]() {
+      auto res = CreateToolSession(tool, cwd, prompt, title, project_id);
+      if (!res.ok) {
+        emit("error",
+             "{\"session_id\":\"" + JsonEscape(client_sid) +
+                 "\",\"code\":\"" + JsonEscape(res.error_code) +
+                 "\",\"message\":\"" + JsonEscape(res.error_message) +
+                 "\",\"fix_hint\":\"" + JsonEscape(res.fix_hint) + "\"}",
+             true, true);
+        return;
+      }
+
+      emit("task.ack",
+           "{\"ok\":true,\"session_id\":\"" + JsonEscape(client_sid) +
+               "\",\"tool\":\"" + JsonEscape(res.tool_id) +
+               "\",\"mode\":\"" + JsonEscape(res.mode) +
+               "\",\"status\":\"running\",\"runtime_session_id\":\"" +
+               JsonEscape(res.session_id) + "\"}",
+           true, false);
+
+      // For async desktop_live tools (Antigravity & DSH bridge), poll & stream real assistant reply.
+      if (tool == "antigravity" || (tool == "dsh" && res.mode == "desktop_live")) {
+        std::string last_text;
+        int stable_ticks = 0;
+        for (int tick = 0; tick < 80; ++tick) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+
+          bool still_running = false;
+          if (tool == "antigravity") {
+            std::string ls_addr = GetEnvString("ANTIGRAVITY_LS_ADDRESS");
+            std::string csrf = GetEnvString("ANTIGRAVITY_CSRF_TOKEN");
+            if (!ls_addr.empty() && !csrf.empty()) {
+              std::string q =
+                  "curl -sS --max-time 3 -X POST " +
+                  ShellQuote("http://" + ls_addr + "/product.v1.ConversationService/GetConversation") +
+                  " -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1'" +
+                  " -H " + ShellQuote("x-antigravity-csrf-token: " + csrf) +
+                  " -d " + ShellQuote("{\"conversationId\":\"" + JsonEscape(res.session_id) + "\"}");
+              auto st = RunCommand(q, "", 4000);
+              still_running = (st.stdout_text.find("RUN_STATE_RUNNING") != std::string::npos);
+            }
+          }
+
+          auto msgs = ReadToolSession(tool, res.session_id, 6);
+          std::string latest_assistant;
+          for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) {
+            if (it->role == "assistant" && !it->text.empty()) {
+              latest_assistant = it->text;
+              break;
+            }
+          }
+
+          if (!latest_assistant.empty() && latest_assistant != last_text) {
+            last_text = latest_assistant;
+            stable_ticks = 0;
+            emit("stream.delta",
+                 "{\"session_id\":\"" + JsonEscape(client_sid) +
+                     "\",\"tool\":\"" + JsonEscape(tool) +
+                     "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
+                     "\",\"markdown\":\"" + JsonEscape(last_text) + "\"}",
+                 false, false);
+          } else if (!last_text.empty()) {
+            ++stable_ticks;
+          }
+
+          if (tool == "antigravity") {
+            if (!still_running && !last_text.empty()) break;
+            if (!still_running && tick >= 2) break;
+          } else {
+            // DSH desktop bridge: finish once assistant text stabilizes for ~3s
+            if (!last_text.empty() && stable_ticks >= 2) break;
+          }
+        }
+
+        std::string final_md = last_text.empty()
+                                   ? "任务已在桌面端启动，暂未读取到最终文本（可在桌面端查看实时过程）"
+                                   : last_text;
+        emit("stream.final",
+             "{\"session_id\":\"" + JsonEscape(client_sid) +
+                 "\",\"tool\":\"" + JsonEscape(tool) +
+                 "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
+                 "\",\"markdown\":\"" + JsonEscape(final_md) + "\"}",
+             true, true);
+        return;
+      }
+
+      emit("stream.final",
+           "{\"session_id\":\"" + JsonEscape(client_sid) +
+               "\",\"tool\":\"" + JsonEscape(res.tool_id) +
+               "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
+               "\",\"markdown\":\"" + JsonEscape(res.reply_text) + "\"}",
+           true, true);
+    }).detach();
     return true;
   }
 
   if (kind == "task.submit") {
+    std::string client_sid = ExtractJsonStringField(ev.custom_data, "session_id");
     std::string tool = ExtractJsonStringField(ev.custom_data, "tool");
     std::string sid = ExtractJsonStringField(ev.custom_data, "runtime_session_id");
     std::string cwd = ExtractJsonStringField(ev.custom_data, "cwd");
     std::string prompt = ExtractJsonStringField(ev.custom_data, "prompt");
     std::string mode = ExtractJsonStringField(ev.custom_data, "mode");
-    auto res = SendToolMessage(tool, sid, cwd, prompt, mode);
-    if (res.ok) {
-      SendReply(owner_user_id_, "stream.final",
-                "{\"tool\":\"" + JsonEscape(res.tool_id) +
-                "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
-                "\",\"markdown\":\"" + JsonEscape(res.reply_text) + "\"}",
-                true, true);
-    } else {
-      SendReply(owner_user_id_, "error",
-                "{\"code\":\"" + JsonEscape(res.error_code) +
-                "\",\"message\":\"" + JsonEscape(res.error_message) +
-                "\",\"fix_hint\":\"" + JsonEscape(res.fix_hint) + "\"}",
-                true, true);
-    }
+    std::string to_uid = owner_user_id_;
+    auto send_fn = send_fn_;
+
+    auto emit = [to_uid, send_fn](const std::string& reply_kind,
+                                  const std::string& payload,
+                                  bool need_persist,
+                                  bool need_push) {
+      if (!send_fn) return;
+      std::ostringstream os;
+      os << "{\"v\":1,\"kind\":\"" << JsonEscape(reply_kind) << "\",\"ts\":" << NowMs()
+         << ",\"payload\":" << payload << "}";
+      send_fn({to_uid, os.str(), need_persist, need_push});
+    };
+
+    std::thread([client_sid, tool, sid, cwd, prompt, mode, emit]() {
+      // Snapshot previous assistant message before sending so we detect the new turn's reply.
+      std::string prev_assistant;
+      if (tool == "dsh") {
+        auto before = ReadToolSession("dsh", sid, 6);
+        for (auto it = before.rbegin(); it != before.rend(); ++it) {
+          if (it->role == "assistant") {
+            prev_assistant = it->text;
+            break;
+          }
+        }
+      }
+
+      auto res = SendToolMessage(tool, sid, cwd, prompt, mode);
+      if (!res.ok) {
+        emit("error",
+             "{\"session_id\":\"" + JsonEscape(client_sid) +
+                 "\",\"code\":\"" + JsonEscape(res.error_code) +
+                 "\",\"message\":\"" + JsonEscape(res.error_message) +
+                 "\",\"fix_hint\":\"" + JsonEscape(res.fix_hint) + "\"}",
+             true, true);
+        return;
+      }
+
+      emit("task.ack",
+           "{\"ok\":true,\"session_id\":\"" + JsonEscape(client_sid) +
+               "\",\"tool\":\"" + JsonEscape(res.tool_id) +
+               "\",\"mode\":\"" + JsonEscape(res.mode) +
+               "\",\"status\":\"running\",\"runtime_session_id\":\"" +
+               JsonEscape(res.session_id) + "\"}",
+           true, false);
+
+      if (tool == "dsh" && res.mode == "desktop_live") {
+        std::string last_text;
+        int stable_ticks = 0;
+        for (int tick = 0; tick < 80; ++tick) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+          auto msgs = ReadToolSession("dsh", res.session_id, 6);
+          std::string latest;
+          for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) {
+            if (it->role == "assistant" && !it->text.empty()) {
+              latest = it->text;
+              break;
+            }
+          }
+          if (!latest.empty() && latest != prev_assistant) {
+            if (latest != last_text) {
+              last_text = latest;
+              stable_ticks = 0;
+              emit("stream.delta",
+                   "{\"session_id\":\"" + JsonEscape(client_sid) +
+                       "\",\"tool\":\"dsh\",\"runtime_session_id\":\"" +
+                       JsonEscape(res.session_id) + "\",\"markdown\":\"" +
+                       JsonEscape(last_text) + "\"}",
+                   false, false);
+            } else {
+              ++stable_ticks;
+              if (stable_ticks >= 2) break;
+            }
+          }
+        }
+        emit("stream.final",
+             "{\"session_id\":\"" + JsonEscape(client_sid) +
+                 "\",\"tool\":\"dsh\",\"runtime_session_id\":\"" +
+                 JsonEscape(res.session_id) + "\",\"markdown\":\"" +
+                 JsonEscape(last_text.empty() ? "DSH 桌面端已接收续聊指令" : last_text) + "\"}",
+             true, true);
+        return;
+      }
+
+      emit("stream.final",
+           "{\"session_id\":\"" + JsonEscape(client_sid) +
+               "\",\"tool\":\"" + JsonEscape(res.tool_id) +
+               "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
+               "\",\"markdown\":\"" + JsonEscape(res.reply_text) + "\"}",
+           true, true);
+    }).detach();
     return true;
   }
 
@@ -283,16 +451,20 @@ bool ConnectorDispatcher::HandleIncoming(const IncomingCustomEvent& ev) {
   }
 
   if (kind == "cli.exec") {
+    std::string client_sid = ExtractJsonStringField(ev.custom_data, "session_id");
     std::string cwd = ExtractJsonStringField(ev.custom_data, "cwd");
     std::string cmd = ExtractJsonStringField(ev.custom_data, "cmd");
     if (cmd.empty()) {
-      SendReply(owner_user_id_, "error", "{\"code\":\"EMPTY_CMD\"}", true, false);
+      SendReply(owner_user_id_, "error",
+                "{\"session_id\":\"" + JsonEscape(client_sid) + "\",\"code\":\"EMPTY_CMD\"}",
+                true, false);
       return false;
     }
     auto r = RunCommand(cmd, cwd, 30000);
     std::string combined = Trim(r.stdout_text + (r.stderr_text.empty() ? "" : "\n" + r.stderr_text));
     SendReply(owner_user_id_, "cli.event",
-              "{\"status\":\"finished\",\"exit_code\":" + std::to_string(r.exit_code) +
+              "{\"session_id\":\"" + JsonEscape(client_sid) +
+              "\",\"status\":\"finished\",\"exit_code\":" + std::to_string(r.exit_code) +
               ",\"timed_out\":" + (r.timed_out ? "true" : "false") +
               ",\"output\":\"" + JsonEscape(combined) + "\"}",
               true, false);

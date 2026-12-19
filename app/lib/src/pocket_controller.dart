@@ -59,13 +59,20 @@ class ProjectItem {
       );
 }
 
+enum MessageKind { user, assistant, status, cli, error }
+
 class ChatEntry {
-  final String role; // user | assistant | cli | system
-  final String text;
+  final MessageKind kind;
+  String text;
+  bool streaming;
   final DateTime at;
 
-  ChatEntry({required this.role, required this.text, DateTime? at})
-      : at = at ?? DateTime.now();
+  ChatEntry({
+    required this.kind,
+    required this.text,
+    this.streaming = false,
+    DateTime? at,
+  }) : at = at ?? DateTime.now();
 }
 
 class PocketSession {
@@ -227,6 +234,22 @@ class PocketController extends ChangeNotifier {
     );
   }
 
+  PocketSession? _findSession(Map<String, dynamic> payload) {
+    final sid = (payload['session_id'] ?? '').toString();
+    final rsid = (payload['runtime_session_id'] ?? '').toString();
+    if (sid.isNotEmpty) {
+      for (final s in sessions) {
+        if (s.localId == sid) return s;
+      }
+    }
+    if (rsid.isNotEmpty) {
+      for (final s in sessions) {
+        if (s.runtimeSessionId == rsid) return s;
+      }
+    }
+    return activeSession;
+  }
+
   Future<PocketSession?> createSession({
     required String toolId,
     required String cwd,
@@ -239,7 +262,7 @@ class PocketController extends ChangeNotifier {
       toolId: toolId,
       cwd: cwd,
       title: prompt.length > 22 ? '${prompt.substring(0, 22)}...' : prompt,
-      messages: [ChatEntry(role: 'user', text: prompt)],
+      messages: [ChatEntry(kind: MessageKind.user, text: prompt)],
       running: true,
     );
     sessions.insert(0, sess);
@@ -252,6 +275,7 @@ class PocketController extends ChangeNotifier {
         'v': 1,
         'kind': 'session.create',
         'id': 'create_${DateTime.now().millisecondsSinceEpoch}',
+        'session_id': sess.localId,
         'tool': toolId,
         'project_id': projectId,
         'cwd': cwd,
@@ -268,7 +292,7 @@ class PocketController extends ChangeNotifier {
 
     if (clean.startsWith('/run ')) {
       final cmd = clean.substring(5).trim();
-      sess.messages.add(ChatEntry(role: 'cli', text: '\$ $cmd'));
+      sess.messages.add(ChatEntry(kind: MessageKind.cli, text: '\$ $cmd'));
       sess.running = true;
       notifyListeners();
       await _sdk.sendCustom(
@@ -277,6 +301,7 @@ class PocketController extends ChangeNotifier {
           'v': 1,
           'kind': 'cli.exec',
           'id': 'cli_${DateTime.now().millisecondsSinceEpoch}',
+          'session_id': sess.localId,
           'cwd': sess.cwd,
           'cmd': cmd,
         },
@@ -284,7 +309,7 @@ class PocketController extends ChangeNotifier {
       return;
     }
 
-    sess.messages.add(ChatEntry(role: 'user', text: clean));
+    sess.messages.add(ChatEntry(kind: MessageKind.user, text: clean));
     sess.running = true;
     notifyListeners();
 
@@ -295,6 +320,7 @@ class PocketController extends ChangeNotifier {
           'v': 1,
           'kind': 'session.create',
           'id': 'create_${DateTime.now().millisecondsSinceEpoch}',
+          'session_id': sess.localId,
           'tool': sess.toolId,
           'cwd': sess.cwd,
           'prompt': clean,
@@ -307,6 +333,7 @@ class PocketController extends ChangeNotifier {
           'v': 1,
           'kind': 'task.submit',
           'id': 'submit_${DateTime.now().millisecondsSinceEpoch}',
+          'session_id': sess.localId,
           'tool': sess.toolId,
           'runtime_session_id': sess.runtimeSessionId,
           'cwd': sess.cwd,
@@ -395,33 +422,67 @@ class PocketController extends ChangeNotifier {
     }
 
     if (kind == 'task.ack' && ev.senderUserId == pairedNodeUid) {
+      final target = _findSession(payload);
       final sid = (payload['runtime_session_id'] ?? '').toString();
-      if (activeSession != null && sid.isNotEmpty) {
-        activeSession!.runtimeSessionId = sid;
+      final mode = (payload['mode'] ?? '').toString();
+      if (target != null) {
+        if (sid.isNotEmpty) target.runtimeSessionId = sid;
+        target.running = true;
+        target.messages.add(ChatEntry(
+          kind: MessageKind.status,
+          text: '已受理（$mode · 等待电脑 Agent 回复中...）',
+        ));
+        notifyListeners();
+      }
+      return;
+    }
+
+    if (kind == 'stream.delta' && ev.senderUserId == pairedNodeUid) {
+      final target = _findSession(payload);
+      final md = (payload['markdown'] ?? '').toString();
+      final sid = (payload['runtime_session_id'] ?? '').toString();
+      if (target != null && md.isNotEmpty) {
+        if (sid.isNotEmpty) target.runtimeSessionId = sid;
+        if (target.messages.isNotEmpty && target.messages.last.streaming) {
+          target.messages.last.text = md;
+        } else {
+          target.messages.add(ChatEntry(
+            kind: MessageKind.assistant,
+            text: md,
+            streaming: true,
+          ));
+        }
         notifyListeners();
       }
       return;
     }
 
     if (kind == 'stream.final' && ev.senderUserId == pairedNodeUid) {
+      final target = _findSession(payload);
       final md = (payload['markdown'] ?? '').toString();
       final sid = (payload['runtime_session_id'] ?? '').toString();
-      if (activeSession != null) {
-        if (sid.isNotEmpty) activeSession!.runtimeSessionId = sid;
-        activeSession!.running = false;
-        activeSession!.messages.add(ChatEntry(role: 'assistant', text: md));
+      if (target != null) {
+        if (sid.isNotEmpty) target.runtimeSessionId = sid;
+        target.running = false;
+        if (target.messages.isNotEmpty && target.messages.last.streaming) {
+          target.messages.last.text = md;
+          target.messages.last.streaming = false;
+        } else {
+          target.messages.add(ChatEntry(kind: MessageKind.assistant, text: md));
+        }
         notifyListeners();
       }
       return;
     }
 
     if (kind == 'cli.event' && ev.senderUserId == pairedNodeUid) {
+      final target = _findSession(payload);
       final code = payload['exit_code'];
       final out = (payload['output'] ?? '').toString();
-      if (activeSession != null) {
-        activeSession!.running = false;
-        activeSession!.messages.add(ChatEntry(
-          role: 'cli',
+      if (target != null) {
+        target.running = false;
+        target.messages.add(ChatEntry(
+          kind: MessageKind.cli,
           text: 'exit=$code\n$out',
         ));
         notifyListeners();
@@ -430,13 +491,14 @@ class PocketController extends ChangeNotifier {
     }
 
     if (kind == 'error') {
+      final target = _findSession(payload);
       final msg = (payload['message'] ?? payload['code'] ?? '未知错误').toString();
       final hint = (payload['fix_hint'] ?? '').toString();
       busy = false;
       statusBanner = hint.isEmpty ? '错误: $msg' : '错误: $msg（$hint）';
-      if (activeSession != null) {
-        activeSession!.running = false;
-        activeSession!.messages.add(ChatEntry(role: 'system', text: statusBanner));
+      if (target != null) {
+        target.running = false;
+        target.messages.add(ChatEntry(kind: MessageKind.error, text: statusBanner));
       }
       notifyListeners();
     }
