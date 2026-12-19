@@ -83,19 +83,25 @@ class PocketSession {
   final String localId;
   String runtimeSessionId;
   final String toolId;
+  final String projectName;
   final String cwd;
   final String title;
+  final String updatedAt;
   final List<ChatEntry> messages;
   bool running;
+  bool loadingHistory;
 
   PocketSession({
     required this.localId,
     this.runtimeSessionId = '',
     required this.toolId,
+    this.projectName = '',
     required this.cwd,
     required this.title,
+    this.updatedAt = '',
     List<ChatEntry>? messages,
     this.running = false,
+    this.loadingHistory = false,
   }) : messages = messages ?? [];
 }
 
@@ -114,7 +120,14 @@ class PocketController extends ChangeNotifier {
   String phoneUid = '';
   bool relayReady = false;
   bool busy = false;
+  bool syncing = false;
+  bool isDarkMode = true;
   String statusBanner = '正在连接 Astro IM 中转层...';
+
+  void toggleTheme() {
+    isDarkMode = !isDarkMode;
+    notifyListeners();
+  }
 
   // Paired computer node
   String? pairedNodeUid;
@@ -229,6 +242,8 @@ class PocketController extends ChangeNotifier {
 
   Future<void> syncNode() async {
     if (!isPaired) return;
+    syncing = true;
+    notifyListeners();
     await _sdk.sendCustom(
       toUid: pairedNodeUid!,
       envelope: {
@@ -237,6 +252,27 @@ class PocketController extends ChangeNotifier {
         'id': 'sync_${DateTime.now().millisecondsSinceEpoch}',
       },
     );
+  }
+
+  Future<void> openSession(PocketSession sess) async {
+    activeSession = sess;
+    if (sess.messages.isEmpty && sess.runtimeSessionId.isNotEmpty && isPaired) {
+      sess.loadingHistory = true;
+      notifyListeners();
+      await _sdk.sendCustom(
+        toUid: pairedNodeUid!,
+        envelope: {
+          'v': 1,
+          'kind': 'session.read',
+          'id': 'read_${DateTime.now().millisecondsSinceEpoch}',
+          'session_id': sess.localId,
+          'tool': sess.toolId,
+          'runtime_session_id': sess.runtimeSessionId,
+        },
+      );
+    } else {
+      notifyListeners();
+    }
   }
 
   PocketSession? _findSession(Map<String, dynamic> payload) {
@@ -262,11 +298,14 @@ class PocketController extends ChangeNotifier {
     String projectId = '',
   }) async {
     if (!isPaired) return null;
+    final projName = cwd.isNotEmpty ? cwd.split('/').where((e) => e.isNotEmpty).last : toolId;
     final sess = PocketSession(
       localId: 's_${DateTime.now().millisecondsSinceEpoch}',
       toolId: toolId,
+      projectName: projName,
       cwd: cwd,
-      title: prompt.length > 22 ? '${prompt.substring(0, 22)}...' : prompt,
+      title: prompt.length > 24 ? '${prompt.substring(0, 24)}...' : prompt,
+      updatedAt: '刚刚',
       messages: [ChatEntry(kind: MessageKind.user, text: prompt)],
       running: true,
     );
@@ -416,10 +455,12 @@ class PocketController extends ChangeNotifier {
       pairedHostName = (payload['host'] ?? ev.senderUserId).toString();
       _parseTools(payload['tools']);
       _parseProjects(payload['projects']);
+      _mergeRemoteSessions(payload['sessions']);
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('paired_node_uid', pairedNodeUid!);
       await prefs.setString('paired_host_name', pairedHostName!);
       busy = false;
+      syncing = false;
       statusBanner = '已连接 $pairedHostName';
       notifyListeners();
       return;
@@ -429,8 +470,33 @@ class PocketController extends ChangeNotifier {
       pairedHostName = (payload['host'] ?? pairedHostName).toString();
       _parseTools(payload['tools']);
       _parseProjects(payload['projects']);
+      _mergeRemoteSessions(payload['sessions']);
+      syncing = false;
       statusBanner = '已在线 · $pairedHostName';
       notifyListeners();
+      return;
+    }
+
+    if (kind == 'session.history' && ev.senderUserId == pairedNodeUid) {
+      final target = _findSession(payload);
+      final rawMsgs = payload['messages'];
+      if (target != null) {
+        target.loadingHistory = false;
+        if (rawMsgs is List && target.messages.isEmpty) {
+          for (final item in rawMsgs) {
+            if (item is Map<String, dynamic>) {
+              final role = (item['role'] ?? '').toString();
+              final text = (item['text'] ?? '').toString();
+              if (text.trim().isEmpty) continue;
+              target.messages.add(ChatEntry(
+                kind: role == 'user' ? MessageKind.user : MessageKind.assistant,
+                text: text,
+              ));
+            }
+          }
+        }
+        notifyListeners();
+      }
       return;
     }
 
@@ -584,6 +650,45 @@ class PocketController extends ChangeNotifier {
           .map(ProjectItem.fromJson)
           .toList();
     }
+  }
+
+  void _mergeRemoteSessions(dynamic raw) {
+    if (raw is! List) return;
+    final existingRuntimeIds = sessions
+        .where((s) => s.runtimeSessionId.isNotEmpty)
+        .map((s) => '${s.toolId}:${s.runtimeSessionId}')
+        .toSet();
+    for (final item in raw) {
+      if (item is! Map<String, dynamic>) continue;
+      final tool = (item['tool_id'] ?? '').toString();
+      final rsid = (item['runtime_session_id'] ?? '').toString();
+      if (tool.isEmpty || rsid.isEmpty) continue;
+      final key = '$tool:$rsid';
+      if (existingRuntimeIds.contains(key)) continue;
+      existingRuntimeIds.add(key);
+      final title = (item['title'] ?? rsid).toString();
+      final pName = (item['project_name'] ?? '').toString();
+      final pPath = (item['project_path'] ?? '').toString();
+      final updated = (item['updated_at'] ?? '').toString();
+      final status = (item['status'] ?? '').toString();
+      sessions.add(PocketSession(
+        localId: 'r_${tool}_$rsid',
+        runtimeSessionId: rsid,
+        toolId: tool,
+        projectName: pName.isNotEmpty ? pName : tool,
+        cwd: pPath,
+        title: title,
+        updatedAt: _shortTime(updated),
+        running: status == 'RUN_STATE_RUNNING',
+      ));
+    }
+  }
+
+  String _shortTime(String iso) {
+    if (iso.length >= 16) {
+      return '${iso.substring(5, 10)} ${iso.substring(11, 16)}';
+    }
+    return iso;
   }
 
   @override

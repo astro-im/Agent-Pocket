@@ -8,6 +8,95 @@ void main() {
   runApp(const AgentPocketApp());
 }
 
+class _PocketPalette {
+  final Color bg;
+  final Color surface;
+  final Color surface2;
+  final Color codeBg;
+  final Color sheetBg;
+  final Color border;
+  final Color text;
+  final Color text2;
+  final Color text3;
+  final Color accent;
+  final Color accentSoft;
+  final Color success;
+  final Color warning;
+  final Color danger;
+  final bool isDark;
+
+  const _PocketPalette({
+    required this.bg,
+    required this.surface,
+    required this.surface2,
+    required this.codeBg,
+    required this.sheetBg,
+    required this.border,
+    required this.text,
+    required this.text2,
+    required this.text3,
+    required this.accent,
+    required this.accentSoft,
+    required this.success,
+    required this.warning,
+    required this.danger,
+    required this.isDark,
+  });
+
+  static const dark = _PocketPalette(
+    bg: Color(0xFF12141A),
+    surface: Color(0xFF191C24),
+    surface2: Color(0xFF222631),
+    codeBg: Color(0xFF14171F),
+    sheetBg: Color(0xFF181B23),
+    border: Color(0x14FFFFFF),
+    text: Color(0xFFE6E9F0),
+    text2: Color(0xFF9AA2B2),
+    text3: Color(0xFF6C7486),
+    accent: Color(0xFF5E81F4),
+    accentSoft: Color(0x245E81F4),
+    success: Color(0xFF38B87C),
+    warning: Color(0xFFDF9F43),
+    danger: Color(0xFFE2636E),
+    isDark: true,
+  );
+
+  static const light = _PocketPalette(
+    bg: Color(0xFFF4F5F8),
+    surface: Color(0xFFFFFFFF),
+    surface2: Color(0xFFECEEF3),
+    codeBg: Color(0xFFF0F2F6),
+    sheetBg: Color(0xFFFFFFFF),
+    border: Color(0x141C2028),
+    text: Color(0xFF1C2028),
+    text2: Color(0xFF5A6272),
+    text3: Color(0xFF8B93A3),
+    accent: Color(0xFF4666E5),
+    accentSoft: Color(0x1C4666E5),
+    success: Color(0xFF1F945C),
+    warning: Color(0xFFB87314),
+    danger: Color(0xFFCF3F4C),
+    isDark: false,
+  );
+
+  static _PocketPalette of(bool isDark) => isDark ? dark : light;
+}
+
+String _toolDisplayName(String toolId) {
+  switch (toolId) {
+    case 'antigravity':
+      return 'Antigravity';
+    case 'dsh':
+      return 'DSH';
+    case 'codex':
+      return 'GPT Codex';
+    case 'cursor':
+      return 'Cursor';
+    default:
+      return toolId;
+  }
+}
+
 class AgentPocketApp extends StatefulWidget {
   const AgentPocketApp({super.key});
 
@@ -30,45 +119,51 @@ class _AgentPocketAppState extends State<AgentPocketApp> {
     super.dispose();
   }
 
+  ThemeData _buildTheme(_PocketPalette p) {
+    return ThemeData(
+      brightness: p.isDark ? Brightness.dark : Brightness.light,
+      scaffoldBackgroundColor: p.bg,
+      colorScheme: (p.isDark ? const ColorScheme.dark() : const ColorScheme.light()).copyWith(
+        primary: p.accent,
+        surface: p.surface,
+        onSurface: p.text,
+        error: p.danger,
+      ),
+      appBarTheme: AppBarTheme(
+        backgroundColor: p.bg,
+        foregroundColor: p.text,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        surfaceTintColor: Colors.transparent,
+      ),
+      dividerColor: p.border,
+      useMaterial3: true,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    const bg = Color(0xFF0F1117);
-    const surface = Color(0xFF171A23);
-    const accent = Color(0xFF6366F1);
-
-    return MaterialApp(
-      title: 'Agent-Pocket',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        brightness: Brightness.dark,
-        scaffoldBackgroundColor: bg,
-        colorScheme: const ColorScheme.dark(
-          primary: accent,
-          surface: surface,
-        ),
-        appBarTheme: const AppBarTheme(
-          backgroundColor: bg,
-          elevation: 0,
-          scrolledUnderElevation: 0,
-        ),
-        useMaterial3: true,
-      ),
-      home: AnimatedBuilder(
-        animation: _ctrl,
-        builder: (context, _) {
-          if (!_ctrl.isPaired) {
-            return _ConnectPage(ctrl: _ctrl);
-          }
-          return _HomeShell(ctrl: _ctrl);
-        },
-      ),
+    return AnimatedBuilder(
+      animation: _ctrl,
+      builder: (context, _) {
+        final p = _PocketPalette.of(_ctrl.isDarkMode);
+        return MaterialApp(
+          title: 'Agent-Pocket',
+          debugShowCheckedModeBanner: false,
+          theme: _buildTheme(p),
+          home: !_ctrl.isPaired
+              ? _ConnectPage(ctrl: _ctrl, p: p)
+              : _HomeShell(ctrl: _ctrl, p: p),
+        );
+      },
     );
   }
 }
 
 class _ConnectPage extends StatefulWidget {
   final PocketController ctrl;
-  const _ConnectPage({required this.ctrl});
+  final _PocketPalette p;
+  const _ConnectPage({required this.ctrl, required this.p});
 
   @override
   State<_ConnectPage> createState() => _ConnectPageState();
@@ -86,82 +181,97 @@ class _ConnectPageState extends State<_ConnectPage> {
   @override
   Widget build(BuildContext context) {
     final c = widget.ctrl;
+    final p = widget.p;
     return Scaffold(
-      appBar: AppBar(title: const Text('连接电脑')),
+      appBar: AppBar(
+        title: const Text('Agent-Pocket', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 18)),
+      ),
       body: SafeArea(
-        child: Padding(
+        child: ListView(
           padding: const EdgeInsets.all(20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF171A23),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: Colors.white10),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          c.relayReady ? Icons.cloud_done : Icons.cloud_sync,
-                          size: 18,
-                          color: c.relayReady ? const Color(0xFF34D399) : Colors.amber,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: p.surface,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: p.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: c.relayReady ? p.success : p.warning,
+                          shape: BoxShape.circle,
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            c.statusBanner,
-                            style: const TextStyle(fontSize: 13, color: Colors.white70),
-                          ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          c.statusBanner,
+                          style: TextStyle(fontSize: 13, color: p.text),
                         ),
-                      ],
-                    ),
-                    if (c.sdkVersion.isNotEmpty) ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        'im_net_sdk ${c.sdkVersion} · 手机端点 ${c.phoneUid.isEmpty ? "初始化中" : c.phoneUid}',
-                        style: const TextStyle(fontSize: 12, color: Colors.white38),
                       ),
                     ],
-                  ],
-                ),
-              ),
-              const SizedBox(height: 24),
-              const Text(
-                '在电脑运行 agent-pocket up，把配对码粘贴到这里',
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _codeCtrl,
-                textCapitalization: TextCapitalization.characters,
-                decoration: InputDecoration(
-                  hintText: '例如：WU2XSR4A-R4BG5N',
-                  filled: true,
-                  fillColor: const Color(0xFF171A23),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: const BorderSide(color: Colors.white12),
                   ),
+                  if (c.sdkVersion.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      'im_net_sdk ${c.sdkVersion} · 手机端点 ${c.phoneUid.isEmpty ? "初始化中" : c.phoneUid}',
+                      style: TextStyle(fontSize: 12, color: p.text3),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 24),
+            Text(
+              '连接你的电脑',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: p.text),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '在电脑终端运行 agent-pocket up，把显示的配对码粘贴到下方即可开始远程派活。',
+              style: TextStyle(fontSize: 13.5, height: 1.5, color: p.text2),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _codeCtrl,
+              textCapitalization: TextCapitalization.characters,
+              style: TextStyle(color: p.text, fontFamily: 'Menlo', fontSize: 15),
+              decoration: InputDecoration(
+                hintText: '例如：WU2XSR4A-R4BG5N',
+                hintStyle: TextStyle(color: p.text3),
+                filled: true,
+                fillColor: p.surface,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: p.border),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: p.accent, width: 1.4),
                 ),
               ),
-              const SizedBox(height: 16),
-              FilledButton(
-                onPressed: (!c.relayReady || c.busy)
-                    ? null
-                    : () => c.pairWithCode(_codeCtrl.text),
-                style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-                child: Text(c.busy ? '连接中...' : '确认连接电脑'),
+            ),
+            const SizedBox(height: 14),
+            FilledButton(
+              onPressed: (!c.relayReady || c.busy) ? null : () => c.pairWithCode(_codeCtrl.text),
+              style: FilledButton.styleFrom(
+                backgroundColor: p.accent,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
-            ],
-          ),
+              child: Text(c.busy ? '连接中...' : '确认连接电脑', style: const TextStyle(fontWeight: FontWeight.w600)),
+            ),
+          ],
         ),
       ),
     );
@@ -170,7 +280,8 @@ class _ConnectPageState extends State<_ConnectPage> {
 
 class _HomeShell extends StatefulWidget {
   final PocketController ctrl;
-  const _HomeShell({required this.ctrl});
+  final _PocketPalette p;
+  const _HomeShell({required this.ctrl, required this.p});
 
   @override
   State<_HomeShell> createState() => _HomeShellState();
@@ -182,43 +293,115 @@ class _HomeShellState extends State<_HomeShell> {
   @override
   Widget build(BuildContext context) {
     final c = widget.ctrl;
+    final p = widget.p;
     return Scaffold(
       appBar: AppBar(
-        title: Text(_tab == 0 ? '会话' : '设置'),
-        actions: [
-          if (_tab == 0)
-            IconButton(
-              icon: const Icon(Icons.refresh),
-              onPressed: () => c.syncNode(),
+        titleSpacing: 16,
+        title: Row(
+          children: [
+            Text(
+              _tab == 0 ? '会话' : '设置',
+              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600, color: p.text),
             ),
+            if (_tab == 0) ...[
+              const SizedBox(width: 10),
+              GestureDetector(
+                onTap: () => c.syncNode(),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: p.surface,
+                    borderRadius: BorderRadius.circular(99),
+                    border: Border.all(color: p.border),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                          color: c.syncing ? p.warning : p.success,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        c.syncing ? '同步中' : (c.pairedHostName ?? '已在线'),
+                        style: TextStyle(fontSize: 11, color: p.text2),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+        actions: [
+          if (_tab == 0) ...[
+            IconButton(
+              tooltip: '刷新会话',
+              onPressed: c.syncing ? null : () => c.syncNode(),
+              icon: Icon(Icons.refresh_rounded, size: 20, color: p.text2),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: FilledButton.icon(
+                onPressed: () => _openNewSessionSheet(context, c, p),
+                style: FilledButton.styleFrom(
+                  backgroundColor: p.accent,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
+                  minimumSize: const Size(0, 34),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                icon: const Icon(Icons.add_rounded, size: 18),
+                label: const Text('新建', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+              ),
+            ),
+          ],
         ],
       ),
-      body: _tab == 0 ? _SessionsTab(ctrl: c) : _SettingsTab(ctrl: c),
-      floatingActionButton: _tab == 0
-          ? FloatingActionButton.extended(
-              onPressed: () => _openNewSessionSheet(context, c),
-              icon: const Icon(Icons.add),
-              label: const Text('新会话'),
-            )
-          : null,
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tab,
-        onDestinationSelected: (i) => setState(() => _tab = i),
-        backgroundColor: const Color(0xFF141720),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.chat_bubble_outline), label: '会话'),
-          NavigationDestination(icon: Icon(Icons.settings_outlined), label: '设置'),
-        ],
+      body: _tab == 0 ? _SessionsTab(ctrl: c, p: p) : _SettingsTab(ctrl: c, p: p),
+      bottomNavigationBar: Container(
+        decoration: BoxDecoration(
+          color: p.surface,
+          border: Border(top: BorderSide(color: p.border)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: SizedBox(
+            height: 58,
+            child: Row(
+              children: [
+                _BottomTabButton(
+                  icon: _tab == 0 ? Icons.chat_bubble_rounded : Icons.chat_bubble_outline_rounded,
+                  label: '会话',
+                  selected: _tab == 0,
+                  p: p,
+                  onTap: () => setState(() => _tab = 0),
+                ),
+                _BottomTabButton(
+                  icon: _tab == 1 ? Icons.tune_rounded : Icons.tune_outlined,
+                  label: '设置',
+                  selected: _tab == 1,
+                  p: p,
+                  onTap: () => setState(() => _tab = 1),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
 
-  void _openNewSessionSheet(BuildContext context, PocketController c) {
+  void _openNewSessionSheet(BuildContext context, PocketController c, _PocketPalette p) {
     String selectedTool = c.tools.any((t) => t.id == 'antigravity' && t.state == 'ready')
         ? 'antigravity'
         : (c.tools.any((t) => t.id == 'dsh' && t.state == 'ready') ? 'dsh' : 'codex');
 
-    List<ProjectItem> initialProjects = c.projectsForTool(selectedTool);
+    final initialProjects = c.projectsForTool(selectedTool);
     String selectedProjectId = initialProjects.isNotEmpty ? initialProjects.first.id : '';
     final cwdCtrl = TextEditingController(
       text: initialProjects.isNotEmpty
@@ -230,7 +413,7 @@ class _HomeShellState extends State<_HomeShell> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: const Color(0xFF171A23),
+      backgroundColor: p.sheetBg,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
@@ -240,7 +423,7 @@ class _HomeShellState extends State<_HomeShell> {
           return Padding(
             padding: EdgeInsets.fromLTRB(
               20,
-              20,
+              14,
               20,
               MediaQuery.of(ctx).viewInsets.bottom + 24,
             ),
@@ -249,20 +432,30 @@ class _HomeShellState extends State<_HomeShell> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Text('新建会话', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 12),
-                  const Text('1. 选择工具', style: TextStyle(fontSize: 12, color: Colors.white54)),
-                  const SizedBox(height: 6),
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: p.border,
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text('新建会话', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: p.text)),
+                  const SizedBox(height: 14),
+                  Text('选择工具', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: p.text2)),
+                  const SizedBox(height: 8),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
                     children: ['antigravity', 'dsh', 'codex', 'cursor'].map((id) {
                       final match = c.tools.where((t) => t.id == id);
                       final ready = match.isNotEmpty && match.first.state == 'ready';
-                      return ChoiceChip(
-                        label: Text('${ready ? "● " : "○ "}$id'),
-                        selected: selectedTool == id,
-                        onSelected: (_) {
+                      final selected = selectedTool == id;
+                      return GestureDetector(
+                        onTap: () {
                           setSheet(() {
                             selectedTool = id;
                             final nextProjects = c.projectsForTool(id);
@@ -274,54 +467,122 @@ class _HomeShellState extends State<_HomeShell> {
                             }
                           });
                         },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: selected ? p.accentSoft : p.surface2,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: selected ? p.accent : p.border),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  color: ready ? p.success : p.warning,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                _toolDisplayName(id),
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                                  color: selected ? p.accent : p.text,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       );
                     }).toList(),
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 16),
                   Text(
-                    '2. 选择工区（共 ${toolProjects.length} 个）',
-                    style: const TextStyle(fontSize: 12, color: Colors.white54),
+                    '选择工区（${toolProjects.length}）',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: p.text2),
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 8),
                   if (toolProjects.isNotEmpty)
                     Wrap(
                       spacing: 8,
                       runSpacing: 8,
-                      children: toolProjects.map((p) {
-                        final isSel = selectedProjectId == p.id;
-                        return ChoiceChip(
-                          label: Text(p.name),
-                          selected: isSel,
-                          onSelected: (_) {
+                      children: toolProjects.map((proj) {
+                        final isSel = selectedProjectId == proj.id;
+                        return GestureDetector(
+                          onTap: () {
                             setSheet(() {
-                              selectedProjectId = p.id;
-                              cwdCtrl.text = p.path;
+                              selectedProjectId = proj.id;
+                              cwdCtrl.text = proj.path;
                             });
                           },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                            decoration: BoxDecoration(
+                              color: isSel ? p.accentSoft : p.surface2,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: isSel ? p.accent : p.border),
+                            ),
+                            child: Text(
+                              proj.name,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: isSel ? FontWeight.w600 : FontWeight.w400,
+                                color: isSel ? p.accent : p.text,
+                              ),
+                            ),
+                          ),
                         );
                       }).toList(),
                     )
                   else
-                    const Text(
-                      '未拉取到该工具工区，请点首页右上角刷新或手动填写路径',
-                      style: TextStyle(fontSize: 12, color: Colors.amber),
+                    Text(
+                      '未拉取到该工具工区，请先点首页刷新或手动填写路径',
+                      style: TextStyle(fontSize: 12, color: p.warning),
                     ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 14),
                   TextField(
                     controller: cwdCtrl,
-                    decoration: const InputDecoration(
-                      labelText: '项目目录（自动回填，可修改）',
-                      border: OutlineInputBorder(),
+                    style: TextStyle(fontSize: 13, fontFamily: 'Menlo', color: p.text),
+                    decoration: InputDecoration(
+                      labelText: '项目目录',
+                      labelStyle: TextStyle(color: p.text2, fontSize: 13),
+                      filled: true,
+                      fillColor: p.surface2,
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide(color: p.border),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide(color: p.accent),
+                      ),
                     ),
                   ),
                   const SizedBox(height: 12),
                   TextField(
                     controller: promptCtrl,
-                    maxLines: 2,
-                    decoration: const InputDecoration(
+                    maxLines: 3,
+                    minLines: 2,
+                    style: TextStyle(fontSize: 14, color: p.text),
+                    decoration: InputDecoration(
                       labelText: '首条任务',
-                      hintText: '例如：武汉天气怎么样',
-                      border: OutlineInputBorder(),
+                      hintText: '例如：帮我看一下当前分支改动并总结',
+                      labelStyle: TextStyle(color: p.text2, fontSize: 13),
+                      hintStyle: TextStyle(color: p.text3, fontSize: 13),
+                      filled: true,
+                      fillColor: p.surface2,
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide(color: p.border),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide(color: p.accent),
+                      ),
                     ),
                   ),
                   const SizedBox(height: 16),
@@ -342,7 +603,13 @@ class _HomeShellState extends State<_HomeShell> {
                         );
                       }
                     },
-                    child: const Text('开始会话'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: p.accent,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                    child: const Text('开始会话', style: TextStyle(fontWeight: FontWeight.w600)),
                   ),
                 ],
               ),
@@ -354,78 +621,334 @@ class _HomeShellState extends State<_HomeShell> {
   }
 }
 
-class _SessionsTab extends StatelessWidget {
-  final PocketController ctrl;
-  const _SessionsTab({required this.ctrl});
+class _BottomTabButton extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final _PocketPalette p;
+  final VoidCallback onTap;
+
+  const _BottomTabButton({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.p,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
+    final color = selected ? p.accent : p.text3;
+    return Expanded(
+      child: InkWell(
+        onTap: onTap,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 22, color: color),
+            const SizedBox(height: 3),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                color: color,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SessionsTab extends StatefulWidget {
+  final PocketController ctrl;
+  final _PocketPalette p;
+  const _SessionsTab({required this.ctrl, required this.p});
+
+  @override
+  State<_SessionsTab> createState() => _SessionsTabState();
+}
+
+class _SessionsTabState extends State<_SessionsTab> {
+  String _selectedTool = 'all';
+
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = widget.ctrl;
+    final p = widget.p;
+    final filtered = _selectedTool == 'all'
+        ? ctrl.sessions
+        : ctrl.sessions.where((s) => s.toolId == _selectedTool).toList();
+
     return Column(
       children: [
-        if (ctrl.tools.isNotEmpty)
-          SizedBox(
-            height: 44,
-            child: ListView.separated(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              scrollDirection: Axis.horizontal,
-              itemBuilder: (_, i) {
-                final t = ctrl.tools[i];
+        // Tool filter pills
+        SizedBox(
+          height: 44,
+          child: ListView(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            scrollDirection: Axis.horizontal,
+            children: [
+              _FilterPill(
+                label: '全部',
+                count: ctrl.sessions.length,
+                selected: _selectedTool == 'all',
+                p: p,
+                onTap: () => setState(() => _selectedTool = 'all'),
+              ),
+              ...ctrl.tools.map((t) {
                 final ok = t.state == 'ready';
-                return Chip(
-                  visualDensity: VisualDensity.compact,
-                  avatar: Icon(
-                    Icons.circle,
-                    size: 10,
-                    color: ok ? const Color(0xFF34D399) : Colors.amber,
+                final count = ctrl.sessions.where((s) => s.toolId == t.id).length;
+                return Padding(
+                  padding: const EdgeInsets.only(left: 8),
+                  child: _FilterPill(
+                    label: _toolDisplayName(t.id),
+                    count: count > 0 ? count : t.sessionCount,
+                    dotColor: ok ? p.success : p.warning,
+                    selected: _selectedTool == t.id,
+                    p: p,
+                    onTap: () => setState(() => _selectedTool = t.id),
                   ),
-                  label: Text('${t.name} (${t.sessionCount})', style: const TextStyle(fontSize: 12)),
                 );
-              },
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemCount: ctrl.tools.length,
-            ),
+              }),
+            ],
           ),
+        ),
+        const SizedBox(height: 4),
         Expanded(
-          child: ctrl.sessions.isEmpty
-              ? const Center(
-                  child: Text(
-                    '已连接电脑，点右下角「新会话」开始派活',
-                    style: TextStyle(color: Colors.white54),
-                  ),
-                )
-              : ListView.separated(
-                  padding: const EdgeInsets.all(16),
-                  itemCount: ctrl.sessions.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 10),
-                  itemBuilder: (context, i) {
-                    final s = ctrl.sessions[i];
-                    return ListTile(
-                      tileColor: const Color(0xFF171A23),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                      title: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                      subtitle: Text(
-                        '${s.toolId} · ${s.cwd.split('/').last}',
-                        style: const TextStyle(fontSize: 12, color: Colors.white54),
+          child: RefreshIndicator(
+            color: p.accent,
+            onRefresh: () => ctrl.syncNode(),
+            child: filtered.isEmpty
+                ? ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    children: [
+                      const SizedBox(height: 110),
+                      Icon(
+                        ctrl.syncing ? Icons.sync_rounded : Icons.inbox_outlined,
+                        size: 36,
+                        color: p.text3,
                       ),
-                      trailing: s.running
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.chevron_right),
-                      onTap: () {
-                        ctrl.activeSession = s;
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(builder: (_) => _SessionDetailPage(ctrl: ctrl)),
-                        );
-                      },
-                    );
-                  },
-                ),
+                      const SizedBox(height: 12),
+                      Center(
+                        child: Text(
+                          ctrl.syncing ? '正在同步电脑上的会话列表...' : '暂无匹配会话',
+                          style: TextStyle(fontSize: 14, color: p.text2),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      Center(
+                        child: OutlinedButton.icon(
+                          onPressed: () => ctrl.syncNode(),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: p.accent,
+                            side: BorderSide(color: p.border),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          icon: const Icon(Icons.refresh_rounded, size: 16),
+                          label: const Text('同步电脑会话'),
+                        ),
+                      ),
+                    ],
+                  )
+                : ListView.separated(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(16, 6, 16, 20),
+                    itemCount: filtered.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    itemBuilder: (context, i) {
+                      final s = filtered[i];
+                      return _SessionCard(
+                        session: s,
+                        p: p,
+                        onTap: () {
+                          ctrl.openSession(s);
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(builder: (_) => _SessionDetailPage(ctrl: ctrl)),
+                          );
+                        },
+                      );
+                    },
+                  ),
+          ),
         ),
       ],
+    );
+  }
+}
+
+class _FilterPill extends StatelessWidget {
+  final String label;
+  final int count;
+  final Color? dotColor;
+  final bool selected;
+  final _PocketPalette p;
+  final VoidCallback onTap;
+
+  const _FilterPill({
+    required this.label,
+    required this.count,
+    this.dotColor,
+    required this.selected,
+    required this.p,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected ? p.accentSoft : p.surface,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: selected ? p.accent : p.border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (dotColor != null) ...[
+              Container(
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
+              ),
+              const SizedBox(width: 6),
+            ],
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                color: selected ? p.accent : p.text,
+              ),
+            ),
+            if (count > 0) ...[
+              const SizedBox(width: 5),
+              Text(
+                '$count',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: selected ? p.accent : p.text3,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SessionCard extends StatelessWidget {
+  final PocketSession session;
+  final _PocketPalette p;
+  final VoidCallback onTap;
+
+  const _SessionCard({
+    required this.session,
+    required this.p,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final s = session;
+    final proj = s.projectName.isNotEmpty
+        ? s.projectName
+        : (s.cwd.isNotEmpty ? s.cwd.split('/').where((e) => e.isNotEmpty).last : '');
+    return Material(
+      color: p.surface,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: p.border),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 5),
+                child: s.running
+                    ? SizedBox(
+                        width: 10,
+                        height: 10,
+                        child: CircularProgressIndicator(strokeWidth: 1.8, color: p.accent),
+                      )
+                    : Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: s.messages.isNotEmpty ? p.success : p.text3,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+              ),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      s.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w500,
+                        height: 1.35,
+                        color: p.text,
+                      ),
+                    ),
+                    const SizedBox(height: 7),
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: p.surface2,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            _toolDisplayName(s.toolId),
+                            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w500, color: p.text2),
+                          ),
+                        ),
+                        if (proj.isNotEmpty && proj != s.toolId) ...[
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              proj,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 11.5, color: p.text3),
+                            ),
+                          ),
+                        ],
+                        const Spacer(),
+                        if (s.updatedAt.isNotEmpty)
+                          Text(
+                            s.updatedAt,
+                            style: TextStyle(fontSize: 11, color: p.text3),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -440,11 +963,122 @@ class _SessionDetailPage extends StatefulWidget {
 
 class _SessionDetailPageState extends State<_SessionDetailPage> {
   final _inputCtrl = TextEditingController();
+  final _scrollCtrl = ScrollController();
 
   @override
   void dispose() {
     _inputCtrl.dispose();
+    _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _openCliDrawer(BuildContext context, _PocketPalette p, PocketSession s) {
+    final cmdCtrl = TextEditingController();
+    final presets = const [
+      ('查看 Git 状态', 'git status -sb'),
+      ('最近 5 条提交', 'git log -n 5 --oneline'),
+      ('当前目录文件', 'pwd && ls -la'),
+      ('本机环境信息', 'uname -m && sw_vers -productVersion'),
+    ];
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: p.sheetBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          14,
+          20,
+          MediaQuery.of(ctx).viewInsets.bottom + 24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(color: p.border, borderRadius: BorderRadius.circular(99)),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text('单次 CLI 命令', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: p.text)),
+            const SizedBox(height: 4),
+            Text(
+              '工作目录：${s.cwd.isEmpty ? "默认目录" : s.cwd}',
+              style: TextStyle(fontSize: 12, fontFamily: 'Menlo', color: p.text3),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: presets.map((pair) {
+                return ActionChip(
+                  backgroundColor: p.surface2,
+                  side: BorderSide(color: p.border),
+                  label: Text(pair.$1, style: TextStyle(fontSize: 12.5, color: p.text)),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    widget.ctrl.sendInActiveSession('/run ${pair.$2}');
+                  },
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: cmdCtrl,
+                    style: TextStyle(fontFamily: 'Menlo', fontSize: 13, color: p.text),
+                    decoration: InputDecoration(
+                      prefixText: '\$ ',
+                      prefixStyle: TextStyle(fontFamily: 'Menlo', color: p.accent, fontWeight: FontWeight.w600),
+                      hintText: '输入要执行的单次命令',
+                      hintStyle: TextStyle(color: p.text3),
+                      filled: true,
+                      fillColor: p.codeBg,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide(color: p.border),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide(color: p.accent),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: () {
+                    final cmd = cmdCtrl.text.trim();
+                    if (cmd.isEmpty) return;
+                    Navigator.pop(ctx);
+                    widget.ctrl.sendInActiveSession('/run $cmd');
+                  },
+                  style: FilledButton.styleFrom(
+                    backgroundColor: p.accent,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  child: const Text('执行'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
@@ -453,205 +1087,148 @@ class _SessionDetailPageState extends State<_SessionDetailPage> {
       animation: widget.ctrl,
       builder: (context, _) {
         final s = widget.ctrl.activeSession;
-        if (s == null) return const Scaffold();
+        final p = _PocketPalette.of(widget.ctrl.isDarkMode);
+        if (s == null) return Scaffold(backgroundColor: p.bg);
+
+        final subtitle = [
+          _toolDisplayName(s.toolId),
+          if (s.projectName.isNotEmpty && s.projectName != s.toolId) s.projectName,
+        ].join(' · ');
+
         return Scaffold(
+          backgroundColor: p.bg,
           appBar: AppBar(
+            backgroundColor: p.bg,
+            titleSpacing: 0,
             title: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(s.title, style: const TextStyle(fontSize: 15)),
                 Text(
-                  '${s.toolId} · ${s.cwd.split('/').last}',
-                  style: const TextStyle(fontSize: 11, color: Colors.white54),
+                  s.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600, color: p.text),
+                ),
+                Text(
+                  subtitle,
+                  style: TextStyle(fontSize: 11.5, color: p.text3),
                 ),
               ],
             ),
+            actions: [
+              if (s.runtimeSessionId.isNotEmpty)
+                IconButton(
+                  tooltip: '重新拉取记录',
+                  icon: Icon(Icons.refresh_rounded, size: 20, color: p.text2),
+                  onPressed: () {
+                    s.messages.clear();
+                    widget.ctrl.openSession(s);
+                  },
+                ),
+            ],
+            bottom: (s.loadingHistory || s.running)
+                ? PreferredSize(
+                    preferredSize: const Size.fromHeight(2),
+                    child: LinearProgressIndicator(
+                      minHeight: 2,
+                      color: p.accent,
+                      backgroundColor: Colors.transparent,
+                    ),
+                  )
+                : PreferredSize(
+                    preferredSize: const Size.fromHeight(1),
+                    child: Divider(height: 1, color: p.border),
+                  ),
           ),
           body: Column(
             children: [
               Expanded(
-                child: ListView.builder(
-                  padding: const EdgeInsets.all(16),
-                  itemCount: s.messages.length,
-                  itemBuilder: (_, i) {
-                    final m = s.messages[i];
-                    if (m.kind == MessageKind.question) {
-                      return Container(
-                        margin: const EdgeInsets.only(bottom: 12),
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF1B2030),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: const Color(0xFF6366F1).withValues(alpha: 0.55)),
+                child: s.messages.isEmpty
+                    ? Center(
+                        child: Text(
+                          s.loadingHistory ? '正在从电脑读取历史对话...' : '暂无消息，在下方输入即可继续任务',
+                          style: TextStyle(fontSize: 13.5, color: p.text3),
                         ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            const Row(
-                              children: [
-                                Icon(Icons.help_outline, size: 16, color: Color(0xFF818CF8)),
-                                SizedBox(width: 6),
-                                Text(
-                                  '等待你的选择',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: Color(0xFF818CF8),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 8),
-                            Text(m.text, style: const TextStyle(fontSize: 14, color: Colors.white)),
-                            const SizedBox(height: 10),
-                            ...m.options.map((opt) => Padding(
-                                  padding: const EdgeInsets.only(bottom: 6),
-                                  child: OutlinedButton(
-                                    style: OutlinedButton.styleFrom(
-                                      alignment: Alignment.centerLeft,
-                                      side: const BorderSide(color: Colors.white24),
-                                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                                    ),
-                                    onPressed: () {
-                                      if (m.canReplyRemotely) {
-                                        widget.ctrl.sendInActiveSession(opt);
-                                      } else {
-                                        ScaffoldMessenger.of(context).showSnackBar(
-                                          const SnackBar(
-                                            content: Text('Antigravity 官方 API 暂不支持远程点击旧对话选项，请回桌面端点选，或直接发新消息接力'),
-                                          ),
-                                        );
-                                      }
-                                    },
-                                    child: Text(opt, style: const TextStyle(color: Colors.white)),
-                                  ),
-                                )),
-                            if (!m.canReplyRemotely)
-                              const Padding(
-                                padding: EdgeInsets.only(top: 4),
-                                child: Text(
-                                  '提示：Antigravity 公开 API 暂不支持远程提交旧会话选项，已同步题干与选项供你在电脑确认',
-                                  style: TextStyle(fontSize: 11, color: Colors.white54),
-                                ),
-                              ),
-                          ],
-                        ),
-                      );
-                    }
-                    if (m.kind == MessageKind.status) {
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: Center(
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: 0.06),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Text(
-                              m.text,
-                              style: const TextStyle(fontSize: 11, color: Colors.white54),
-                            ),
-                          ),
-                        ),
-                      );
-                    }
-                    final isUser = m.kind == MessageKind.user;
-                    final isCli = m.kind == MessageKind.cli;
-                    final isErr = m.kind == MessageKind.error;
-                    return Align(
-                      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-                      child: Container(
-                        margin: const EdgeInsets.only(bottom: 10),
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                        constraints: const BoxConstraints(maxWidth: 320),
-                        decoration: BoxDecoration(
-                          color: isUser
-                              ? const Color(0xFF4F46E5)
-                              : (isErr
-                                  ? const Color(0xFF3A161D)
-                                  : (isCli ? const Color(0xFF10131C) : const Color(0xFF1A1E2B))),
-                          borderRadius: BorderRadius.circular(14),
-                          border: (isCli || isErr)
-                              ? Border.all(color: isErr ? Colors.redAccent : Colors.white12)
-                              : null,
-                        ),
-                        child: m.kind == MessageKind.assistant
-                            ? MarkdownBody(
-                                data: m.streaming ? '${m.text} ▋' : m.text,
-                                selectable: true,
-                                styleSheet: MarkdownStyleSheet(
-                                  p: const TextStyle(fontSize: 14, height: 1.5, color: Colors.white),
-                                  h1: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: Colors.white),
-                                  h2: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: Colors.white),
-                                  h3: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Colors.white),
-                                  strong: const TextStyle(fontWeight: FontWeight.w700, color: Colors.white),
-                                  listBullet: const TextStyle(fontSize: 14, color: Colors.white70),
-                                  code: const TextStyle(
-                                    fontFamily: 'Menlo',
-                                    fontSize: 12.5,
-                                    color: Color(0xFFA5B4FC),
-                                    backgroundColor: Color(0xFF10131C),
-                                  ),
-                                  codeblockDecoration: BoxDecoration(
-                                    color: const Color(0xFF10131C),
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(color: Colors.white12),
-                                  ),
-                                  codeblockPadding: const EdgeInsets.all(10),
-                                  blockquoteDecoration: const BoxDecoration(
-                                    border: Border(left: BorderSide(color: Color(0xFF6366F1), width: 3)),
-                                  ),
-                                  blockquotePadding: const EdgeInsets.only(left: 10),
-                                  a: const TextStyle(
-                                    color: Color(0xFF818CF8),
-                                    decoration: TextDecoration.underline,
-                                  ),
-                                ),
-                              )
-                            : SelectableText(
-                                m.text,
-                                style: TextStyle(
-                                  fontFamily: isCli ? 'Menlo' : null,
-                                  fontSize: isCli ? 12 : 14,
-                                  color: isErr ? const Color(0xFFFFB4B4) : Colors.white,
-                                ),
-                              ),
+                      )
+                    : ListView.builder(
+                        controller: _scrollCtrl,
+                        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                        itemCount: s.messages.length,
+                        itemBuilder: (_, i) => _buildMessageItem(context, s.messages[i], p),
                       ),
-                    );
-                  },
-                ),
               ),
-              SafeArea(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _inputCtrl,
-                          decoration: InputDecoration(
-                            hintText: '继续派活，或输入 /run 命令...',
-                            filled: true,
-                            fillColor: const Color(0xFF171A23),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(20),
-                              borderSide: BorderSide.none,
+              Container(
+                decoration: BoxDecoration(
+                  color: p.surface,
+                  border: Border(top: BorderSide(color: p.border)),
+                ),
+                child: SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+                    child: Row(
+                      children: [
+                        InkWell(
+                          borderRadius: BorderRadius.circular(10),
+                          onTap: () => _openCliDrawer(context, p, s),
+                          child: Container(
+                            width: 38,
+                            height: 38,
+                            decoration: BoxDecoration(
+                              color: p.surface2,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: p.border),
                             ),
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                            child: Icon(Icons.terminal_rounded, size: 18, color: p.text2),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      IconButton.filled(
-                        onPressed: () {
-                          final t = _inputCtrl.text;
-                          _inputCtrl.clear();
-                          widget.ctrl.sendInActiveSession(t);
-                        },
-                        icon: const Icon(Icons.arrow_upward),
-                      ),
-                    ],
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: _inputCtrl,
+                            minLines: 1,
+                            maxLines: 4,
+                            style: TextStyle(fontSize: 14, color: p.text),
+                            decoration: InputDecoration(
+                              hintText: '继续派活，或点左侧终端按钮执行命令...',
+                              hintStyle: TextStyle(fontSize: 13.5, color: p.text3),
+                              filled: true,
+                              fillColor: p.surface2,
+                              isDense: true,
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: BorderSide(color: p.border),
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: BorderSide(color: p.accent),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        SizedBox(
+                          width: 38,
+                          height: 38,
+                          child: FilledButton(
+                            onPressed: () {
+                              final t = _inputCtrl.text;
+                              if (t.trim().isEmpty) return;
+                              _inputCtrl.clear();
+                              widget.ctrl.sendInActiveSession(t);
+                            },
+                            style: FilledButton.styleFrom(
+                              backgroundColor: p.accent,
+                              foregroundColor: Colors.white,
+                              padding: EdgeInsets.zero,
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            child: const Icon(Icons.arrow_upward_rounded, size: 19),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -661,36 +1238,334 @@ class _SessionDetailPageState extends State<_SessionDetailPage> {
       },
     );
   }
+
+  Widget _buildMessageItem(BuildContext context, ChatEntry m, _PocketPalette p) {
+    if (m.kind == MessageKind.question) {
+      return Container(
+        margin: const EdgeInsets.only(bottom: 12),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: p.surface,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: p.accent.withValues(alpha: 0.55)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.help_outline_rounded, size: 16, color: p.accent),
+                const SizedBox(width: 6),
+                Text(
+                  '等待你的选择',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.accent),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(m.text, style: TextStyle(fontSize: 14, height: 1.45, color: p.text)),
+            const SizedBox(height: 10),
+            ...m.options.map((opt) => Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      alignment: Alignment.centerLeft,
+                      backgroundColor: p.surface2,
+                      side: BorderSide(color: p.border),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    ),
+                    onPressed: () {
+                      if (m.canReplyRemotely) {
+                        widget.ctrl.sendInActiveSession(opt);
+                      } else {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Antigravity 官方 API 暂不支持远程点击旧对话选项，请回桌面端点选，或直接发新消息接力'),
+                          ),
+                        );
+                      }
+                    },
+                    child: Text(opt, style: TextStyle(fontSize: 13.5, color: p.text)),
+                  ),
+                )),
+            if (!m.canReplyRemotely)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  '提示：Antigravity 公开 API 暂不支持远程提交旧会话选项，已同步题干与选项供你在电脑确认',
+                  style: TextStyle(fontSize: 11.5, color: p.text3),
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
+    if (m.kind == MessageKind.status) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: Center(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: p.surface2,
+              borderRadius: BorderRadius.circular(99),
+            ),
+            child: Text(m.text, style: TextStyle(fontSize: 11.5, color: p.text3)),
+          ),
+        ),
+      );
+    }
+
+    final isUser = m.kind == MessageKind.user;
+    final isCli = m.kind == MessageKind.cli;
+    final isErr = m.kind == MessageKind.error;
+
+    return Align(
+      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.of(context).size.width * (isUser ? 0.8 : 0.9),
+        ),
+        decoration: BoxDecoration(
+          color: isUser
+              ? p.accent
+              : (isErr
+                  ? p.danger.withValues(alpha: p.isDark ? 0.16 : 0.1)
+                  : (isCli ? p.codeBg : p.surface)),
+          borderRadius: BorderRadius.circular(12),
+          border: isUser
+              ? null
+              : Border.all(color: isErr ? p.danger.withValues(alpha: 0.45) : p.border),
+        ),
+        child: m.kind == MessageKind.assistant
+            ? MarkdownBody(
+                data: m.streaming ? '${m.text} ▋' : m.text,
+                selectable: true,
+                styleSheet: MarkdownStyleSheet(
+                  p: TextStyle(fontSize: 14, height: 1.55, color: p.text),
+                  h1: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: p.text),
+                  h2: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600, color: p.text),
+                  h3: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: p.text),
+                  strong: TextStyle(fontWeight: FontWeight.w700, color: p.text),
+                  listBullet: TextStyle(fontSize: 14, color: p.text2),
+                  code: TextStyle(
+                    fontFamily: 'Menlo',
+                    fontSize: 12.5,
+                    color: p.accent,
+                    backgroundColor: p.codeBg,
+                  ),
+                  codeblockDecoration: BoxDecoration(
+                    color: p.codeBg,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: p.border),
+                  ),
+                  codeblockPadding: const EdgeInsets.all(10),
+                  blockquoteDecoration: BoxDecoration(
+                    border: Border(left: BorderSide(color: p.accent, width: 3)),
+                  ),
+                  blockquotePadding: const EdgeInsets.only(left: 10),
+                  a: TextStyle(color: p.accent, decoration: TextDecoration.underline),
+                ),
+              )
+            : SelectableText(
+                m.text,
+                style: TextStyle(
+                  fontFamily: isCli ? 'Menlo' : null,
+                  fontSize: isCli ? 12 : 14,
+                  height: 1.45,
+                  color: isUser ? Colors.white : (isErr ? p.danger : p.text),
+                ),
+              ),
+      ),
+    );
+  }
 }
 
 class _SettingsTab extends StatelessWidget {
   final PocketController ctrl;
-  const _SettingsTab({required this.ctrl});
+  final _PocketPalette p;
+  const _SettingsTab({required this.ctrl, required this.p});
 
   @override
   Widget build(BuildContext context) {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        ListTile(
-          tileColor: const Color(0xFF171A23),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-          leading: const Icon(Icons.laptop_mac),
-          title: Text(ctrl.pairedHostName ?? '我的电脑'),
-          subtitle: Text('端点 ID: ${ctrl.pairedNodeUid ?? "-"} · im_net_sdk ${ctrl.sdkVersion}'),
+        // Paired Mac Card
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: p.surface,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: p.border),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: p.accentSoft,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(Icons.laptop_mac_rounded, color: p.accent, size: 22),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      ctrl.pairedHostName ?? '我的电脑',
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: p.text),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '端点 ${ctrl.pairedNodeUid ?? "-"} · SDK ${ctrl.sdkVersion}',
+                      style: TextStyle(fontSize: 12, color: p.text3),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                icon: Icon(Icons.refresh_rounded, size: 20, color: p.text2),
+                onPressed: () => ctrl.syncNode(),
+              ),
+            ],
+          ),
         ),
         const SizedBox(height: 16),
-        OutlinedButton.icon(
-          onPressed: () => ctrl.revokePairedComputer(),
-          style: OutlinedButton.styleFrom(
-            foregroundColor: Colors.redAccent,
-            side: const BorderSide(color: Colors.redAccent),
-            padding: const EdgeInsets.symmetric(vertical: 14),
+
+        // Tools status
+        if (ctrl.tools.isNotEmpty) ...[
+          Padding(
+            padding: const EdgeInsets.only(left: 4, bottom: 8),
+            child: Text('本机工具体检', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.text2)),
           ),
-          icon: const Icon(Icons.power_settings_new),
-          label: const Text('移除电脑（下发 pair.revoke 停机）'),
+          Container(
+            decoration: BoxDecoration(
+              color: p.surface,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: p.border),
+            ),
+            child: Column(
+              children: [
+                for (int i = 0; i < ctrl.tools.length; i++) ...[
+                  if (i > 0) Divider(height: 1, color: p.border),
+                  _ToolRow(tool: ctrl.tools[i], p: p),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+        ],
+
+        // Appearance
+        Padding(
+          padding: const EdgeInsets.only(left: 4, bottom: 8),
+          child: Text('外观', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.text2)),
+        ),
+        Container(
+          decoration: BoxDecoration(
+            color: p.surface,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: p.border),
+          ),
+          child: SwitchListTile(
+            value: ctrl.isDarkMode,
+            onChanged: (_) => ctrl.toggleTheme(),
+            activeThumbColor: p.accent,
+            title: Text('深色控制台模式', style: TextStyle(fontSize: 14, color: p.text)),
+            subtitle: Text('低眩光暖灰暗色 / 浅色切换', style: TextStyle(fontSize: 12, color: p.text3)),
+          ),
+        ),
+        const SizedBox(height: 20),
+
+        // Remove computer
+        OutlinedButton.icon(
+          onPressed: () async {
+            final confirm = await showDialog<bool>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                backgroundColor: p.sheetBg,
+                title: Text('移除电脑？', style: TextStyle(color: p.text)),
+                content: Text(
+                  '将向电脑下发停机指令（pair.revoke），电脑端 Connector 会立即停止服务并解除绑定。',
+                  style: TextStyle(color: p.text2),
+                ),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    style: FilledButton.styleFrom(backgroundColor: p.danger),
+                    child: const Text('确认移除'),
+                  ),
+                ],
+              ),
+            );
+            if (confirm == true) {
+              await ctrl.revokePairedComputer();
+            }
+          },
+          style: OutlinedButton.styleFrom(
+            foregroundColor: p.danger,
+            side: BorderSide(color: p.danger.withValues(alpha: 0.55)),
+            padding: const EdgeInsets.symmetric(vertical: 14),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+          icon: const Icon(Icons.power_settings_new_rounded, size: 18),
+          label: const Text('移除电脑', style: TextStyle(fontWeight: FontWeight.w600)),
         ),
       ],
+    );
+  }
+}
+
+class _ToolRow extends StatelessWidget {
+  final ToolBadge tool;
+  final _PocketPalette p;
+  const _ToolRow({required this.tool, required this.p});
+
+  @override
+  Widget build(BuildContext context) {
+    final ok = tool.state == 'ready';
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(color: ok ? p.success : p.warning, shape: BoxShape.circle),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                _toolDisplayName(tool.id),
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500, color: p.text),
+              ),
+              const Spacer(),
+              Text(
+                '${ok ? "就绪" : "待补齐"} · ${tool.sessionCount} 会话',
+                style: TextStyle(fontSize: 12, color: ok ? p.success : p.warning),
+              ),
+            ],
+          ),
+          if (!ok && tool.fixHint.isNotEmpty) ...[
+            const SizedBox(height: 5),
+            Text(
+              tool.fixHint,
+              style: TextStyle(fontSize: 11.5, fontFamily: 'Menlo', color: p.text3),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

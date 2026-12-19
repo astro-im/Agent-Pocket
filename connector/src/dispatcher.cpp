@@ -59,8 +59,7 @@ std::string BuildToolsJson() {
   return os.str();
 }
 
-std::string BuildProjectsJson() {
-  auto projects = ListToolProjects("all");
+std::string BuildProjectsJson(const std::vector<ProjectSummary>& projects) {
   std::ostringstream os;
   os << "[";
   for (size_t i = 0; i < projects.size(); ++i) {
@@ -70,6 +69,37 @@ std::string BuildProjectsJson() {
        << "\"id\":\"" << JsonEscape(p.id) << "\","
        << "\"name\":\"" << JsonEscape(p.name) << "\","
        << "\"path\":\"" << JsonEscape(p.path) << "\"}";
+  }
+  os << "]";
+  return os.str();
+}
+
+std::string BuildSessionsJson(const std::vector<ProjectSummary>& projects) {
+  auto sessions = ListToolSessions("all", 6);
+  std::ostringstream os;
+  os << "[";
+  for (size_t i = 0; i < sessions.size(); ++i) {
+    if (i > 0) os << ",";
+    const auto& s = sessions[i];
+    std::string proj_name = s.project_path;
+    std::string proj_path = s.project_path;
+    for (const auto& p : projects) {
+      if (p.tool_id == s.tool_id &&
+          (p.id == s.project_path || p.path == s.project_path ||
+           (!p.name.empty() && s.project_path.find(p.name) != std::string::npos))) {
+        proj_name = p.name;
+        if (!p.path.empty()) proj_path = p.path;
+        break;
+      }
+    }
+    if (proj_name == "outside-of-project") proj_name = "未归属项目";
+    os << "{\"tool_id\":\"" << JsonEscape(s.tool_id) << "\","
+       << "\"runtime_session_id\":\"" << JsonEscape(s.session_id) << "\","
+       << "\"title\":\"" << JsonEscape(s.title) << "\","
+       << "\"project_name\":\"" << JsonEscape(proj_name) << "\","
+       << "\"project_path\":\"" << JsonEscape(proj_path) << "\","
+       << "\"updated_at\":\"" << JsonEscape(s.updated_at) << "\","
+       << "\"status\":\"" << JsonEscape(s.status) << "\"}";
   }
   os << "]";
   return os.str();
@@ -186,9 +216,11 @@ bool ConnectorDispatcher::HandleIncoming(const IncomingCustomEvent& ev) {
     owner_user_id_ = ev.sender_user_id;
     owner_pub_key_ = ExtractJsonStringField(ev.custom_data, "owner_pub");
     SaveOwnerState();
+    auto projects = ListToolProjects("all");
     SendReply(owner_user_id_, "pair.ack",
               "{\"host\":\"" + JsonEscape(HostName()) + "\",\"tools\":" + BuildToolsJson() +
-                  ",\"projects\":" + BuildProjectsJson() + "}",
+                  ",\"projects\":" + BuildProjectsJson(projects) +
+                  ",\"sessions\":" + BuildSessionsJson(projects) + "}",
               true, false);
     return true;
   }
@@ -208,9 +240,11 @@ bool ConnectorDispatcher::HandleIncoming(const IncomingCustomEvent& ev) {
   }
 
   if (kind == "node.sync") {
+    auto projects = ListToolProjects("all");
     SendReply(owner_user_id_, "node.sync",
               "{\"host\":\"" + JsonEscape(HostName()) + "\",\"tools\":" + BuildToolsJson() +
-                  ",\"projects\":" + BuildProjectsJson() + "}",
+                  ",\"projects\":" + BuildProjectsJson(projects) +
+                  ",\"sessions\":" + BuildSessionsJson(projects) + "}",
               true, false);
     return true;
   }
@@ -477,12 +511,14 @@ for tc in d.get("tool_calls") or []:
   }
 
   if (kind == "session.read") {
+    std::string client_sid = ExtractJsonStringField(ev.custom_data, "session_id");
     std::string tool = ExtractJsonStringField(ev.custom_data, "tool");
     std::string sid = ExtractJsonStringField(ev.custom_data, "runtime_session_id");
-    auto msgs = ReadToolSession(tool, sid, 8);
+    auto msgs = ReadToolSession(tool, sid, 10);
     std::ostringstream os;
-    os << "{\"tool\":\"" << JsonEscape(tool) << "\",\"runtime_session_id\":\""
-       << JsonEscape(sid) << "\",\"messages\":[";
+    os << "{\"session_id\":\"" << JsonEscape(client_sid)
+       << "\",\"tool\":\"" << JsonEscape(tool)
+       << "\",\"runtime_session_id\":\"" << JsonEscape(sid) << "\",\"messages\":[";
     for (size_t i = 0; i < msgs.size(); ++i) {
       if (i > 0) os << ",";
       os << "{\"role\":\"" << JsonEscape(msgs[i].role) << "\",\"text\":\""
