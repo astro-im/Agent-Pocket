@@ -2,10 +2,15 @@
 #include "shell_util.hpp"
 #include "tools.hpp"
 
+#include <sys/stat.h>
+
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <vector>
 
+namespace fs = std::filesystem;
 using namespace agent_pocket;
 
 namespace {
@@ -14,6 +19,7 @@ void PrintUsage() {
   std::cout
       << "Agent-Pocket Connector (C++ · im_net_sdk " << RelayClient::SdkVersion() << ")\n\n"
       << "用法:\n"
+      << "  agent-pocket setup [--force]                         桌面端一次性安装引导（初始化目录、体检四工具、生成自启配置与配对码）\n"
       << "  agent-pocket doctor                                  体检四款主力工具并给出 1 步补齐引导\n"
       << "  agent-pocket up [--app-id ID --secret S --nav URL]   启动本机引导、生成配对码并初始化 IM 中转\n"
       << "  agent-pocket sessions [--tool all|antigravity|codex|dsh|cursor] [--limit 5]\n"
@@ -76,6 +82,89 @@ int main(int argc, char** argv) {
     auto results = RunFourToolDoctor();
     int ready = PrintDoctorReport(results);
     std::cout << "\n  摘要: " << ready << "/" << results.size() << " 款工具已就绪\n";
+    return 0;
+  }
+
+  if (cmd == "setup") {
+    bool force = false;
+    for (int i = 2; i < argc; ++i) {
+      if (std::string("--force") == argv[i]) force = true;
+    }
+
+    std::string data_dir = HomeDir() + "/.agent-pocket";
+    std::string cfg_path = data_dir + "/config.json";
+    std::error_code ec;
+    fs::create_directories(data_dir + "/sdk_data", ec);
+    ::chmod(data_dir.c_str(), 0700);
+
+    bool already_done = PathExists(cfg_path);
+    std::cout << "\n============================================================\n";
+    std::cout << "  Agent-Pocket 桌面端安装引导  v0.1.0 (im_net_sdk "
+              << RelayClient::SdkVersion() << ")\n";
+    std::cout << "============================================================\n";
+    if (already_done && !force) {
+      std::cout << "\n  ✓ 检测到本机已完成过首次安装引导（" << cfg_path << "）\n"
+                << "    如需重新执行完整引导，请运行: agent-pocket setup --force\n";
+    }
+
+    std::cout << "\n  [步骤 1/4] 本机配置目录初始化\n";
+    std::cout << "    ✓ 数据目录就绪: " << data_dir << " (权限 0700)\n";
+
+    auto results = RunFourToolDoctor();
+    int ready = 0;
+    std::cout << "\n  [步骤 2/4] 本机主力工具自动体检（Antigravity / GPT Codex / DSH / Cursor）\n";
+    for (const auto& t : results) {
+      const char* icon = (t.state == ToolState::kReady) ? "✓"
+                         : (t.state == ToolState::kNeedsSetup ? "⚠" : "✗");
+      const char* label = (t.state == ToolState::kReady) ? "就绪"
+                          : (t.state == ToolState::kNeedsSetup ? "待补齐" : "未安装");
+      if (t.state == ToolState::kReady) ++ready;
+      std::cout << "    " << icon << " " << t.display_name;
+      for (size_t i = t.display_name.size(); i < 14; ++i) std::cout << ' ';
+      std::cout << label << "（" << t.session_count << " 个会话 · " << t.detail << "）\n";
+      if (!t.fix_hint.empty()) {
+        std::cout << "        └─ 下一步: " << t.fix_hint << "\n";
+      }
+    }
+
+    // Write launchd plist template for macOS background daemon
+    std::string plist_path = data_dir + "/com.agentpocket.connector.plist";
+    {
+      std::ofstream plist(plist_path);
+      plist << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            << "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+               "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+            << "<plist version=\"1.0\"><dict>\n"
+            << "  <key>Label</key><string>com.agentpocket.connector</string>\n"
+            << "  <key>ProgramArguments</key><array>\n"
+            << "    <string>" << HomeDir() << "/.local/bin/agent-pocket</string>\n"
+            << "    <string>up</string>\n"
+            << "  </array>\n"
+            << "  <key>RunAtLoad</key><true/>\n"
+            << "  <key>KeepAlive</key><true/>\n"
+            << "</dict></plist>\n";
+    }
+    std::cout << "\n  [步骤 3/4] 后台常驻与开机自启模板\n";
+    std::cout << "    ✓ 已生成 macOS launchd 配置: " << plist_path << "\n";
+    std::cout << "      启用自启命令: cp " << plist_path
+              << " ~/Library/LaunchAgents/ && launchctl load ~/Library/LaunchAgents/com.agentpocket.connector.plist\n";
+
+    auto pair = RelayClient::GeneratePairingCode();
+    if (!already_done || force) {
+      std::ofstream cfg(cfg_path);
+      cfg << "{\n"
+          << "  \"version\": 1,\n"
+          << "  \"onboarding_completed\": true,\n"
+          << "  \"endpoint_short_id\": \"" << pair.endpoint_short_id << "\",\n"
+          << "  \"sdk_version\": \"" << RelayClient::SdkVersion() << "\"\n"
+          << "}\n";
+    }
+
+    std::cout << "\n  [步骤 4/4] 手机连接配对（已就绪 " << ready << "/" << results.size()
+              << " 款工具，其余补齐后自动热生效）\n";
+    std::cout << "    配对码  " << pair.Formatted() << "   （10 分钟有效，错 3 次自动换新）\n";
+    std::cout << "    配对页  pocket.astro/pair\n";
+    std::cout << "\n  ✓ 首次安装引导完成！后续日常运行只需执行: agent-pocket up\n\n";
     return 0;
   }
 

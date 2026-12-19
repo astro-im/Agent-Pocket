@@ -236,11 +236,12 @@ ToolCheckResult CheckDsh() {
 
   r.state = ToolState::kNeedsSetup;
   if (has_desktop_cred) {
-    r.detail = "已检测到桌面 DeepSeek 账号登录态，headless 需插件桥接或 API Key";
-    r.fix_hint = "装桌面插件: dsh plugin --profile desktop add <agent-pocket-dsh>（或 export DEEPSEEK_API_KEY=...）";
+    r.mode = "desktop_live";
+    r.detail = "已登录 DSH 桌面账号（免配 API Key；headless 因 profile 隔离无法复用桌面账号，需装 desktop 桥接插件）";
+    r.fix_hint = "后续通过官方命令装入桌面桥接插件即可免 Key 联动: dsh plugin --profile desktop add <agent-pocket-dsh>";
   } else {
-    r.detail = "已发现 DSH，待配置凭证";
-    r.fix_hint = "在 DeepSeek Harness.app 登录账号或设置 export DEEPSEEK_API_KEY=...";
+    r.detail = "已发现 DSH，待登录账号";
+    r.fix_hint = "打开 DeepSeek Harness.app 完成账号登录";
   }
   return r;
 }
