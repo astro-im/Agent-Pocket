@@ -259,6 +259,7 @@ bool ConnectorDispatcher::HandleIncoming(const IncomingCustomEvent& ev) {
       // For async desktop_live tools (Antigravity & DSH bridge), poll & stream real assistant reply.
       if (tool == "antigravity" || (tool == "dsh" && res.mode == "desktop_live")) {
         std::string last_text;
+        std::string last_question_sig;
         int stable_ticks = 0;
         for (int tick = 0; tick < 80; ++tick) {
           std::this_thread::sleep_for(std::chrono::milliseconds(1500));
@@ -276,6 +277,44 @@ bool ConnectorDispatcher::HandleIncoming(const IncomingCustomEvent& ev) {
                   " -d " + ShellQuote("{\"conversationId\":\"" + JsonEscape(res.session_id) + "\"}");
               auto st = RunCommand(q, "", 4000);
               still_running = (st.stdout_text.find("RUN_STATE_RUNNING") != std::string::npos);
+            }
+
+            // Detect pending ask_question options on the latest transcript line
+            std::string tr_path = HomeDir() + "/.gemini/antigravity/brain/" + res.session_id +
+                                  "/.system_generated/logs/transcript.jsonl";
+            if (PathExists(tr_path)) {
+              const char* py_q = R"(
+import json, sys
+p = sys.argv[1]
+last = ""
+with open(p) as f:
+    for line in f:
+        if line.strip():
+            last = line
+if not last:
+    raise SystemExit(0)
+d = json.loads(last)
+for tc in d.get("tool_calls") or []:
+    if tc.get("name") == "ask_question":
+        raw = (tc.get("args") or {}).get("questions", "[]")
+        qs = json.loads(raw) if isinstance(raw, str) else raw
+        if qs:
+            print(json.dumps({"step": d.get("step_index", 0), "questions": qs}, ensure_ascii=False))
+            break
+)";
+              auto qr = RunCommand(
+                  std::string("python3 -c ") + ShellQuote(py_q) + " " + ShellQuote(tr_path),
+                  "", 3000);
+              std::string qjson = Trim(qr.stdout_text);
+              if (!qjson.empty() && qjson != last_question_sig) {
+                last_question_sig = qjson;
+                emit("question.request",
+                     "{\"session_id\":\"" + JsonEscape(client_sid) +
+                         "\",\"tool\":\"antigravity\",\"runtime_session_id\":\"" +
+                         JsonEscape(res.session_id) +
+                         "\",\"can_reply_remotely\":false,\"data\":" + qjson + "}",
+                     true, true);
+              }
             }
           }
 

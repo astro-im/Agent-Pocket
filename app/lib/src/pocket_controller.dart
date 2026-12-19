@@ -59,18 +59,22 @@ class ProjectItem {
       );
 }
 
-enum MessageKind { user, assistant, status, cli, error }
+enum MessageKind { user, assistant, status, cli, error, question }
 
 class ChatEntry {
   final MessageKind kind;
   String text;
   bool streaming;
+  final List<String> options;
+  final bool canReplyRemotely;
   final DateTime at;
 
   ChatEntry({
     required this.kind,
     required this.text,
     this.streaming = false,
+    this.options = const [],
+    this.canReplyRemotely = true,
     DateTime? at,
   }) : at = at ?? DateTime.now();
 }
@@ -471,6 +475,33 @@ class PocketController extends ChangeNotifier {
           target.messages.add(ChatEntry(kind: MessageKind.assistant, text: md));
         }
         notifyListeners();
+      }
+      return;
+    }
+
+    if (kind == 'question.request' && ev.senderUserId == pairedNodeUid) {
+      final target = _findSession(payload);
+      final canReply = payload['can_reply_remotely'] != false;
+      final dataObj = payload['data'];
+      if (target != null && dataObj is Map<String, dynamic>) {
+        final qs = dataObj['questions'];
+        if (qs is List && qs.isNotEmpty) {
+          for (final item in qs) {
+            if (item is Map<String, dynamic>) {
+              final qText = (item['question'] ?? '请选择一项').toString();
+              final opts = (item['options'] is List)
+                  ? (item['options'] as List).map((e) => e.toString()).toList()
+                  : <String>[];
+              target.messages.add(ChatEntry(
+                kind: MessageKind.question,
+                text: qText,
+                options: opts,
+                canReplyRemotely: canReply,
+              ));
+            }
+          }
+          notifyListeners();
+        }
       }
       return;
     }

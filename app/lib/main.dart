@@ -474,6 +474,69 @@ class _SessionDetailPageState extends State<_SessionDetailPage> {
                   itemCount: s.messages.length,
                   itemBuilder: (_, i) {
                     final m = s.messages[i];
+                    if (m.kind == MessageKind.question) {
+                      return Container(
+                        margin: const EdgeInsets.only(bottom: 12),
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF1B2030),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: const Color(0xFF6366F1).withValues(alpha: 0.55)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const Row(
+                              children: [
+                                Icon(Icons.help_outline, size: 16, color: Color(0xFF818CF8)),
+                                SizedBox(width: 6),
+                                Text(
+                                  '等待你的选择',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: Color(0xFF818CF8),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Text(m.text, style: const TextStyle(fontSize: 14, color: Colors.white)),
+                            const SizedBox(height: 10),
+                            ...m.options.map((opt) => Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: OutlinedButton(
+                                    style: OutlinedButton.styleFrom(
+                                      alignment: Alignment.centerLeft,
+                                      side: const BorderSide(color: Colors.white24),
+                                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                    ),
+                                    onPressed: () {
+                                      if (m.canReplyRemotely) {
+                                        widget.ctrl.sendInActiveSession(opt);
+                                      } else {
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          const SnackBar(
+                                            content: Text('Antigravity 官方 API 暂不支持远程点击旧对话选项，请回桌面端点选，或直接发新消息接力'),
+                                          ),
+                                        );
+                                      }
+                                    },
+                                    child: Text(opt, style: const TextStyle(color: Colors.white)),
+                                  ),
+                                )),
+                            if (!m.canReplyRemotely)
+                              const Padding(
+                                padding: EdgeInsets.only(top: 4),
+                                child: Text(
+                                  '提示：Antigravity 公开 API 暂不支持远程提交旧会话选项，已同步题干与选项供你在电脑确认',
+                                  style: TextStyle(fontSize: 11, color: Colors.white54),
+                                ),
+                              ),
+                          ],
+                        ),
+                      );
+                    }
                     if (m.kind == MessageKind.status) {
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 10),
