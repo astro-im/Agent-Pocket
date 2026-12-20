@@ -331,7 +331,6 @@ class PocketController extends ChangeNotifier {
       );
       sdkInitialized = true;
       _sub = _sdk.customMessages.listen(_onIncomingCustom);
-      await _sdk.connect();
 
       final prefs = await SharedPreferences.getInstance();
       final account = prefs.getString('phone_account') ?? '';
@@ -340,7 +339,7 @@ class PocketController extends ChangeNotifier {
         await _completeSignIn(account, password, createIfMissing: true);
       } else {
         relayReady = false;
-        statusBanner = '已连接 Astro IM，请登录或注册账号';
+        statusBanner = '请登录或注册 Astro IM 账号';
       }
     } catch (e) {
       statusBanner = '中转连接失败: $e';
@@ -355,6 +354,8 @@ class PocketController extends ChangeNotifier {
     String password, {
     bool createIfMissing = false,
   }) async {
+    // Match Astro im-flutter PersistentSession.signIn: always ensure transport is connected first.
+    await _sdk.connect();
     try {
       phoneUid = await _sdk.signIn(account, password);
     } catch (_) {
@@ -409,6 +410,7 @@ class PocketController extends ChangeNotifier {
     authError = '';
     notifyListeners();
     try {
+      await _sdk.connect();
       await _sdk.createUser(acc, password, acc);
       await _completeSignIn(acc, password, createIfMissing: false);
     } catch (e) {
@@ -424,6 +426,7 @@ class PocketController extends ChangeNotifier {
     authError = '';
     notifyListeners();
     try {
+      await _sdk.connect();
       final account = 'ph_${ImSdkFfi.randomAlphaNum(10)}';
       final password = 'Ap!${ImSdkFfi.randomAlphaNum(16)}';
       await _sdk.createUser(account, password, 'iPhone-AgentPocket');
@@ -437,6 +440,10 @@ class PocketController extends ChangeNotifier {
   }
 
   Future<void> signOut() async {
+    try {
+      await _sdk.logout();
+      await _sdk.disconnect();
+    } catch (_) {}
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('phone_account');
     await prefs.remove('phone_password');

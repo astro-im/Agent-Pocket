@@ -148,6 +148,16 @@ class ImSdkFfi {
   ) _createUser;
   late final int Function(
     Pointer<Void>,
+    Pointer<NativeFunction<_OpCbNative>>,
+    Pointer<Void>,
+  ) _disconnect;
+  late final int Function(
+    Pointer<Void>,
+    Pointer<NativeFunction<_OpCbNative>>,
+    Pointer<Void>,
+  ) _logout;
+  late final int Function(
+    Pointer<Void>,
     Pointer<Utf8>,
     Pointer<Utf8>,
     int,
@@ -222,6 +232,28 @@ class ImSdkFfi {
           Pointer<NativeFunction<_OpCbNative>>,
           Pointer<Void>,
         )>('im_sdk_client_connect');
+    _disconnect = _lib.lookupFunction<
+        Uint64 Function(
+          Pointer<Void>,
+          Pointer<NativeFunction<_OpCbNative>>,
+          Pointer<Void>,
+        ),
+        int Function(
+          Pointer<Void>,
+          Pointer<NativeFunction<_OpCbNative>>,
+          Pointer<Void>,
+        )>('im_sdk_client_disconnect');
+    _logout = _lib.lookupFunction<
+        Uint64 Function(
+          Pointer<Void>,
+          Pointer<NativeFunction<_OpCbNative>>,
+          Pointer<Void>,
+        ),
+        int Function(
+          Pointer<Void>,
+          Pointer<NativeFunction<_OpCbNative>>,
+          Pointer<Void>,
+        )>('im_sdk_user_logout');
     _createUser = _lib.lookupFunction<
         Uint64 Function(
           Pointer<Void>,
@@ -347,6 +379,13 @@ class ImSdkFfi {
     final envPtr = 'prod'.toNativeUtf8();
     final navTypePtr = 'http'.toNativeUtf8();
     final navUrlPtr = navUrl.toNativeUtf8();
+    final wsTypePtr = 'ws'.toNativeUtf8();
+    final wsUrl = navUrl.startsWith('https://')
+        ? '${navUrl.replaceFirst('https://', 'wss://')}/nav-ws/'
+        : (navUrl.startsWith('http://')
+            ? '${navUrl.replaceFirst('http://', 'ws://')}/nav-ws/'
+            : '');
+    final wsUrlPtr = wsUrl.toNativeUtf8();
     final appIdPtr = appId.toNativeUtf8();
     final secretPtr = clientSecret.toNativeUtf8();
     try {
@@ -357,6 +396,9 @@ class ImSdkFfi {
       if (_addNavSource(navTypePtr, navUrlPtr, 0) != 0) {
         throw StateError('im_sdk_client_add_nav_source failed');
       }
+      if (wsUrl.isNotEmpty) {
+        _addNavSource(wsTypePtr, wsUrlPtr, 0);
+      }
       if (_init(appIdPtr, secretPtr) != 0) {
         throw StateError('im_sdk_client_init failed');
       }
@@ -365,6 +407,8 @@ class ImSdkFfi {
       calloc.free(envPtr);
       calloc.free(navTypePtr);
       calloc.free(navUrlPtr);
+      calloc.free(wsTypePtr);
+      calloc.free(wsUrlPtr);
       calloc.free(appIdPtr);
       calloc.free(secretPtr);
     }
@@ -424,7 +468,7 @@ class ImSdkFfi {
     ) {
       final errText = _takeStr(msg);
       if (payload != nullptr) _freeBuf(payload.cast());
-      cb.close();
+      scheduleMicrotask(cb.close);
       if (code == 0) {
         completer.complete();
       } else {
@@ -437,6 +481,60 @@ class ImSdkFfi {
       throw StateError('im_sdk_client_connect returned 0');
     }
     await completer.future.timeout(const Duration(seconds: 20));
+  }
+
+  Future<void> logout() async {
+    if (_client == nullptr) return;
+    final completer = Completer<void>();
+    late final NativeCallable<_OpCbNative> cb;
+    cb = NativeCallable<_OpCbNative>.listener((
+      int reqId,
+      int code,
+      Pointer<Utf8> msg,
+      Pointer<Uint8> payload,
+      int len,
+      Pointer<Void> _,
+    ) {
+      _takeStr(msg);
+      if (payload != nullptr) _freeBuf(payload.cast());
+      scheduleMicrotask(cb.close);
+      if (!completer.isCompleted) completer.complete();
+    });
+    final id = _logout(_client, cb.nativeFunction, nullptr);
+    if (id == 0) {
+      cb.close();
+      return;
+    }
+    try {
+      await completer.future.timeout(const Duration(seconds: 5));
+    } catch (_) {}
+  }
+
+  Future<void> disconnect() async {
+    if (_client == nullptr) return;
+    final completer = Completer<void>();
+    late final NativeCallable<_OpCbNative> cb;
+    cb = NativeCallable<_OpCbNative>.listener((
+      int reqId,
+      int code,
+      Pointer<Utf8> msg,
+      Pointer<Uint8> payload,
+      int len,
+      Pointer<Void> _,
+    ) {
+      _takeStr(msg);
+      if (payload != nullptr) _freeBuf(payload.cast());
+      scheduleMicrotask(cb.close);
+      if (!completer.isCompleted) completer.complete();
+    });
+    final id = _disconnect(_client, cb.nativeFunction, nullptr);
+    if (id == 0) {
+      cb.close();
+      return;
+    }
+    try {
+      await completer.future.timeout(const Duration(seconds: 5));
+    } catch (_) {}
   }
 
   Future<void> createUser(String account, String password, String nickname) async {
@@ -452,7 +550,7 @@ class ImSdkFfi {
     ) {
       final errText = _takeStr(msg);
       if (payload != nullptr) _freeBuf(payload.cast());
-      cb.close();
+      scheduleMicrotask(cb.close);
       if (code == 0) {
         completer.complete();
       } else {
@@ -496,7 +594,7 @@ class ImSdkFfi {
         final userId = _takeStr(uid);
         _takeStr(at);
         _takeStr(rt);
-        cb.close();
+        scheduleMicrotask(cb.close);
         if (code == 0 && userId.isNotEmpty) {
           completer.complete(userId);
         } else {

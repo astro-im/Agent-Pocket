@@ -15,8 +15,10 @@ extern void im_sdk_client_destroy(void*);
 extern void im_sdk_client_free_callback_buffer(void*);
 extern void im_sdk_client_unlisten(void*, void*);
 extern uint64_t im_sdk_client_connect(void*, int64_t, void*, void*);
+extern uint64_t im_sdk_client_disconnect(void*, void*, void*);
 extern uint64_t im_sdk_user_create_user(void*, const char*, const char*, const char*, const char*, const char*, int64_t, void*, void*);
 extern uint64_t im_sdk_user_sign_in(void*, const char*, const char*, int64_t, void*, void*);
+extern uint64_t im_sdk_user_logout(void*, void*, void*);
 extern uint64_t im_sdk_user_update_settings(void*, const void*, int64_t, void*, void*);
 extern int im_sdk_message_listen_custom_messages(void*, void*, void*, void**);
 extern uint64_t im_sdk_message_send_custom(void*, const char*, int32_t, const char*, const char*, const char*, const void*, uint32_t, int64_t, void*, void*);
@@ -74,8 +76,10 @@ __attribute__((used)) void* agent_pocket_keep_im_sdk_symbols(void) {
       (void*)&im_sdk_client_free_callback_buffer,
       (void*)&im_sdk_client_unlisten,
       (void*)&im_sdk_client_connect,
+      (void*)&im_sdk_client_disconnect,
       (void*)&im_sdk_user_create_user,
       (void*)&im_sdk_user_sign_in,
+      (void*)&im_sdk_user_logout,
       (void*)&im_sdk_user_update_settings,
       (void*)&im_sdk_message_listen_custom_messages,
       (void*)&im_sdk_message_send_custom,

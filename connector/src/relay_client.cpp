@@ -245,6 +245,13 @@ bool RelayClient::Initialize(const RelayConfig& cfg,
     if (err) *err = "im_sdk_client_add_nav_source failed (check nav_type/host/port)";
     return false;
   }
+  if (cfg.nav_host.rfind("https://", 0) == 0) {
+    std::string ws_url = "wss://" + cfg.nav_host.substr(8) + "/nav-ws/";
+    im_sdk_client_add_nav_source("ws", ws_url.c_str(), 0);
+  } else if (cfg.nav_host.rfind("http://", 0) == 0) {
+    std::string ws_url = "ws://" + cfg.nav_host.substr(7) + "/nav-ws/";
+    im_sdk_client_add_nav_source("ws", ws_url.c_str(), 0);
+  }
   if (im_sdk_client_init(cfg.app_id.c_str(), cfg.client_secret.c_str()) != 0) {
     if (err) *err = "im_sdk_client_init failed";
     return false;
