@@ -9,6 +9,28 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'im_sdk_ffi.dart';
 
+class PairedMachine {
+  final String nodeUid;
+  String hostName;
+  bool online;
+
+  PairedMachine({
+    required this.nodeUid,
+    required this.hostName,
+    this.online = true,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'node_uid': nodeUid,
+        'host_name': hostName,
+      };
+
+  factory PairedMachine.fromJson(Map<String, dynamic> j) => PairedMachine(
+        nodeUid: (j['node_uid'] ?? '').toString(),
+        hostName: (j['host_name'] ?? j['node_uid'] ?? 'Mac').toString(),
+      );
+}
+
 class ToolBadge {
   final String id;
   final String name;
@@ -198,13 +220,84 @@ class PocketController extends ChangeNotifier {
     notifyListeners();
   }
 
-  // Paired computer node
+  // Paired computer nodes (supports multi-machine selection)
+  final List<PairedMachine> machines = [];
   String? pairedNodeUid;
   String? pairedHostName;
   List<ToolBadge> tools = [];
   List<ProjectItem> projects = [];
   final List<PocketSession> sessions = [];
   PocketSession? activeSession;
+
+  PairedMachine? get activeMachine {
+    if (machines.isEmpty) return null;
+    for (final m in machines) {
+      if (m.nodeUid == pairedNodeUid) return m;
+    }
+    return machines.first;
+  }
+
+  Future<void> _loadMachinesFromPrefs(SharedPreferences prefs) async {
+    machines.clear();
+    final raw = prefs.getString('paired_machines_json') ?? '';
+    if (raw.isNotEmpty) {
+      try {
+        final list = jsonDecode(raw);
+        if (list is List) {
+          for (final item in list) {
+            if (item is Map<String, dynamic>) {
+              final m = PairedMachine.fromJson(item);
+              if (m.nodeUid.isNotEmpty) machines.add(m);
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    final legacyUid = prefs.getString('paired_node_uid') ?? '';
+    final legacyHost = prefs.getString('paired_host_name') ?? '';
+    if (legacyUid.isNotEmpty && !machines.any((m) => m.nodeUid == legacyUid)) {
+      machines.add(PairedMachine(
+        nodeUid: legacyUid,
+        hostName: legacyHost.isNotEmpty ? legacyHost : legacyUid,
+      ));
+    }
+    if (machines.isNotEmpty) {
+      final sel = machines.firstWhere(
+        (m) => m.nodeUid == legacyUid,
+        orElse: () => machines.first,
+      );
+      pairedNodeUid = sel.nodeUid;
+      pairedHostName = sel.hostName;
+    } else {
+      pairedNodeUid = null;
+      pairedHostName = null;
+    }
+  }
+
+  Future<void> _saveMachinesToPrefs() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      'paired_machines_json',
+      jsonEncode(machines.map((m) => m.toJson()).toList()),
+    );
+    if (pairedNodeUid != null && pairedNodeUid!.isNotEmpty) {
+      await prefs.setString('paired_node_uid', pairedNodeUid!);
+      await prefs.setString('paired_host_name', pairedHostName ?? pairedNodeUid!);
+    } else {
+      await prefs.remove('paired_node_uid');
+      await prefs.remove('paired_host_name');
+    }
+  }
+
+  Future<void> selectMachine(String nodeUid) async {
+    final match = machines.where((m) => m.nodeUid == nodeUid);
+    if (match.isEmpty) return;
+    pairedNodeUid = match.first.nodeUid;
+    pairedHostName = match.first.hostName;
+    await _saveMachinesToPrefs();
+    notifyListeners();
+    await syncNode();
+  }
 
   List<ProjectItem> projectsForTool(String toolId) =>
       projects.where((p) => p.toolId == toolId).toList();
@@ -275,8 +368,7 @@ class PocketController extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('phone_account', account);
     await prefs.setString('phone_password', password);
-    pairedNodeUid = prefs.getString('paired_node_uid');
-    pairedHostName = prefs.getString('paired_host_name');
+    await _loadMachinesFromPrefs(prefs);
     relayReady = true;
     statusBanner = isPaired
         ? '已在线 · 已绑定 ${pairedHostName ?? pairedNodeUid}'
@@ -454,8 +546,13 @@ class PocketController extends ChangeNotifier {
     required String cwd,
     required String prompt,
     String projectId = '',
+    String? machineUid,
   }) async {
-    if (!isPaired) return null;
+    final targetNodeUid = (machineUid != null && machineUid.isNotEmpty) ? machineUid : pairedNodeUid;
+    if (targetNodeUid == null || targetNodeUid.isEmpty) return null;
+    if (targetNodeUid != pairedNodeUid) {
+      await selectMachine(targetNodeUid);
+    }
     final projName = cwd.isNotEmpty ? cwd.split('/').where((e) => e.isNotEmpty).last : toolId;
     final sess = PocketSession(
       localId: 's_${DateTime.now().millisecondsSinceEpoch}',
@@ -472,7 +569,7 @@ class PocketController extends ChangeNotifier {
     notifyListeners();
 
     await _sdk.sendCustom(
-      toUid: pairedNodeUid!,
+      toUid: targetNodeUid,
       envelope: {
         'v': 1,
         'kind': 'session.create',
@@ -597,9 +694,9 @@ class PocketController extends ChangeNotifier {
     );
   }
 
-  Future<void> revokePairedComputer() async {
-    if (!isPaired) return;
-    final uid = pairedNodeUid!;
+  Future<void> revokePairedComputer([String? targetUid]) async {
+    final uid = targetUid ?? pairedNodeUid;
+    if (uid == null || uid.isEmpty) return;
     try {
       await _sdk.sendCustom(
         toUid: uid,
@@ -610,14 +707,19 @@ class PocketController extends ChangeNotifier {
         },
       );
     } catch (_) {}
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('paired_node_uid');
-    await prefs.remove('paired_host_name');
-    pairedNodeUid = null;
-    pairedHostName = null;
-    tools = [];
-    sessions.clear();
-    activeSession = null;
+    machines.removeWhere((m) => m.nodeUid == uid);
+    if (machines.isNotEmpty) {
+      pairedNodeUid = machines.first.nodeUid;
+      pairedHostName = machines.first.hostName;
+    } else {
+      pairedNodeUid = null;
+      pairedHostName = null;
+      tools = [];
+      projects = [];
+      sessions.clear();
+      activeSession = null;
+    }
+    await _saveMachinesToPrefs();
     statusBanner = '已移除电脑并下发停机指令';
     notifyListeners();
   }
@@ -661,14 +763,20 @@ class PocketController extends ChangeNotifier {
     }
 
     if (kind == 'pair.ack' && ev.senderUserId == _pendingPairUid) {
+      final host = (payload['host'] ?? ev.senderUserId).toString();
+      final existing = machines.where((m) => m.nodeUid == ev.senderUserId);
+      if (existing.isNotEmpty) {
+        existing.first.hostName = host;
+        existing.first.online = true;
+      } else {
+        machines.add(PairedMachine(nodeUid: ev.senderUserId, hostName: host, online: true));
+      }
       pairedNodeUid = ev.senderUserId;
-      pairedHostName = (payload['host'] ?? ev.senderUserId).toString();
+      pairedHostName = host;
       _parseTools(payload['tools']);
       _parseProjects(payload['projects']);
       _mergeRemoteSessions(payload['sessions']);
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('paired_node_uid', pairedNodeUid!);
-      await prefs.setString('paired_host_name', pairedHostName!);
+      await _saveMachinesToPrefs();
       busy = false;
       syncing = false;
       lastSyncLabel = '刚同步';

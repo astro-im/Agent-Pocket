@@ -906,6 +906,7 @@ class _HomeShellState extends State<_HomeShell> {
     _PocketPalette p, {
     required bool isWide,
   }) {
+    String selectedMachineUid = c.pairedNodeUid ?? (c.machines.isNotEmpty ? c.machines.first.nodeUid : '');
     String selectedTool = c.tools.any((t) => t.id == 'antigravity' && t.state == 'ready')
         ? 'antigravity'
         : (c.tools.any((t) => t.id == 'dsh' && t.state == 'ready') ? 'dsh' : 'codex');
@@ -954,7 +955,92 @@ class _HomeShellState extends State<_HomeShell> {
                   const SizedBox(height: 14),
                   Text('新建会话', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: p.text)),
                   const SizedBox(height: 14),
-                  Text('选择工具', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: p.text2)),
+
+                  // 1. 选择电脑 (Machine selector matching Demo)
+                  Text(
+                    '1. 选择电脑（${c.machines.length}）',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: p.text2),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ...c.machines.map((m) {
+                        final selected = selectedMachineUid == m.nodeUid;
+                        return GestureDetector(
+                          onTap: () {
+                            setSheet(() => selectedMachineUid = m.nodeUid);
+                            if (m.nodeUid != c.pairedNodeUid) {
+                              c.selectMachine(m.nodeUid);
+                            }
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: selected ? p.accentSoft : p.surface2,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: selected ? p.accent : p.border),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.laptop_mac_rounded,
+                                  size: 14,
+                                  color: selected ? p.accent : p.text2,
+                                ),
+                                const SizedBox(width: 6),
+                                Container(
+                                  width: 6,
+                                  height: 6,
+                                  decoration: BoxDecoration(
+                                    color: m.online ? p.success : p.text3,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  m.hostName,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                                    color: selected ? p.accent : p.text,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      }),
+                      GestureDetector(
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _showAddMachineDialog(context, c, p);
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: p.surface,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: p.border),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.add_rounded, size: 14, color: p.text2),
+                              const SizedBox(width: 4),
+                              Text('添加电脑', style: TextStyle(fontSize: 12.5, color: p.text2)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+
+                  // 2. 选择工具
+                  Text('2. 选择工具', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: p.text2)),
                   const SizedBox(height: 8),
                   Wrap(
                     spacing: 8,
@@ -1011,7 +1097,7 @@ class _HomeShellState extends State<_HomeShell> {
                   ),
                   const SizedBox(height: 16),
                   Text(
-                    '选择工区（${toolProjects.length}）',
+                    '3. 选择工区（${toolProjects.length}）',
                     style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: p.text2),
                   ),
                   const SizedBox(height: 8),
@@ -1104,6 +1190,7 @@ class _HomeShellState extends State<_HomeShell> {
                         projectId: selectedProjectId,
                         cwd: cwdCtrl.text.trim(),
                         prompt: promptCtrl.text.trim(),
+                        machineUid: selectedMachineUid,
                       );
                       if (sess != null && context.mounted && !isWide) {
                         Navigator.push(
@@ -2617,50 +2704,69 @@ class _SettingsTab extends StatelessWidget {
         ),
         const SizedBox(height: 16),
 
-        // Paired Mac Card
-        Padding(
-          padding: const EdgeInsets.only(left: 4, bottom: 8),
-          child: Text('我的电脑', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.text2)),
+        // Paired Machines Card
+        Row(
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(left: 4, bottom: 8),
+              child: Text(
+                '我的电脑（${ctrl.machines.length}）',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.text2),
+              ),
+            ),
+            const Spacer(),
+            GestureDetector(
+              onTap: () => _showAddMachineDialog(context, ctrl, p),
+              child: Padding(
+                padding: const EdgeInsets.only(right: 4, bottom: 8),
+                child: Text(
+                  '+ 添加电脑',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.accent),
+                ),
+              ),
+            ),
+          ],
         ),
         Container(
-          padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
             color: p.surface,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: p.border),
           ),
-          child: Row(
+          child: Column(
             children: [
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: p.accentSoft,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(Icons.laptop_mac_rounded, color: p.accent, size: 22),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      ctrl.pairedHostName ?? '我的电脑',
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: p.text),
+              for (int i = 0; i < ctrl.machines.length; i++) ...[
+                if (i > 0) Divider(height: 1, color: p.border),
+                ListTile(
+                  onTap: () => ctrl.selectMachine(ctrl.machines[i].nodeUid),
+                  leading: Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: ctrl.machines[i].nodeUid == ctrl.pairedNodeUid
+                          ? p.accentSoft
+                          : p.surface2,
+                      borderRadius: BorderRadius.circular(10),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '端点 ${ctrl.pairedNodeUid ?? "-"} · SDK ${ctrl.sdkVersion}',
-                      style: TextStyle(fontSize: 12, color: p.text3),
+                    child: Icon(
+                      Icons.laptop_mac_rounded,
+                      color: ctrl.machines[i].nodeUid == ctrl.pairedNodeUid ? p.accent : p.text2,
+                      size: 20,
                     ),
-                  ],
+                  ),
+                  title: Text(
+                    ctrl.machines[i].hostName,
+                    style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: p.text),
+                  ),
+                  subtitle: Text(
+                    '端点 ${ctrl.machines[i].nodeUid} · SDK ${ctrl.sdkVersion}',
+                    style: TextStyle(fontSize: 12, color: p.text3),
+                  ),
+                  trailing: ctrl.machines[i].nodeUid == ctrl.pairedNodeUid
+                      ? Icon(Icons.check_circle_rounded, size: 18, color: p.accent)
+                      : Text('切换', style: TextStyle(fontSize: 12, color: p.text2)),
                 ),
-              ),
-              IconButton(
-                icon: Icon(Icons.refresh_rounded, size: 20, color: p.text2),
-                onPressed: () => ctrl.syncNode(),
-              ),
+              ],
             ],
           ),
         ),
@@ -2749,6 +2855,58 @@ class _SettingsTab extends StatelessWidget {
       ],
     );
   }
+}
+
+void _showAddMachineDialog(
+  BuildContext context,
+  PocketController ctrl,
+  _PocketPalette p,
+) {
+  final codeCtrl = TextEditingController();
+  showDialog(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: p.sheetBg,
+      title: Text('添加新电脑', style: TextStyle(color: p.text, fontSize: 16)),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '在新电脑运行 agent-pocket up，把配对码粘贴到下方即可接入。',
+            style: TextStyle(color: p.text2, fontSize: 13),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: codeCtrl,
+            autofocus: true,
+            textCapitalization: TextCapitalization.characters,
+            style: TextStyle(color: p.text, fontFamily: 'Menlo', fontSize: 14),
+            decoration: InputDecoration(
+              hintText: '例如：WU2XSR4A-R4BG5N',
+              hintStyle: TextStyle(color: p.text3),
+              filled: true,
+              fillColor: p.surface2,
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+        FilledButton(
+          onPressed: () {
+            final code = codeCtrl.text.trim();
+            if (code.isEmpty) return;
+            Navigator.pop(ctx);
+            ctrl.pairWithCode(code);
+          },
+          style: FilledButton.styleFrom(backgroundColor: p.accent),
+          child: const Text('连接'),
+        ),
+      ],
+    ),
+  );
 }
 
 class _ToolRow extends StatelessWidget {
