@@ -13,7 +13,8 @@ void main() {
 
 const String _kInstallAgentPrompt =
     '帮我安装 https://github.com/AstroTalk2026/astro-agent-connector.git 并启动连接手机';
-const String _kInstallCliFallback = 'agent-pocket up';
+const String _kInstallCliFallback =
+    'npx github:AstroTalk2026/astro-agent-connector#v0.1.0 up';
 
 class _PocketPalette {
   final Color bg;
@@ -2863,48 +2864,195 @@ void _showAddMachineDialog(
   _PocketPalette p,
 ) {
   final codeCtrl = TextEditingController();
-  showDialog(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      backgroundColor: p.sheetBg,
-      title: Text('添加新电脑', style: TextStyle(color: p.text, fontSize: 16)),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            '在新电脑运行 agent-pocket up，把配对码粘贴到下方即可接入。',
-            style: TextStyle(color: p.text2, fontSize: 13),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: codeCtrl,
-            autofocus: true,
-            textCapitalization: TextCapitalization.characters,
-            style: TextStyle(color: p.text, fontFamily: 'Menlo', fontSize: 14),
-            decoration: InputDecoration(
-              hintText: '例如：WU2XSR4A-R4BG5N',
-              hintStyle: TextStyle(color: p.text3),
-              filled: true,
-              fillColor: p.surface2,
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-            ),
-          ),
-        ],
+
+  void copyText(BuildContext ctx, String text, String label) {
+    Clipboard.setData(ClipboardData(text: text));
+    ScaffoldMessenger.of(ctx).showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        content: Text('已复制$label'),
+        duration: const Duration(seconds: 2),
       ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-        FilledButton(
-          onPressed: () {
-            final code = codeCtrl.text.trim();
-            if (code.isEmpty) return;
-            Navigator.pop(ctx);
-            ctrl.pairWithCode(code);
-          },
-          style: FilledButton.styleFrom(backgroundColor: p.accent),
-          child: const Text('连接'),
+    );
+  }
+
+  showModalBottomSheet(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: p.sheetBg,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+    ),
+    builder: (ctx) => Padding(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        14,
+        20,
+        MediaQuery.of(ctx).viewInsets.bottom + 24,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: p.border,
+                  borderRadius: BorderRadius.circular(99),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text('添加新电脑', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: p.text)),
+            const SizedBox(height: 4),
+            Text(
+              '把下面的一句话发给新电脑上的 Agent，或在终端执行一键命令获取配对码。',
+              style: TextStyle(fontSize: 12.5, height: 1.45, color: p.text2),
+            ),
+            const SizedBox(height: 14),
+
+            // One-sentence agent install card
+            Container(
+              padding: const EdgeInsets.all(13),
+              decoration: BoxDecoration(
+                color: p.surface,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: p.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        '发给电脑上的 Agent · 一句话安装',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: p.text2),
+                      ),
+                      const Spacer(),
+                      GestureDetector(
+                        onTap: () => copyText(context, _kInstallAgentPrompt, '一句话安装指令'),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: p.surface2,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: p.border),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.copy_rounded, size: 13, color: p.text2),
+                              const SizedBox(width: 4),
+                              Text('复制', style: TextStyle(fontSize: 11.5, color: p.text)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 9),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: p.codeBg,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: p.border),
+                    ),
+                    child: SelectableText(
+                      _kInstallAgentPrompt,
+                      style: TextStyle(fontSize: 12.5, height: 1.45, color: p.text),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Theme(
+                    data: Theme.of(ctx).copyWith(dividerColor: Colors.transparent),
+                    child: ExpansionTile(
+                      tilePadding: EdgeInsets.zero,
+                      childrenPadding: const EdgeInsets.only(top: 6),
+                      title: Text(
+                        '或者在电脑终端运行单行命令',
+                        style: TextStyle(fontSize: 12, color: p.text3),
+                      ),
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: p.codeBg,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: p.border),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: SelectableText(
+                                  _kInstallCliFallback,
+                                  style: TextStyle(
+                                    fontFamily: 'Menlo',
+                                    fontSize: 12,
+                                    color: p.accent,
+                                  ),
+                                ),
+                              ),
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                icon: Icon(Icons.copy_rounded, size: 15, color: p.text2),
+                                onPressed: () => copyText(context, _kInstallCliFallback, '终端一键命令'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+
+            // Pairing code input
+            TextField(
+              controller: codeCtrl,
+              textCapitalization: TextCapitalization.characters,
+              style: TextStyle(color: p.text, fontFamily: 'Menlo', fontSize: 14.5),
+              decoration: InputDecoration(
+                labelText: '输入新电脑配对码',
+                hintText: '例如：WU2XSR4A-R4BG5N',
+                labelStyle: TextStyle(color: p.text2, fontSize: 13),
+                hintStyle: TextStyle(color: p.text3),
+                filled: true,
+                fillColor: p.surface2,
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: p.border),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: p.accent),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            FilledButton(
+              onPressed: () {
+                final code = codeCtrl.text.trim();
+                if (code.isEmpty) return;
+                Navigator.pop(ctx);
+                ctrl.pairWithCode(code);
+              },
+              style: FilledButton.styleFrom(
+                backgroundColor: p.accent,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+              child: const Text('确认连接电脑', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
+            ),
+          ],
         ),
-      ],
+      ),
     ),
   );
 }
