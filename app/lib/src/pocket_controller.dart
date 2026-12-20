@@ -113,6 +113,7 @@ class PocketSession {
   bool loadingHistory;
   int unreadCount;
   String lastPreview;
+  bool needsAttention;
 
   PocketSession({
     required this.localId,
@@ -127,7 +128,12 @@ class PocketSession {
     this.loadingHistory = false,
     this.unreadCount = 0,
     this.lastPreview = '',
+    this.needsAttention = false,
   }) : messages = messages ?? [];
+
+  bool get hasUnansweredQuestion =>
+      needsAttention ||
+      messages.any((m) => m.kind == MessageKind.question && m.selectedOption == null);
 }
 
 class PocketController extends ChangeNotifier {
@@ -147,12 +153,18 @@ class PocketController extends ChangeNotifier {
 
   String sdkVersion = '';
   String phoneUid = '';
+  String accountName = '';
+  bool sdkInitialized = false;
   bool relayReady = false;
   bool busy = false;
   bool syncing = false;
   bool isDarkMode = true;
   bool isViewingDetail = false;
   String statusBanner = '正在连接 Astro IM 中转层...';
+  String lastSyncLabel = '等待同步';
+  String authError = '';
+
+  bool get isSignedIn => phoneUid.isNotEmpty;
 
   int get totalUnread => sessions.fold(0, (sum, s) => sum + s.unreadCount);
 
@@ -224,37 +236,18 @@ class PocketController extends ChangeNotifier {
         clientSecret: _clientSecret,
         navUrl: _navUrl,
       );
+      sdkInitialized = true;
       _sub = _sdk.customMessages.listen(_onIncomingCustom);
       await _sdk.connect();
 
       final prefs = await SharedPreferences.getInstance();
-      var account = prefs.getString('phone_account') ?? '';
-      var password = prefs.getString('phone_password') ?? '';
-      if (account.isEmpty || password.isEmpty) {
-        account = 'ph_${ImSdkFfi.randomAlphaNum(10)}';
-        password = 'Ap!${ImSdkFfi.randomAlphaNum(16)}';
-        await _sdk.createUser(account, password, 'iPhone-AgentPocket');
-        await prefs.setString('phone_account', account);
-        await prefs.setString('phone_password', password);
-      }
-
-      try {
-        phoneUid = await _sdk.signIn(account, password);
-      } catch (_) {
-        await _sdk.createUser(account, password, 'iPhone-AgentPocket');
-        phoneUid = await _sdk.signIn(account, password);
-      }
-      await _sdk.allowEveryoneMessages();
-
-      pairedNodeUid = prefs.getString('paired_node_uid');
-      pairedHostName = prefs.getString('paired_host_name');
-      relayReady = true;
-      statusBanner = isPaired
-          ? '已在线 · 已绑定 ${pairedHostName ?? pairedNodeUid}'
-          : '已在线（$phoneUid）· 请粘贴电脑配对码';
-
-      if (isPaired) {
-        unawaited(syncNode());
+      final account = prefs.getString('phone_account') ?? '';
+      final password = prefs.getString('phone_password') ?? '';
+      if (account.isNotEmpty && password.isNotEmpty) {
+        await _completeSignIn(account, password, createIfMissing: true);
+      } else {
+        relayReady = false;
+        statusBanner = '已连接 Astro IM，请登录或注册账号';
       }
     } catch (e) {
       statusBanner = '中转连接失败: $e';
@@ -262,6 +255,109 @@ class PocketController extends ChangeNotifier {
       busy = false;
       notifyListeners();
     }
+  }
+
+  Future<void> _completeSignIn(
+    String account,
+    String password, {
+    bool createIfMissing = false,
+  }) async {
+    try {
+      phoneUid = await _sdk.signIn(account, password);
+    } catch (_) {
+      if (!createIfMissing) rethrow;
+      await _sdk.createUser(account, password, account);
+      phoneUid = await _sdk.signIn(account, password);
+    }
+    await _sdk.allowEveryoneMessages();
+    accountName = account;
+    authError = '';
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('phone_account', account);
+    await prefs.setString('phone_password', password);
+    pairedNodeUid = prefs.getString('paired_node_uid');
+    pairedHostName = prefs.getString('paired_host_name');
+    relayReady = true;
+    statusBanner = isPaired
+        ? '已在线 · 已绑定 ${pairedHostName ?? pairedNodeUid}'
+        : '已在线（$phoneUid）· 请连接电脑';
+    if (isPaired) {
+      unawaited(syncNode());
+    }
+  }
+
+  Future<void> signInWithAccount(String account, String password) async {
+    final acc = account.trim();
+    if (acc.isEmpty || password.isEmpty) {
+      authError = '请输入账号和密码';
+      notifyListeners();
+      return;
+    }
+    busy = true;
+    authError = '';
+    notifyListeners();
+    try {
+      await _completeSignIn(acc, password, createIfMissing: false);
+    } catch (e) {
+      authError = '登录失败：$e';
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> registerWithAccount(String account, String password) async {
+    final acc = account.trim();
+    if (acc.length < 3 || password.length < 6) {
+      authError = '账号至少 3 位，密码至少 6 位';
+      notifyListeners();
+      return;
+    }
+    busy = true;
+    authError = '';
+    notifyListeners();
+    try {
+      await _sdk.createUser(acc, password, acc);
+      await _completeSignIn(acc, password, createIfMissing: false);
+    } catch (e) {
+      authError = '注册失败：$e';
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> continueAsGuest() async {
+    busy = true;
+    authError = '';
+    notifyListeners();
+    try {
+      final account = 'ph_${ImSdkFfi.randomAlphaNum(10)}';
+      final password = 'Ap!${ImSdkFfi.randomAlphaNum(16)}';
+      await _sdk.createUser(account, password, 'iPhone-AgentPocket');
+      await _completeSignIn(account, password, createIfMissing: false);
+    } catch (e) {
+      authError = '快捷登录失败：$e';
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> signOut() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('phone_account');
+    await prefs.remove('phone_password');
+    phoneUid = '';
+    accountName = '';
+    relayReady = false;
+    tools = [];
+    projects = [];
+    sessions.clear();
+    activeSession = null;
+    authError = '';
+    statusBanner = '已退出登录';
+    notifyListeners();
   }
 
   Future<void> pairWithCode(String rawInput) async {
@@ -395,6 +491,7 @@ class PocketController extends ChangeNotifier {
     final sess = activeSession;
     if (!isPaired || sess == null || entry.selectedOption != null) return;
     entry.selectedOption = option;
+    sess.needsAttention = false;
     notifyListeners();
     final prompt = entry.canReplyRemotely
         ? option
@@ -574,6 +671,7 @@ class PocketController extends ChangeNotifier {
       await prefs.setString('paired_host_name', pairedHostName!);
       busy = false;
       syncing = false;
+      lastSyncLabel = '刚同步';
       statusBanner = '已连接 $pairedHostName';
       notifyListeners();
       return;
@@ -585,6 +683,7 @@ class PocketController extends ChangeNotifier {
       _parseProjects(payload['projects']);
       _mergeRemoteSessions(payload['sessions']);
       syncing = false;
+      lastSyncLabel = '刚同步';
       statusBanner = '已在线 · $pairedHostName';
       notifyListeners();
       return;
@@ -769,6 +868,7 @@ class PocketController extends ChangeNotifier {
       if (target != null && dataObj is Map<String, dynamic>) {
         target.running = false;
         target.loadingHistory = false;
+        target.needsAttention = true;
         final qs = dataObj['questions'];
         if (qs is List && qs.isNotEmpty) {
           String firstQ = '';
