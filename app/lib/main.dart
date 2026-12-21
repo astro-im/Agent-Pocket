@@ -12,7 +12,7 @@ void main() {
 }
 
 const String _kInstallAgentPrompt =
-    '帮我安装 https://github.com/Jarven89/Agent-Pocket.git 的 connector（运行 connector/scripts/install.sh --up），并把配对码发给我';
+    '帮我安装 https://github.com/astro-im/Agent-Pocket.git 的 connector（运行 connector/scripts/install.sh --up），并把配对码发给我';
 const String _kInstallCliFallback =
     'bash /Users/dylan/workspace/Agent-Pocket/connector/scripts/install.sh --up';
 
