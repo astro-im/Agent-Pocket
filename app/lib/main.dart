@@ -3492,31 +3492,46 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                           ),
                         ),
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(10, 7, 10, 9),
+                        padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
                         child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.end,
+                          crossAxisAlignment: CrossAxisAlignment.center,
                           children: [
-                            InkWell(
-                              borderRadius: BorderRadius.circular(10),
-                              onTap: () => _openCliDrawer(context, p, s),
-                              child: Container(
-                                width: 34,
-                                height: 36,
-                                decoration: BoxDecoration(
-                                  color: _commandMode ? p.accentSoft : p.surface2,
-                                  borderRadius: BorderRadius.circular(10),
-                                  border: Border.all(
-                                    color: _commandMode ? p.accent : p.border,
+                            // Left: WeChat-style clean Voice / Keyboard icon (no heavy box)
+                            if (!_commandMode)
+                              GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () => setState(() => _voiceBarMode = !_voiceBarMode),
+                                onLongPressStart: (_) => _startVoiceHold(),
+                                onLongPressMoveUpdate: _updateVoiceDrag,
+                                onLongPressEnd: (_) => _finishVoiceHold(),
+                                onLongPressCancel: () => _finishVoiceHold(forceCancel: true),
+                                child: SizedBox(
+                                  width: 34,
+                                  height: 36,
+                                  child: Icon(
+                                    _voiceBarMode
+                                        ? Icons.keyboard_alt_outlined
+                                        : Icons.mic_none_rounded,
+                                    size: 24,
+                                    color: (_voiceListening || _voiceBarMode)
+                                        ? p.accent
+                                        : p.text2,
                                   ),
                                 ),
-                                child: Icon(
-                                  Icons.add_rounded,
-                                  size: 19,
-                                  color: _commandMode ? p.accent : p.text2,
+                              )
+                            else
+                              GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () => setState(() => _commandMode = false),
+                                child: SizedBox(
+                                  width: 34,
+                                  height: 36,
+                                  child: Icon(Icons.terminal_rounded, size: 22, color: p.accent),
                                 ),
                               ),
-                            ),
-                            const SizedBox(width: 7),
+                            const SizedBox(width: 6),
+
+                            // Center: WeChat-style soft-filled input (or Hold-to-Talk bar)
                             Expanded(
                               child: (!_commandMode && _voiceBarMode)
                                   ? GestureDetector(
@@ -3533,20 +3548,15 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                                                   ? p.danger.withValues(alpha: 0.2)
                                                   : p.accentSoft)
                                               : p.surface2,
-                                          borderRadius: BorderRadius.circular(10),
-                                          border: Border.all(
-                                            color: _voiceListening
-                                                ? (_voiceCanceling ? p.danger : p.accent)
-                                                : p.border,
-                                          ),
+                                          borderRadius: BorderRadius.circular(8),
                                         ),
                                         child: Text(
                                           _voiceListening
-                                              ? (_voiceCanceling ? '松开 取消' : '松开 转为文字')
-                                              : '按住 说话，松开转文字',
+                                              ? (_voiceCanceling ? '松开 取消' : '松开 转文字')
+                                              : '按住 说话',
                                           style: TextStyle(
-                                            fontSize: 13.5,
-                                            fontWeight: FontWeight.w600,
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w500,
                                             color: _voiceListening
                                                 ? (_voiceCanceling ? p.danger : p.accent)
                                                 : p.text,
@@ -3554,110 +3564,89 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                                         ),
                                       ),
                                     )
-                                  : TextField(
-                                      controller: _inputCtrl,
-                                      minLines: 1,
-                                      maxLines: 3,
-                                      autocorrect: !_commandMode,
-                                      onSubmitted: (_) => _submitInput(),
-                                      style: TextStyle(
-                                        fontSize: _commandMode ? 13 : 14,
-                                        fontFamily: _commandMode ? 'Menlo' : null,
-                                        color: p.text,
+                                  : Container(
+                                      constraints: const BoxConstraints(minHeight: 36),
+                                      decoration: BoxDecoration(
+                                        color: _commandMode ? p.codeBg : p.surface2,
+                                        borderRadius: BorderRadius.circular(8),
                                       ),
-                                      decoration: InputDecoration(
-                                        hintText: _commandMode
-                                            ? '输入单次命令，如 git status…'
-                                            : '输入任务…',
-                                        hintStyle: TextStyle(fontSize: 13.5, color: p.text3),
-                                        filled: true,
-                                        fillColor: _commandMode ? p.codeBg : p.surface2,
-                                        isDense: true,
-                                        contentPadding:
-                                            const EdgeInsets.fromLTRB(12, 9, 4, 9),
-                                        suffixIconConstraints: const BoxConstraints(
-                                          minWidth: 32,
-                                          minHeight: 32,
-                                        ),
-                                        suffixIcon: IconButton(
-                                          tooltip: '放大编辑',
-                                          padding: EdgeInsets.zero,
-                                          constraints: const BoxConstraints(
-                                            minWidth: 32,
-                                            minHeight: 32,
+                                      child: Row(
+                                        crossAxisAlignment: CrossAxisAlignment.center,
+                                        children: [
+                                          Expanded(
+                                            child: TextField(
+                                              controller: _inputCtrl,
+                                              minLines: 1,
+                                              maxLines: 3,
+                                              autocorrect: !_commandMode,
+                                              onSubmitted: (_) => _submitInput(),
+                                              style: TextStyle(
+                                                fontSize: _commandMode ? 13 : 14.5,
+                                                fontFamily: _commandMode ? 'Menlo' : null,
+                                                color: p.text,
+                                              ),
+                                              decoration: InputDecoration(
+                                                hintText: _commandMode
+                                                    ? '输入单次命令…'
+                                                    : '发消息…',
+                                                hintStyle: TextStyle(fontSize: 14, color: p.text3),
+                                                isDense: true,
+                                                border: InputBorder.none,
+                                                contentPadding: const EdgeInsets.fromLTRB(11, 8, 4, 8),
+                                              ),
+                                            ),
                                           ),
-                                          icon: Icon(
-                                            Icons.open_in_full_rounded,
-                                            size: 15,
-                                            color: p.text3,
+                                          GestureDetector(
+                                            behavior: HitTestBehavior.opaque,
+                                            onTap: () => _openExpandedEditor(context, p),
+                                            child: Padding(
+                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                              child: Icon(
+                                                Icons.open_in_full_rounded,
+                                                size: 14,
+                                                color: p.text3,
+                                              ),
+                                            ),
                                           ),
-                                          onPressed: () => _openExpandedEditor(context, p),
-                                        ),
-                                        enabledBorder: OutlineInputBorder(
-                                          borderRadius: BorderRadius.circular(10),
-                                          borderSide: BorderSide(
-                                            color: _commandMode
-                                                ? p.accent.withValues(alpha: 0.4)
-                                                : p.border,
-                                          ),
-                                        ),
-                                        focusedBorder: OutlineInputBorder(
-                                          borderRadius: BorderRadius.circular(10),
-                                          borderSide: BorderSide(color: p.accent),
-                                        ),
+                                        ],
                                       ),
                                     ),
                             ),
-                            const SizedBox(width: 7),
+                            const SizedBox(width: 6),
+
+                            // Right: WeChat-style ⊕ when empty, crisp Send/Run pill when has text
                             if (!_commandMode && _inputCtrl.text.trim().isEmpty)
                               GestureDetector(
-                                onTap: () => setState(() => _voiceBarMode = !_voiceBarMode),
-                                onLongPressStart: (_) => _startVoiceHold(),
-                                onLongPressMoveUpdate: _updateVoiceDrag,
-                                onLongPressEnd: (_) => _finishVoiceHold(),
-                                onLongPressCancel: () => _finishVoiceHold(forceCancel: true),
-                                child: Container(
-                                  width: 36,
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () => _openCliDrawer(context, p, s),
+                                child: SizedBox(
+                                  width: 34,
                                   height: 36,
-                                  decoration: BoxDecoration(
-                                    color: (_voiceListening || _voiceBarMode)
-                                        ? p.accentSoft
-                                        : p.surface2,
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(
-                                      color: (_voiceListening || _voiceBarMode)
-                                          ? p.accent
-                                          : p.border,
-                                    ),
-                                  ),
                                   child: Icon(
-                                    _voiceBarMode
-                                        ? Icons.keyboard_alt_outlined
-                                        : Icons.mic_none_rounded,
-                                    size: 18,
-                                    color: (_voiceListening || _voiceBarMode)
-                                        ? p.accent
-                                        : p.text2,
+                                    Icons.add_circle_outline_rounded,
+                                    size: 25,
+                                    color: p.text2,
                                   ),
                                 ),
                               )
                             else
                               SizedBox(
-                                height: 36,
+                                height: 34,
                                 child: FilledButton(
                                   onPressed: _submitInput,
                                   style: FilledButton.styleFrom(
                                     backgroundColor: p.accent,
                                     foregroundColor: Colors.white,
-                                    padding: EdgeInsets.symmetric(horizontal: _commandMode ? 12 : 0),
-                                    minimumSize: const Size(36, 36),
+                                    padding: const EdgeInsets.symmetric(horizontal: 13),
+                                    minimumSize: const Size(0, 34),
                                     shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(10),
+                                      borderRadius: BorderRadius.circular(8),
                                     ),
                                   ),
-                                  child: _commandMode
-                                      ? const Text('运行', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600))
-                                      : const Icon(Icons.arrow_upward_rounded, size: 18),
+                                  child: Text(
+                                    _commandMode ? '运行' : '发送',
+                                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                                  ),
                                 ),
                               ),
                           ],
