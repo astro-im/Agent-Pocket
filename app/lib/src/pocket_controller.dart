@@ -237,12 +237,23 @@ class PocketController extends ChangeNotifier {
   bool get anyMachineUpdateAvailable => machines.any((m) => m.updateAvailable);
 
   Future<void> triggerConnectorUpdate(String nodeUid) async {
+    PairedMachine? target;
     for (final m in machines) {
       if (m.nodeUid == nodeUid) {
-        m.updating = true;
-        m.updateStatus = '已下发更新指令，正在拉取并重编桌面端 Connector…';
+        target = m;
+        break;
       }
     }
+    if (target == null) return;
+    if (target.connectorVersion.isEmpty) {
+      target.updating = false;
+      target.updateStatus =
+          '当前电脑运行的是旧版 Connector，暂不支持远程自更新。请点右侧「复制更新命令」在电脑终端执行一次，升级到 v0.2.0 后即可一键远程更新。';
+      notifyListeners();
+      return;
+    }
+    target.updating = true;
+    target.updateStatus = '已下发更新指令，正在电脑端增量更新（约 3~10 秒）…';
     notifyListeners();
     await _sdk.sendCustom(
       toUid: nodeUid,
@@ -252,6 +263,13 @@ class PocketController extends ChangeNotifier {
         'id': 'up_${DateTime.now().millisecondsSinceEpoch}',
       },
     );
+    Timer(const Duration(seconds: 30), () {
+      if (target != null && target.updating) {
+        target.updating = false;
+        target.updateStatus = '远程更新等待超时，请点「复制更新命令」在电脑终端手动执行。';
+        notifyListeners();
+      }
+    });
   }
 
   void _applyMachineMeta(String nodeUid, Map<String, dynamic> payload) {

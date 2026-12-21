@@ -959,8 +959,9 @@ for tc in d.get("tool_calls") or []:
         repo_dir = HomeDir() + "/workspace/Agent-Pocket";
       }
       auto r = RunCommand(
-          "git pull --ff-only && bash connector/scripts/install.sh",
-          repo_dir, 90000);
+          "git pull --ff-only && cmake --build connector/build --target agent-pocket -j 8 && "
+          "cp connector/build/agent-pocket \"$HOME/.local/bin/agent-pocket\"",
+          repo_dir, 45000);
       std::string msg = r.exit_code == 0
                             ? "桌面端 Connector 与插件已更新完成，请重启终端中的 agent-pocket up 生效"
                             : ("更新失败：" + Trim(r.stderr_text.empty() ? r.stdout_text : r.stderr_text));
