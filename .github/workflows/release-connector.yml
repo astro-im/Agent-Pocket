@@ -169,15 +169,13 @@ jobs:
               -DHANDSHAKE_GEN_DIR="${HGEN}" \
               -DCMAKE_WINDOWS_EXPORT_ALL_SYMBOLS=ON \
               -DCMAKE_CXX_FLAGS="-include system_error -include algorithm -include cstring -include cstdint -DNOMINMAX -DWIN32_LEAN_AND_MEAN" \
-              -DCMAKE_SHARED_LINKER_FLAGS="-lws2_32 -lcrypt32 -lbcrypt -Wl,--export-all-symbols"
+              -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--export-all-symbols" \
+              -DCMAKE_CXX_STANDARD_LIBRARIES="-lws2_32 -lcrypt32 -lbcrypt"
             cmake --build "${TMP_U}/im_net_sdk_build" --target im_net_sdk -j
 
             mkdir -p "${PREBUILT}/lib"
             cp -R "${TMP_U}/im_net_sdk/include" "${PREBUILT}/include"
-            cp "${TMP_U}/im_net_sdk_build/lib/libim_net_sdk.dll.a" "${PREBUILT}/lib/" 2>/dev/null || true
-            cp "${TMP_U}/im_net_sdk_build/lib/im_net_sdk.lib" "${PREBUILT}/lib/" 2>/dev/null || true
-            cp "${TMP_U}/im_net_sdk_build/lib/libim_net_sdk.dll" "${PREBUILT}/lib/im_net_sdk.dll" 2>/dev/null || \
-              cp "${TMP_U}/im_net_sdk_build/lib/im_net_sdk.dll" "${PREBUILT}/lib/im_net_sdk.dll"
+            cp "${TMP_U}/im_net_sdk_build/lib/"*im_net_sdk* "${PREBUILT}/lib/"
           else
             echo "::error::Missing secret: configure IM_NET_SDK_WINDOWS_URL or IM_NET_SDK_TOKEN."
             exit 1
@@ -194,7 +192,7 @@ jobs:
           cmake -G Ninja -S connector -B connector/build \
             -DCMAKE_BUILD_TYPE=Release \
             -DIM_NET_SDK_PREBUILT_DIR="${IM_NET_SDK_PREBUILT_DIR}" \
-            -DCMAKE_EXE_LINKER_FLAGS="-lws2_32"
+            -DCMAKE_CXX_STANDARD_LIBRARIES="-lws2_32"
           cmake --build connector/build --target agent-pocket -j
           ./connector/build/agent-pocket.exe selftest
 
@@ -204,7 +202,7 @@ jobs:
           STAGE="$(cygpath -u "${RUNNER_TEMP}")/pkg-windows-x64"
           mkdir -p "${STAGE}"
           cp connector/build/agent-pocket.exe "${STAGE}/"
-          cp "$(cygpath -u "${IM_NET_SDK_PREBUILT_DIR}")/lib/im_net_sdk.dll" "${STAGE}/" 2>/dev/null || true
+          cp "$(cygpath -u "${IM_NET_SDK_PREBUILT_DIR}")/lib/"*.dll "${STAGE}/" 2>/dev/null || true
           cp connector/build/*.dll "${STAGE}/" 2>/dev/null || true
           # Bundle required UCRT64 runtime DLLs so the zip is 100% standalone on any Windows PC
           for bin in "${STAGE}/agent-pocket.exe" "${STAGE}"/*.dll; do
