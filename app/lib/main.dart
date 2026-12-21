@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
+import 'src/app_l10n.dart';
 import 'src/pocket_controller.dart';
 
 void main() {
@@ -318,7 +319,69 @@ class _BrandPrimaryButton extends StatelessWidget {
   }
 }
 
-String _toolDisplayName(String toolId) {
+class _LanguageSwitchPill extends StatelessWidget {
+  final PocketController ctrl;
+  final _PocketPalette p;
+  const _LanguageSwitchPill({required this.ctrl, required this.p});
+
+  @override
+  Widget build(BuildContext context) {
+    final l = ctrl.l10n;
+    return PopupMenuButton<AppLocaleMode>(
+      tooltip: l.t('切换语言', 'Switch language'),
+      color: p.sheetBg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: p.border),
+      ),
+      onSelected: (mode) => ctrl.setLocaleMode(mode),
+      itemBuilder: (_) => AppLocaleMode.values.map((m) {
+        final selected = ctrl.localeMode == m;
+        return PopupMenuItem<AppLocaleMode>(
+          value: m,
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  l.modeDisplayName(m),
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                    color: selected ? p.accent : p.text,
+                  ),
+                ),
+              ),
+              if (selected) Icon(Icons.check_rounded, size: 16, color: p.accent),
+            ],
+          ),
+        );
+      }).toList(),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: p.surface,
+          borderRadius: BorderRadius.circular(99),
+          border: Border.all(color: p.border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.language_rounded, size: 15, color: p.accent),
+            const SizedBox(width: 5),
+            Text(
+              l.modeShortLabel,
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: p.text2),
+            ),
+            const SizedBox(width: 2),
+            Icon(Icons.keyboard_arrow_down_rounded, size: 14, color: p.text3),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+String _toolDisplayName(String toolId, [AppL10n? l]) {
   switch (toolId) {
     case 'antigravity':
       return 'Antigravity';
@@ -329,7 +392,7 @@ String _toolDisplayName(String toolId) {
     case 'cursor':
       return 'Cursor';
     case 'pocket':
-      return '托管线程';
+      return l?.t('托管线程', 'Managed Thread') ?? '托管线程';
     default:
       return toolId;
   }
@@ -385,6 +448,7 @@ class _AgentPocketAppState extends State<AgentPocketApp> {
       animation: _ctrl,
       builder: (context, _) {
         final p = _PocketPalette.of(_ctrl.isDarkMode);
+        final l = _ctrl.l10n;
         Widget home;
         if (_ctrl.initializing) {
           home = Scaffold(
@@ -396,9 +460,9 @@ class _AgentPocketAppState extends State<AgentPocketApp> {
                   _BrandLogoMark(size: 72, p: p, glow: true),
                   const SizedBox(height: 10),
                   Text(
-                    'Agent-Pocket',
+                    l.appName,
                     style: TextStyle(
-                      fontSize: 18,
+                      fontSize: 19,
                       fontWeight: FontWeight.w700,
                       letterSpacing: -0.3,
                       color: p.text,
@@ -422,7 +486,7 @@ class _AgentPocketAppState extends State<AgentPocketApp> {
           home = _HomeShell(ctrl: _ctrl, p: p);
         }
         return MaterialApp(
-          title: 'Agent-Pocket',
+          title: l.appName,
           debugShowCheckedModeBanner: false,
           theme: _buildTheme(p),
           home: home,
@@ -461,166 +525,192 @@ class _AuthPageState extends State<_AuthPage> {
   Widget build(BuildContext context) {
     final c = widget.ctrl;
     final p = widget.p;
+    final l = c.l10n;
     return Scaffold(
       body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(24, 40, 24, 24),
-              children: [
-                Center(
-                  child: _BrandLogoMark(size: 76, p: p, glow: true),
-                ),
-                const SizedBox(height: 8),
-                Center(
-                  child: Text(
-                    'Agent-Pocket',
-                    style: TextStyle(
-                      fontSize: 24,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -0.4,
-                      color: p.text,
+        child: Stack(
+          children: [
+            Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(24, 52, 24, 24),
+                  children: [
+                    Center(
+                      child: _BrandLogoMark(size: 76, p: p, glow: true),
                     ),
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Center(
-                  child: Text(
-                    '口袋里的 AI 编程助手控制台 · iPhone / iPad 多端同步',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 13, color: p.text2),
-                  ),
-                ),
-                const SizedBox(height: 24),
-                Container(
-                  padding: const EdgeInsets.all(4),
-                  decoration: BoxDecoration(
-                    color: p.surface,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: p.border),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: GestureDetector(
-                          onTap: () => setState(() => _isRegister = false),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(vertical: 9),
-                            decoration: BoxDecoration(
-                              color: !_isRegister ? p.surface2 : Colors.transparent,
-                              borderRadius: BorderRadius.circular(9),
-                            ),
-                            child: Center(
-                              child: Text(
-                                '登录',
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: !_isRegister ? FontWeight.w600 : FontWeight.w400,
-                                  color: !_isRegister ? p.text : p.text3,
+                    const SizedBox(height: 8),
+                    Center(
+                      child: Text(
+                        l.appName,
+                        style: TextStyle(
+                          fontSize: 25,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -0.4,
+                          color: p.text,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Center(
+                      child: Text(
+                        l.t(
+                          '把电脑上的 AI 助手装进兜里 · iPhone / iPad 多端同步',
+                          'Your desktop AI agents in your pocket · iPhone & iPad sync',
+                        ),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 13, color: p.text2),
+                      ),
+                    ),
+                    const SizedBox(height: 24),
+                    Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: p.surface,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: p.border),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: GestureDetector(
+                              onTap: () => setState(() => _isRegister = false),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(vertical: 9),
+                                decoration: BoxDecoration(
+                                  color: !_isRegister ? p.surface2 : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(9),
+                                ),
+                                child: Center(
+                                  child: Text(
+                                    l.t('登录', 'Sign In'),
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: !_isRegister ? FontWeight.w600 : FontWeight.w400,
+                                      color: !_isRegister ? p.text : p.text3,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                      ),
-                      Expanded(
-                        child: GestureDetector(
-                          onTap: () => setState(() => _isRegister = true),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(vertical: 9),
-                            decoration: BoxDecoration(
-                              color: _isRegister ? p.surface2 : Colors.transparent,
-                              borderRadius: BorderRadius.circular(9),
-                            ),
-                            child: Center(
-                              child: Text(
-                                '注册新账号',
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: _isRegister ? FontWeight.w600 : FontWeight.w400,
-                                  color: _isRegister ? p.text : p.text3,
+                          Expanded(
+                            child: GestureDetector(
+                              onTap: () => setState(() => _isRegister = true),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(vertical: 9),
+                                decoration: BoxDecoration(
+                                  color: _isRegister ? p.surface2 : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(9),
+                                ),
+                                child: Center(
+                                  child: Text(
+                                    l.t('注册新账号', 'Create Account'),
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: _isRegister ? FontWeight.w600 : FontWeight.w400,
+                                      color: _isRegister ? p.text : p.text3,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
                           ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    TextField(
+                      controller: _accCtrl,
+                      autocorrect: false,
+                      style: TextStyle(color: p.text, fontSize: 14.5),
+                      decoration: InputDecoration(
+                        labelText: l.t('账号（用户名或邮箱）', 'Account (username or email)'),
+                        labelStyle: TextStyle(color: p.text2, fontSize: 13),
+                        filled: true,
+                        fillColor: p.surface,
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: p.border),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: p.accent),
                         ),
                       ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _pwdCtrl,
+                      obscureText: true,
+                      style: TextStyle(color: p.text, fontSize: 14.5),
+                      decoration: InputDecoration(
+                        labelText: l.t('密码', 'Password'),
+                        labelStyle: TextStyle(color: p.text2, fontSize: 13),
+                        filled: true,
+                        fillColor: p.surface,
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: p.border),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: p.accent),
+                        ),
+                      ),
+                    ),
+                    if (c.authError.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Text(c.authError, style: TextStyle(fontSize: 12.5, color: p.danger)),
                     ],
-                  ),
-                ),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: _accCtrl,
-                  autocorrect: false,
-                  style: TextStyle(color: p.text, fontSize: 14.5),
-                  decoration: InputDecoration(
-                    labelText: '账号（用户名或邮箱）',
-                    labelStyle: TextStyle(color: p.text2, fontSize: 13),
-                    filled: true,
-                    fillColor: p.surface,
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: p.border),
+                    const SizedBox(height: 16),
+                    _BrandPrimaryButton(
+                      p: p,
+                      onPressed: (!c.sdkInitialized || c.busy)
+                          ? null
+                          : () {
+                              if (_isRegister) {
+                                c.registerWithAccount(_accCtrl.text, _pwdCtrl.text);
+                              } else {
+                                c.signInWithAccount(_accCtrl.text, _pwdCtrl.text);
+                              }
+                            },
+                      child: Text(
+                        c.busy
+                            ? l.t('连接中...', 'Connecting...')
+                            : (_isRegister
+                                ? l.t('注册并登录', 'Sign Up & Sign In')
+                                : l.t('登录', 'Sign In')),
+                      ),
                     ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: p.accent),
+                    const SizedBox(height: 18),
+                    Center(
+                      child: Text(
+                        (!c.sdkInitialized && c.statusBanner.isNotEmpty)
+                            ? c.statusBanner
+                            : (c.sdkVersion.isNotEmpty
+                                ? l.t(
+                                    'Astro IM 中转通道 · im_net_sdk ${c.sdkVersion}',
+                                    'Astro IM Relay · im_net_sdk ${c.sdkVersion}',
+                                  )
+                                : c.statusBanner),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: !c.sdkInitialized ? p.warning : p.text3,
+                        ),
+                      ),
                     ),
-                  ),
+                  ],
                 ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _pwdCtrl,
-                  obscureText: true,
-                  style: TextStyle(color: p.text, fontSize: 14.5),
-                  decoration: InputDecoration(
-                    labelText: '密码',
-                    labelStyle: TextStyle(color: p.text2, fontSize: 13),
-                    filled: true,
-                    fillColor: p.surface,
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: p.border),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: p.accent),
-                    ),
-                  ),
-                ),
-                if (c.authError.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  Text(c.authError, style: TextStyle(fontSize: 12.5, color: p.danger)),
-                ],
-                const SizedBox(height: 16),
-                _BrandPrimaryButton(
-                  p: p,
-                  onPressed: (!c.sdkInitialized || c.busy)
-                      ? null
-                      : () {
-                          if (_isRegister) {
-                            c.registerWithAccount(_accCtrl.text, _pwdCtrl.text);
-                          } else {
-                            c.signInWithAccount(_accCtrl.text, _pwdCtrl.text);
-                          }
-                        },
-                  child: Text(
-                    c.busy ? '连接中...' : (_isRegister ? '注册并登录' : '登录'),
-                  ),
-                ),
-                const SizedBox(height: 18),
-                Center(
-                  child: Text(
-                    c.sdkVersion.isNotEmpty
-                        ? 'Astro IM 中转通道 · im_net_sdk ${c.sdkVersion}'
-                        : c.statusBanner,
-                    style: TextStyle(fontSize: 11.5, color: p.text3),
-                  ),
-                ),
-              ],
+              ),
             ),
-          ),
+            Positioned(
+              top: 10,
+              right: 16,
+              child: _LanguageSwitchPill(ctrl: c, p: p),
+            ),
+          ],
         ),
       ),
     );
@@ -665,14 +755,20 @@ class _ConnectPageState extends State<_ConnectPage> {
   Widget build(BuildContext context) {
     final c = widget.ctrl;
     final p = widget.p;
+    final l = c.l10n;
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 16,
-        title: Text('会话', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600, color: p.text)),
+        title: Text(
+          l.t('会话', 'Sessions'),
+          style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600, color: p.text),
+        ),
         actions: [
+          Center(child: _LanguageSwitchPill(ctrl: c, p: p)),
+          const SizedBox(width: 4),
           TextButton(
             onPressed: () => c.signOut(),
-            child: Text('切换账号', style: TextStyle(fontSize: 13, color: p.text2)),
+            child: Text(l.t('切换账号', 'Switch'), style: TextStyle(fontSize: 13, color: p.text2)),
           ),
         ],
       ),
@@ -693,12 +789,15 @@ class _ConnectPageState extends State<_ConnectPage> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            '连接电脑',
+                            l.t('连接电脑', 'Connect Computer'),
                             style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: p.text),
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            '发给电脑上的 Agent 自动安装，粘贴配对码即可',
+                            l.t(
+                              '发给电脑上的 Agent 自动安装，粘贴配对码即可',
+                              'Send to your desktop Agent to install, then paste the pairing code',
+                            ),
                             style: TextStyle(fontSize: 12.5, height: 1.35, color: p.text2),
                           ),
                         ],
@@ -721,13 +820,14 @@ class _ConnectPageState extends State<_ConnectPage> {
                     children: [
                       Row(
                         children: [
-                          Text(
-                            '发给电脑上的 Agent · 一句话安装',
-                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: p.text2),
+                          Expanded(
+                            child: Text(
+                              l.t('发给电脑上的 Agent · 一句话安装', 'Send to Desktop Agent · One-line setup'),
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: p.text2),
+                            ),
                           ),
-                          const Spacer(),
                           GestureDetector(
-                            onTap: () => _copy(_kInstallAgentPrompt, '一句话安装指令'),
+                            onTap: () => _copy(_kInstallAgentPrompt, l.t('一句话安装指令', 'install prompt')),
                             child: Container(
                               padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                               decoration: BoxDecoration(
@@ -740,7 +840,7 @@ class _ConnectPageState extends State<_ConnectPage> {
                                 children: [
                                   Icon(Icons.copy_rounded, size: 13, color: p.text2),
                                   const SizedBox(width: 4),
-                                  Text('复制', style: TextStyle(fontSize: 11.5, color: p.text)),
+                                  Text(l.t('复制', 'Copy'), style: TextStyle(fontSize: 11.5, color: p.text)),
                                 ],
                               ),
                             ),
@@ -769,7 +869,7 @@ class _ConnectPageState extends State<_ConnectPage> {
                           child: Row(
                             children: [
                               Text(
-                                '或者在电脑终端运行单行命令',
+                                l.t('或者在电脑终端运行单行命令', 'Or run a one-line command in terminal'),
                                 style: TextStyle(fontSize: 12, color: p.text3),
                               ),
                               const Spacer(),
@@ -788,14 +888,14 @@ class _ConnectPageState extends State<_ConnectPage> {
                           label: 'macOS / Linux',
                           command: _kInstallCliUnix,
                           p: p,
-                          onCopy: () => _copy(_kInstallCliUnix, 'macOS / Linux 命令'),
+                          onCopy: () => _copy(_kInstallCliUnix, l.t('macOS / Linux 命令', 'macOS / Linux command')),
                         ),
                         const SizedBox(height: 6),
                         _CliCommandBox(
                           label: 'Windows (PowerShell)',
                           command: _kInstallCliWindows,
                           p: p,
-                          onCopy: () => _copy(_kInstallCliWindows, 'Windows PowerShell 命令'),
+                          onCopy: () => _copy(_kInstallCliWindows, l.t('Windows PowerShell 命令', 'Windows PowerShell command')),
                         ),
                       ],
                     ],
@@ -813,11 +913,11 @@ class _ConnectPageState extends State<_ConnectPage> {
                   ),
                   child: Column(
                     children: [
-                      _StepRow(num: '1', text: '复制上方指令发给电脑上的 Agent', p: p),
+                      _StepRow(num: '1', text: l.t('复制上方指令发给电脑上的 Agent', 'Copy the prompt above to your desktop Agent'), p: p),
                       const SizedBox(height: 6),
-                      _StepRow(num: '2', text: '等待它返回设备配对码', p: p),
+                      _StepRow(num: '2', text: l.t('等待它返回设备配对码', 'Wait for the device pairing code'), p: p),
                       const SizedBox(height: 6),
-                      _StepRow(num: '3', text: '粘贴到下方完成连接', p: p),
+                      _StepRow(num: '3', text: l.t('粘贴到下方完成连接', 'Paste below to finish pairing'), p: p),
                     ],
                   ),
                 ),
@@ -829,7 +929,7 @@ class _ConnectPageState extends State<_ConnectPage> {
                   textCapitalization: TextCapitalization.characters,
                   style: TextStyle(color: p.text, fontFamily: 'Menlo', fontSize: 14.5),
                   decoration: InputDecoration(
-                    hintText: '输入配对码，例如 WU2XSR4A-R4BG5N',
+                    hintText: l.t('输入配对码，例如 WU2XSR4A-R4BG5N', 'Pairing code, e.g. WU2XSR4A-R4BG5N'),
                     hintStyle: TextStyle(color: p.text3, fontSize: 13),
                     filled: true,
                     fillColor: p.surface,
@@ -911,7 +1011,7 @@ class _ConnectPageState extends State<_ConnectPage> {
                           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         ),
-                        child: const Text('取消'),
+                        child: Text(l.t('取消', 'Cancel')),
                       ),
                       const SizedBox(width: 10),
                     ],
@@ -923,11 +1023,11 @@ class _ConnectPageState extends State<_ConnectPage> {
                             : () => c.pairWithCode(_codeCtrl.text),
                         child: Text(
                           c.busy
-                              ? '连接中…'
+                              ? l.t('连接中…', 'Connecting…')
                               : ((c.pairState == PairState.timeout ||
                                       c.pairState == PairState.failed)
-                                  ? '重新连接'
-                                  : '确认连接电脑'),
+                                  ? l.t('重新连接', 'Retry')
+                                  : l.t('确认连接电脑', 'Connect Computer')),
                         ),
                       ),
                     ),
@@ -936,7 +1036,7 @@ class _ConnectPageState extends State<_ConnectPage> {
                 const SizedBox(height: 12),
                 Center(
                   child: Text(
-                    '${c.statusBanner} · 账号 ${c.accountName.isEmpty ? c.phoneUid : c.accountName}',
+                    '${c.statusBanner} · ${l.t("账号", "Account")} ${c.accountName.isEmpty ? c.phoneUid : c.accountName}',
                     style: TextStyle(fontSize: 11.5, color: p.text3),
                   ),
                 ),
@@ -1051,6 +1151,7 @@ class _HomeShellState extends State<_HomeShell> {
   Widget build(BuildContext context) {
     final c = widget.ctrl;
     final p = widget.p;
+    final l = c.l10n;
     final isWide = MediaQuery.of(context).size.width >= 768;
 
     return Scaffold(
@@ -1061,7 +1162,7 @@ class _HomeShellState extends State<_HomeShell> {
             _BrandLogoMark(size: 26, p: p),
             const SizedBox(width: 9),
             Text(
-              _tab == 0 ? '会话' : '设置',
+              _tab == 0 ? l.t('会话', 'Sessions') : l.t('设置', 'Settings'),
               style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, letterSpacing: -0.3, color: p.text),
             ),
             if (_tab == 0) ...[
@@ -1190,7 +1291,7 @@ class _HomeShellState extends State<_HomeShell> {
                                   _BrandLogoMark(size: 60, p: p, glow: true),
                                   const SizedBox(height: 8),
                                   Text(
-                                    'Agent-Pocket',
+                                    l.appName,
                                     style: TextStyle(
                                       fontSize: 16,
                                       fontWeight: FontWeight.w600,
@@ -1199,7 +1300,7 @@ class _HomeShellState extends State<_HomeShell> {
                                   ),
                                   const SizedBox(height: 6),
                                   Text(
-                                    '在左侧选择一个会话，或点右上角 + 新建',
+                                    l.t('在左侧选择一个会话，或点右上角 + 新建', 'Select a session on the left, or tap + to start one'),
                                     style: TextStyle(fontSize: 13.5, color: p.text3),
                                   ),
                                 ],
@@ -1223,7 +1324,7 @@ class _HomeShellState extends State<_HomeShell> {
               children: [
                 _BottomTabButton(
                   icon: _tab == 0 ? Icons.chat_bubble_rounded : Icons.chat_bubble_outline_rounded,
-                  label: '会话',
+                  label: l.t('会话', 'Sessions'),
                   selected: _tab == 0,
                   badgeCount: c.totalUnread,
                   p: p,
@@ -1231,7 +1332,7 @@ class _HomeShellState extends State<_HomeShell> {
                 ),
                 _BottomTabButton(
                   icon: _tab == 1 ? Icons.tune_rounded : Icons.tune_outlined,
-                  label: '设置',
+                  label: l.t('设置', 'Settings'),
                   selected: _tab == 1,
                   badgeCount: c.anyMachineUpdateAvailable ? 1 : 0,
                   p: p,
@@ -1272,7 +1373,7 @@ class _HomeShellState extends State<_HomeShell> {
               const SizedBox(height: 12),
               Row(
                 children: [
-                  Text('按电脑筛选', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: p.text)),
+                  Text(c.l10n.t('按电脑筛选', 'Filter by Computer'), style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: p.text)),
                   const Spacer(),
                   TextButton.icon(
                     onPressed: () {
@@ -1280,7 +1381,7 @@ class _HomeShellState extends State<_HomeShell> {
                       _showAddMachineDialog(context, c, p);
                     },
                     icon: Icon(Icons.add_rounded, size: 16, color: p.accent),
-                    label: Text('添加电脑', style: TextStyle(fontSize: 13, color: p.accent)),
+                    label: Text(c.l10n.t('添加电脑', 'Add Computer'), style: TextStyle(fontSize: 13, color: p.accent)),
                   ),
                 ],
               ),
@@ -1295,7 +1396,7 @@ class _HomeShellState extends State<_HomeShell> {
                   color: c.selectedMachineFilter == 'all' ? p.accent : p.text2,
                 ),
                 title: Text(
-                  '全部电脑（${c.machines.length}）',
+                  c.l10n.t('全部电脑（${c.machines.length}）', 'All Computers (${c.machines.length})'),
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: c.selectedMachineFilter == 'all' ? FontWeight.w600 : FontWeight.w400,
@@ -1431,12 +1532,12 @@ class _HomeShellState extends State<_HomeShell> {
                     ),
                   ),
                   const SizedBox(height: 14),
-                  Text('新建会话', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: p.text)),
+                  Text(c.l10n.t('新建会话', 'New Session'), style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: p.text)),
                   const SizedBox(height: 14),
 
                   // 1. 选择电脑 (Machine selector matching Demo)
                   Text(
-                    '1. 选择电脑（${c.machines.length}）',
+                    c.l10n.t('1. 选择电脑（${c.machines.length}）', '1. Select Computer (${c.machines.length})'),
                     style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: p.text2),
                   ),
                   const SizedBox(height: 8),
@@ -1518,7 +1619,7 @@ class _HomeShellState extends State<_HomeShell> {
                   const SizedBox(height: 16),
 
                   // 2. 选择工具
-                  Text('2. 选择工具', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: p.text2)),
+                  Text(c.l10n.t('2. 选择工具', '2. Select Tool'), style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: p.text2)),
                   const SizedBox(height: 8),
                   Wrap(
                     spacing: 8,
@@ -1587,7 +1688,7 @@ class _HomeShellState extends State<_HomeShell> {
                   Row(
                     children: [
                       Text(
-                        '3. 工区与工作目录',
+                        c.l10n.t('3. 工区与工作目录', '3. Workspace & Directory'),
                         style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: p.text2),
                       ),
                       const Spacer(),
@@ -1779,8 +1880,8 @@ class _HomeShellState extends State<_HomeShell> {
                     minLines: 2,
                     style: TextStyle(fontSize: 14, color: p.text),
                     decoration: InputDecoration(
-                      labelText: '首条任务',
-                      hintText: '例如：帮我看一下当前分支改动并总结',
+                      labelText: c.l10n.t('首条任务', 'First Prompt'),
+                      hintText: c.l10n.t('例如：帮我看一下当前分支改动并总结', 'e.g. Review my current branch changes and summarize'),
                       labelStyle: TextStyle(color: p.text2, fontSize: 13),
                       hintStyle: TextStyle(color: p.text3, fontSize: 13),
                       filled: true,
@@ -1815,7 +1916,7 @@ class _HomeShellState extends State<_HomeShell> {
                         );
                       }
                     },
-                    child: const Text('开始会话'),
+                    child: Text(c.l10n.t('开始会话', 'Start Session')),
                   ),
                 ],
               ),
@@ -2362,6 +2463,7 @@ class _SessionsTabState extends State<_SessionsTab> {
   Widget build(BuildContext context) {
     final ctrl = widget.ctrl;
     final p = widget.p;
+    final l = ctrl.l10n;
     final machineSessions = ctrl.sessionsForSelectedMachine;
     final filtered = _selectedTool == 'all'
         ? machineSessions
@@ -2381,7 +2483,7 @@ class _SessionsTabState extends State<_SessionsTab> {
             scrollDirection: Axis.horizontal,
             children: [
               _FilterPill(
-                label: '全部',
+                label: l.t('全部', 'All'),
                 count: machineSessions.length,
                 selected: _selectedTool == 'all',
                 p: p,
@@ -2431,14 +2533,16 @@ class _SessionsTabState extends State<_SessionsTab> {
                       const SizedBox(height: 8),
                       Center(
                         child: Text(
-                          ctrl.syncing ? '正在同步电脑上的会话列表…' : '还没有会话',
+                          ctrl.syncing
+                              ? l.t('正在同步电脑上的会话列表…', 'Syncing sessions from computer…')
+                              : l.t('还没有会话', 'No Sessions Yet'),
                           style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600, color: p.text),
                         ),
                       ),
                       const SizedBox(height: 6),
                       Center(
                         child: Text(
-                          '点右上角 + 开一个新会话，或下拉刷新同步电脑记录',
+                          l.t('点右上角 + 开一个新会话，或下拉刷新同步电脑记录', 'Tap + to start a session, or pull down to sync'),
                           style: TextStyle(fontSize: 13, color: p.text3),
                         ),
                       ),
@@ -2448,9 +2552,9 @@ class _SessionsTabState extends State<_SessionsTab> {
                     physics: const AlwaysScrollableScrollPhysics(),
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
                     children: [
-                      // Section 1: 需要你 (Demo need-card)
+                      // Section 1: 需要你
                       if (needList.isNotEmpty) ...[
-                        _SectionHead(title: '需要你', count: needList.length, p: p),
+                        _SectionHead(title: l.t('需要你', 'Needs You'), count: needList.length, p: p),
                         const SizedBox(height: 8),
                         for (final s in needList) ...[
                           _NeedCard(
@@ -2465,7 +2569,7 @@ class _SessionsTabState extends State<_SessionsTab> {
 
                       // Section 2: 进行中
                       if (runningList.isNotEmpty) ...[
-                        _SectionHead(title: '进行中', count: runningList.length, p: p),
+                        _SectionHead(title: l.t('进行中', 'Running'), count: runningList.length, p: p),
                         const SizedBox(height: 8),
                         for (final s in runningList) ...[
                           _SessionCard(
@@ -2483,7 +2587,7 @@ class _SessionsTabState extends State<_SessionsTab> {
 
                       // Section 3: 最近
                       if (recentList.isNotEmpty) ...[
-                        _SectionHead(title: '最近', count: recentList.length, p: p),
+                        _SectionHead(title: l.t('最近', 'Recent'), count: recentList.length, p: p),
                         const SizedBox(height: 8),
                         for (final s in recentList) ...[
                           _SessionCard(
@@ -3525,6 +3629,7 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
       builder: (context, _) {
         final s = widget.ctrl.activeSession;
         final p = _PocketPalette.of(widget.ctrl.isDarkMode);
+        final l = widget.ctrl.l10n;
         if (s == null) return Scaffold(backgroundColor: p.bg);
 
         final tailLen = s.messages.isEmpty ? 0 : s.messages.last.text.length;
@@ -3541,8 +3646,8 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
         }
 
         final statusText = s.hasUnansweredQuestion
-            ? '等待选择'
-            : (s.running ? '进行中' : '已完成');
+            ? l.t('等待选择', 'Needs input')
+            : (s.running ? l.t('进行中', 'Running') : l.t('已完成', 'Done'));
         final statusColor = s.hasUnansweredQuestion
             ? p.warning
             : (s.running ? p.accent : p.success);
@@ -3613,11 +3718,11 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
               itemBuilder: (_) => [
                 PopupMenuItem(
                   value: 'rename',
-                  child: Text('重命名', style: TextStyle(color: p.text, fontSize: 14)),
+                  child: Text(l.t('重命名', 'Rename'), style: TextStyle(color: p.text, fontSize: 14)),
                 ),
                 PopupMenuItem(
                   value: 'delete',
-                  child: Text('删除会话', style: TextStyle(color: p.danger, fontSize: 14)),
+                  child: Text(l.t('删除会话', 'Delete Session'), style: TextStyle(color: p.danger, fontSize: 14)),
                 ),
               ],
             ),
@@ -3648,7 +3753,9 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                     child: s.messages.isEmpty
                         ? Center(
                             child: Text(
-                              s.loadingHistory ? '正在从电脑读取历史对话…' : '暂无消息，在下方输入即可继续任务',
+                              s.loadingHistory
+                                  ? l.t('正在从电脑读取历史对话…', 'Loading history from computer…')
+                                  : l.t('暂无消息，在下方输入即可继续任务', 'No messages yet. Type below to continue.'),
                               style: TextStyle(fontSize: 13.5, color: p.text3),
                             ),
                           )
@@ -3768,7 +3875,9 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                                               borderRadius: BorderRadius.circular(8),
                                             ),
                                             child: Text(
-                                              _voiceListening ? '松开 结束' : '按住 说话',
+                                              _voiceListening
+                                                  ? l.t('松开 结束', 'Release to finish')
+                                                  : l.t('按住 说话', 'Hold to talk'),
                                               style: TextStyle(
                                                 fontSize: 14,
                                                 fontWeight: FontWeight.w500,
@@ -3800,8 +3909,8 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                                                   ),
                                                   decoration: InputDecoration(
                                                     hintText: _commandMode
-                                                        ? '输入单次命令…'
-                                                        : '发消息…',
+                                                        ? l.t('输入单次命令…', 'Enter a one-off command…')
+                                                        : l.t('发消息…', 'Message…'),
                                                     hintStyle: TextStyle(fontSize: 14, color: p.text3),
                                                     isDense: true,
                                                     border: InputBorder.none,
@@ -3857,7 +3966,7 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                                         ),
                                       ),
                                       child: Text(
-                                        _commandMode ? '运行' : '发送',
+                                        _commandMode ? l.t('运行', 'Run') : l.t('发送', 'Send'),
                                         style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                                       ),
                                     ),
@@ -3880,6 +3989,7 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                 zone: _voiceZone,
                 soundLevel: _voiceLevel,
                 speechUnavailable: _speechUnavailable,
+                l10n: l,
               ),
           ],
         );
@@ -4197,6 +4307,7 @@ class _SettingsTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l = ctrl.l10n;
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -4217,7 +4328,7 @@ class _SettingsTab extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Agent-Pocket',
+                      l.appNameBilingual,
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.w700,
@@ -4228,8 +4339,11 @@ class _SettingsTab extends StatelessWidget {
                     const SizedBox(height: 2),
                     Text(
                       ctrl.sdkVersion.isNotEmpty
-                          ? 'Astro IM 中转 · im_net_sdk ${ctrl.sdkVersion}'
-                          : '随时随地控制电脑上的 AI 编程助手',
+                          ? l.t(
+                              'Astro IM 中转 · im_net_sdk ${ctrl.sdkVersion}',
+                              'Astro IM Relay · im_net_sdk ${ctrl.sdkVersion}',
+                            )
+                          : l.t('随时随地控制电脑上的 AI 助手', 'Control your desktop AI agents anywhere'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 12, color: p.text3),
@@ -4253,7 +4367,7 @@ class _SettingsTab extends StatelessWidget {
                     ),
                     const SizedBox(width: 5),
                     Text(
-                      '已连接',
+                      l.t('已连接', 'Online'),
                       style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: p.success),
                     ),
                   ],
@@ -4267,7 +4381,10 @@ class _SettingsTab extends StatelessWidget {
         // Account card (multi-device)
         Padding(
           padding: const EdgeInsets.only(left: 4, bottom: 8),
-          child: Text('当前账号（多端同步）', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.text2)),
+          child: Text(
+            l.t('当前账号（多端同步）', 'Account (Multi-device Sync)'),
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.text2),
+          ),
         ),
         Container(
           padding: const EdgeInsets.all(14),
@@ -4293,7 +4410,7 @@ class _SettingsTab extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      ctrl.accountName.isEmpty ? '本机账号' : ctrl.accountName,
+                      ctrl.accountName.isEmpty ? l.t('本机账号', 'Local Account') : ctrl.accountName,
                       style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: p.text),
                     ),
                     const SizedBox(height: 2),
@@ -4306,7 +4423,7 @@ class _SettingsTab extends StatelessWidget {
               ),
               TextButton(
                 onPressed: () => ctrl.signOut(),
-                child: Text('退出登录', style: TextStyle(fontSize: 13, color: p.accent)),
+                child: Text(l.t('退出登录', 'Sign Out'), style: TextStyle(fontSize: 13, color: p.accent)),
               ),
             ],
           ),
@@ -4319,7 +4436,7 @@ class _SettingsTab extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(left: 4, bottom: 8),
               child: Text(
-                '我的电脑（${ctrl.machines.length}）',
+                l.t('我的电脑（${ctrl.machines.length}）', 'My Computers (${ctrl.machines.length})'),
                 style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.text2),
               ),
             ),
@@ -4329,19 +4446,20 @@ class _SettingsTab extends StatelessWidget {
               child: Padding(
                 padding: const EdgeInsets.only(right: 4, bottom: 8),
                 child: Text(
-                  '+ 添加电脑',
+                  l.t('+ 添加电脑', '+ Add Computer'),
                   style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.accent),
                 ),
               ),
             ),
           ],
         ),
-        Container(
-          decoration: BoxDecoration(
-            color: p.surface,
+        Material(
+          color: p.surface,
+          shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: p.border),
+            side: BorderSide(color: p.border),
           ),
+          clipBehavior: Clip.antiAlias,
           child: Column(
             children: [
               for (int i = 0; i < ctrl.machines.length; i++) ...[
@@ -4350,7 +4468,7 @@ class _SettingsTab extends StatelessWidget {
                   final m = ctrl.machines[i];
                   final isCurrent = m.nodeUid == ctrl.pairedNodeUid;
                   final verText = m.connectorVersion.isEmpty
-                      ? '旧版 Connector'
+                      ? l.t('旧版 Connector', 'Legacy Connector')
                       : 'v${m.connectorVersion}${m.connectorCommit.isNotEmpty ? " · ${m.connectorCommit}" : ""}';
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -4393,7 +4511,7 @@ class _SettingsTab extends StatelessWidget {
                                   borderRadius: BorderRadius.circular(6),
                                 ),
                                 child: Text(
-                                  '有更新',
+                                  l.t('有更新', 'Update'),
                                   style: TextStyle(
                                     fontSize: 10.5,
                                     fontWeight: FontWeight.w600,
@@ -4405,12 +4523,12 @@ class _SettingsTab extends StatelessWidget {
                           ],
                         ),
                         subtitle: Text(
-                          '${m.os.isNotEmpty ? "${m.os} · " : ""}$verText · 端点 ${m.nodeUid}',
+                          '${m.os.isNotEmpty ? "${m.os} · " : ""}$verText · ${l.t("端点", "Node")} ${m.nodeUid}',
                           style: TextStyle(fontSize: 11.5, color: p.text3),
                         ),
                         trailing: isCurrent
                             ? Icon(Icons.check_circle_rounded, size: 18, color: p.accent)
-                            : Text('切换', style: TextStyle(fontSize: 12, color: p.text2)),
+                            : Text(l.t('切换', 'Switch'), style: TextStyle(fontSize: 12, color: p.text2)),
                       ),
                       if (m.updateAvailable || m.updateStatus.isNotEmpty)
                         Padding(
@@ -4511,7 +4629,10 @@ class _SettingsTab extends StatelessWidget {
         if (ctrl.tools.isNotEmpty) ...[
           Padding(
             padding: const EdgeInsets.only(left: 4, bottom: 8),
-            child: Text('本机工具体检', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.text2)),
+            child: Text(
+              l.t('本机工具体检', 'Desktop Tools'),
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.text2),
+            ),
           ),
           Container(
             decoration: BoxDecoration(
@@ -4531,33 +4652,100 @@ class _SettingsTab extends StatelessWidget {
           const SizedBox(height: 16),
         ],
 
-        // Appearance & Notifications
+        // Appearance, Language & Notifications
         Padding(
           padding: const EdgeInsets.only(left: 4, bottom: 8),
-          child: Text('通知与外观', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.text2)),
-        ),
-        Container(
-          decoration: BoxDecoration(
-            color: p.surface,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: p.border),
+          child: Text(
+            l.t('通知、语言与外观', 'Notifications, Language & Appearance'),
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.text2),
           ),
+        ),
+        Material(
+          color: p.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(color: p.border),
+          ),
+          clipBehavior: Clip.antiAlias,
           child: Column(
             children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.language_rounded, size: 17, color: p.accent),
+                        const SizedBox(width: 7),
+                        Text(
+                          l.t('界面语言', 'Language'),
+                          style: TextStyle(fontSize: 14, color: p.text),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.all(3),
+                      decoration: BoxDecoration(
+                        color: p.surface2,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: p.border),
+                      ),
+                      child: Row(
+                        children: AppLocaleMode.values.map((m) {
+                          final sel = ctrl.localeMode == m;
+                          return Expanded(
+                            child: GestureDetector(
+                              onTap: () => ctrl.setLocaleMode(m),
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 140),
+                                padding: const EdgeInsets.symmetric(vertical: 7),
+                                decoration: BoxDecoration(
+                                  color: sel ? p.surface : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(7),
+                                  border: sel ? Border.all(color: p.accent.withValues(alpha: 0.45)) : null,
+                                ),
+                                child: Center(
+                                  child: Text(
+                                    l.modeDisplayName(m),
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: sel ? FontWeight.w600 : FontWeight.w400,
+                                      color: sel ? p.accent : p.text2,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Divider(height: 1, color: p.border),
               SwitchListTile(
                 value: ctrl.notifyBannerEnabled,
                 onChanged: (_) => ctrl.toggleNotifyBanner(),
                 activeThumbColor: p.accent,
-                title: Text('新消息顶部通知横幅', style: TextStyle(fontSize: 14, color: p.text)),
-                subtitle: Text('收到新回复或待选择时在顶部弹出，支持上滑关闭', style: TextStyle(fontSize: 12, color: p.text3)),
+                title: Text(l.t('新消息顶部通知横幅', 'Top Notification Banner'), style: TextStyle(fontSize: 14, color: p.text)),
+                subtitle: Text(
+                  l.t('收到新回复或待选择时在顶部弹出，支持上滑关闭', 'Show banner on new replies or prompts; swipe up to dismiss'),
+                  style: TextStyle(fontSize: 12, color: p.text3),
+                ),
               ),
               Divider(height: 1, color: p.border),
               SwitchListTile(
                 value: ctrl.isDarkMode,
                 onChanged: (_) => ctrl.toggleTheme(),
                 activeThumbColor: p.accent,
-                title: Text('深色控制台模式', style: TextStyle(fontSize: 14, color: p.text)),
-                subtitle: Text('低眩光暖灰暗色 / 浅色切换', style: TextStyle(fontSize: 12, color: p.text3)),
+                title: Text(l.t('深色控制台模式', 'Dark Console Mode'), style: TextStyle(fontSize: 14, color: p.text)),
+                subtitle: Text(
+                  l.t('低眩光哑光板岩暗色 / 浅色切换', 'Switch between low-glare matte slate dark & light themes'),
+                  style: TextStyle(fontSize: 12, color: p.text3),
+                ),
               ),
             ],
           ),
@@ -4571,17 +4759,20 @@ class _SettingsTab extends StatelessWidget {
               context: context,
               builder: (ctx) => AlertDialog(
                 backgroundColor: p.sheetBg,
-                title: Text('移除电脑？', style: TextStyle(color: p.text)),
+                title: Text(l.t('移除电脑？', 'Remove Computer?'), style: TextStyle(color: p.text)),
                 content: Text(
-                  '将向电脑下发停机指令（pair.revoke），电脑端 Connector 会立即停止服务并解除绑定。',
+                  l.t(
+                    '将向电脑下发停机指令（pair.revoke），电脑端 Connector 会立即停止服务并解除绑定。',
+                    'Sends a revoke command (pair.revoke) to stop the desktop Connector and unpair this computer.',
+                  ),
                   style: TextStyle(color: p.text2),
                 ),
                 actions: [
-                  TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+                  TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(l.t('取消', 'Cancel'))),
                   FilledButton(
                     onPressed: () => Navigator.pop(ctx, true),
                     style: FilledButton.styleFrom(backgroundColor: p.danger),
-                    child: const Text('确认移除'),
+                    child: Text(l.t('确认移除', 'Remove')),
                   ),
                 ],
               ),
@@ -4597,7 +4788,7 @@ class _SettingsTab extends StatelessWidget {
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           ),
           icon: const Icon(Icons.power_settings_new_rounded, size: 18),
-          label: const Text('移除电脑', style: TextStyle(fontWeight: FontWeight.w600)),
+          label: Text(l.t('移除电脑', 'Remove Computer'), style: const TextStyle(fontWeight: FontWeight.w600)),
         ),
       ],
     );
@@ -4793,6 +4984,12 @@ String _extractCopyableCommand(ToolBadge tool) {
   final hint = tool.fixHint.trim();
   if (hint.isEmpty) return '';
   if (tool.id == 'cursor') {
+    if (hint.contains('cursor.com/install?win32=true')) {
+      return "irm 'https://cursor.com/install?win32=true' | iex && agent.cmd login";
+    }
+    if (hint.contains('agent.cmd login')) {
+      return 'agent.cmd login';
+    }
     if (hint.contains('curl -fsS')) {
       return 'curl -fsS https://cursor.com/install | bash && agent login';
     }
@@ -5079,12 +5276,14 @@ class _WeChatVoiceOverlay extends StatelessWidget {
   final _VoiceHoldZone zone;
   final double soundLevel;
   final bool speechUnavailable;
+  final AppL10n l10n;
 
   const _WeChatVoiceOverlay({
     required this.transcript,
     required this.zone,
     required this.soundLevel,
     required this.speechUnavailable,
+    required this.l10n,
   });
 
   @override
@@ -5096,8 +5295,8 @@ class _WeChatVoiceOverlay extends StatelessWidget {
         : (isEdit ? const Color(0xFF947EFF) : const Color(0xFF3EC486));
     final bubbleTextColor = Colors.white;
     final hintText = isCancel
-        ? '松手 取消'
-        : (isEdit ? '松手 编辑' : '松手 发送');
+        ? l10n.t('松手 取消', 'Release to cancel')
+        : (isEdit ? l10n.t('松手 编辑', 'Release to edit') : l10n.t('松手 发送', 'Release to send'));
 
     return Positioned.fill(
       child: IgnorePointer(
@@ -5126,8 +5325,8 @@ class _WeChatVoiceOverlay extends StatelessWidget {
                         transcript.isNotEmpty
                             ? transcript
                             : (speechUnavailable
-                                ? '模拟器无硬件麦克风（真机上这里会实时出字）'
-                                : '正在聆听，请直接说话…'),
+                                ? l10n.t('模拟器无硬件麦克风（真机上这里会实时出字）', 'No microphone in simulator (live text appears on device)')
+                                : l10n.t('正在聆听，请直接说话…', 'Listening, start speaking…')),
                         style: TextStyle(
                           fontSize: transcript.isNotEmpty ? 19 : 15,
                           fontWeight: FontWeight.w500,
@@ -5188,7 +5387,7 @@ class _WeChatVoiceOverlay extends StatelessWidget {
                             borderRadius: BorderRadius.circular(31),
                           ),
                           child: Text(
-                            '取消',
+                            l10n.t('取消', 'Cancel'),
                             style: TextStyle(
                               fontSize: 15,
                               fontWeight: isCancel ? FontWeight.w600 : FontWeight.w400,
@@ -5213,7 +5412,7 @@ class _WeChatVoiceOverlay extends StatelessWidget {
                             borderRadius: BorderRadius.circular(31),
                           ),
                           child: Text(
-                            '编辑',
+                            l10n.t('编辑', 'Edit'),
                             style: TextStyle(
                               fontSize: 15,
                               fontWeight: isEdit ? FontWeight.w600 : FontWeight.w400,

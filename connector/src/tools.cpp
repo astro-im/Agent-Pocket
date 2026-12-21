@@ -50,7 +50,67 @@ DshBridgeEndpoint ProbeDshDesktopBridge() {
   return ep;
 }
 
+std::string CursorInstallHint() {
+#ifdef _WIN32
+  return "PowerShell 执行: irm 'https://cursor.com/install?win32=true' | iex && agent.cmd login";
+#else
+  return "终端执行: curl -fsS https://cursor.com/install | bash && agent login";
+#endif
+}
+
+std::string CursorLoginHint() {
+#ifdef _WIN32
+  return "在电脑 PowerShell / CMD 执行: agent.cmd login（注意带 .cmd 后缀，避免 Windows 将无后缀 agent 当文本打开；在弹出的浏览器点授权即可）";
+#else
+  return "在电脑终端执行一次: agent login（在弹出的浏览器点授权即可）";
+#endif
+}
+
+bool IsCursorAuthError(const std::string& text) {
+  std::string lower = text;
+  std::transform(lower.begin(), lower.end(), lower.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return lower.find("authentication required") != std::string::npos ||
+         lower.find("not logged in") != std::string::npos ||
+         lower.find("unauthorized") != std::string::npos ||
+         lower.find("please log in") != std::string::npos ||
+         lower.find("please login") != std::string::npos ||
+         lower.find("run 'agent login'") != std::string::npos ||
+         lower.find("run `agent login`") != std::string::npos ||
+         lower.find("cursor_api_key") != std::string::npos;
+}
+
 std::string FindCursorAgentBin() {
+#ifdef _WIN32
+  std::string local_app = GetEnvString("LOCALAPPDATA");
+  std::vector<std::string> candidates;
+  if (!local_app.empty()) {
+    candidates.push_back(local_app + "\\cursor-agent\\agent.cmd");
+    candidates.push_back(local_app + "\\cursor-agent\\cursor-agent.cmd");
+    candidates.push_back(local_app + "\\cursor-agent\\agent.exe");
+    candidates.push_back(local_app + "\\cursor-agent\\cursor-agent.exe");
+  }
+  std::string home = HomeDir();
+  if (!home.empty()) {
+    candidates.push_back(home + "\\.local\\bin\\agent.cmd");
+    candidates.push_back(home + "\\.local\\bin\\agent.exe");
+    candidates.push_back(home + "\\.local\\bin\\cursor-agent.cmd");
+    candidates.push_back(home + "\\.local\\bin\\cursor-agent.exe");
+  }
+  for (const auto& c : candidates) {
+    if (IsExecutable(c)) return c;
+  }
+  for (const char* name : {"agent.cmd", "cursor-agent.cmd", "agent.exe", "cursor-agent.exe"}) {
+    auto r = RunCommand(std::string("where.exe ") + name + " 2>NUL", "", 2000);
+    std::string out = Trim(r.stdout_text);
+    if (!out.empty()) {
+      size_t nl = out.find_first_of("\r\n");
+      std::string first = (nl == std::string::npos) ? out : Trim(out.substr(0, nl));
+      if (!first.empty() && IsExecutable(first)) return first;
+    }
+  }
+  return "";
+#else
   std::string local_agent = HomeDir() + "/.local/bin/agent";
   if (IsExecutable(local_agent)) return local_agent;
   std::string local_ca = HomeDir() + "/.local/bin/cursor-agent";
@@ -58,6 +118,14 @@ std::string FindCursorAgentBin() {
   auto r = RunCommand("which agent 2>/dev/null || which cursor-agent 2>/dev/null", "", 2000);
   std::string p = Trim(r.stdout_text);
   return (!p.empty() && IsExecutable(p)) ? p : "";
+#endif
+}
+
+bool IsCursorLoggedIn(const std::string& agent_bin) {
+  if (agent_bin.empty()) return false;
+  auto st = RunCommand(ShellQuote(agent_bin) + " status 2>&1", "", 4000);
+  std::string combined = st.stdout_text + st.stderr_text;
+  return st.exit_code == 0 && !IsCursorAuthError(combined);
 }
 
 std::string FindCodexCommand() {
@@ -294,30 +362,31 @@ ToolCheckResult CheckCursor() {
   r.display_name = "Cursor";
   r.mode = "summary_handoff";
 
+#ifdef _WIN32
+  std::string local_app = GetEnvString("LOCALAPPDATA");
+  bool app_installed = !local_app.empty() && PathExists(local_app + "\\Programs\\cursor\\Cursor.exe");
+#else
   bool app_installed = PathExists("/Applications/Cursor.app");
+#endif
   std::string cursor_projects = HomeDir() + "/.cursor/projects";
   r.session_count = CountFilesMatching(cursor_projects, ".jsonl", 5);
   std::string agent_bin = FindCursorAgentBin();
 
   if (!app_installed && agent_bin.empty() && !PathExists(cursor_projects)) {
     r.state = ToolState::kNotInstalled;
-    r.detail = "未检测到 Cursor.app 或 cursor-agent CLI";
-    r.fix_hint = "执行: curl -fsS https://cursor.com/install | bash && agent login";
+    r.detail = "未检测到 Cursor 或 cursor-agent CLI";
+    r.fix_hint = CursorInstallHint();
     return r;
   }
 
   if (agent_bin.empty()) {
     r.state = ToolState::kNeedsSetup;
     r.detail = "已发现 IDE 历史 transcript（不碰 state.vscdb），尚未安装 cursor-agent CLI";
-    r.fix_hint = "执行: curl -fsS https://cursor.com/install | bash && agent login";
+    r.fix_hint = CursorInstallHint();
     return r;
   }
 
-  auto st = RunCommand(ShellQuote(agent_bin) + " status 2>&1", "", 4000);
-  std::string combined = st.stdout_text + st.stderr_text;
-  if (st.exit_code == 0 &&
-      combined.find("Not logged in") == std::string::npos &&
-      combined.find("Authentication required") == std::string::npos) {
+  if (IsCursorLoggedIn(agent_bin)) {
     r.state = ToolState::kReady;
     r.detail = "cursor-agent 已登录（支持 stream-json 续跑与 IDE 历史摘要接力）";
     return r;
@@ -325,7 +394,7 @@ ToolCheckResult CheckCursor() {
 
   r.state = ToolState::kNeedsSetup;
   r.detail = "Cursor 命令行尚未授权登录（直接复用你的 Cursor 账号，免配 API Key）";
-  r.fix_hint = "终端执行一次: agent login（在弹出的浏览器点授权即可）";
+  r.fix_hint = CursorLoginHint();
   return r;
 }
 
@@ -956,12 +1025,25 @@ ActionResult CreateToolSession(const std::string& tool_id,
     std::string agent_bin = FindCursorAgentBin();
     if (agent_bin.empty()) {
       res.error_code = "TOOL_NOT_READY";
-      res.error_message = "未安装 cursor-agent CLI";
-      res.fix_hint = "执行: curl -fsS https://cursor.com/install | bash && agent login";
+      res.error_message = "Cursor 命令行工具尚未安装，请先安装并授权";
+      res.fix_hint = CursorInstallHint();
+      return res;
+    }
+    if (!IsCursorLoggedIn(agent_bin)) {
+      res.error_code = "AUTH_REQUIRED";
+      res.error_message = "Cursor 尚未授权登录，请先在电脑完成授权后再发消息";
+      res.fix_hint = CursorLoginHint();
       return res;
     }
     // Use stop_after_first_line=true so `agent create-chat` never hangs after printing UUID.
     auto cr = RunCommand(ShellQuote(agent_bin) + " create-chat", cwd, 8000, true);
+    std::string combined = cr.stdout_text + cr.stderr_text;
+    if (IsCursorAuthError(combined)) {
+      res.error_code = "AUTH_REQUIRED";
+      res.error_message = "Cursor 尚未授权登录，请先在电脑完成授权后再发消息";
+      res.fix_hint = CursorLoginHint();
+      return res;
+    }
     res.session_id = Trim(cr.stdout_text);
     if (res.session_id.empty()) {
       res.error_code = "CREATE_FAILED";
@@ -1123,7 +1205,14 @@ ActionResult SendToolMessage(const std::string& tool_id,
     std::string agent_bin = FindCursorAgentBin();
     if (agent_bin.empty()) {
       res.error_code = "TOOL_NOT_READY";
-      res.error_message = "未安装 cursor-agent CLI";
+      res.error_message = "Cursor 命令行工具尚未安装，请先安装并授权";
+      res.fix_hint = CursorInstallHint();
+      return res;
+    }
+    if (!IsCursorLoggedIn(agent_bin)) {
+      res.error_code = "AUTH_REQUIRED";
+      res.error_message = "Cursor 尚未授权登录，请先在电脑完成授权后再发消息";
+      res.fix_hint = CursorLoginHint();
       return res;
     }
     std::string cmd = ShellQuote(agent_bin) +
@@ -1133,10 +1222,10 @@ ActionResult SendToolMessage(const std::string& tool_id,
                       ShellQuote(prompt);
     auto r = RunCommand(cmd, cwd, 60000);
     std::string combined = r.stdout_text + r.stderr_text;
-    if (combined.find("Authentication required") != std::string::npos) {
+    if (IsCursorAuthError(combined)) {
       res.error_code = "AUTH_REQUIRED";
-      res.error_message = "cursor-agent 尚未登录";
-      res.fix_hint = "终端执行一次: agent login（或设置 CURSOR_API_KEY）";
+      res.error_message = "Cursor 尚未授权登录，请先在电脑完成授权后再发消息";
+      res.fix_hint = CursorLoginHint();
       return res;
     }
     if (r.exit_code == 0) {

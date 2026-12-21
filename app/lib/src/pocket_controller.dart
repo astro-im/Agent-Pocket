@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'app_l10n.dart';
 import 'env_config.dart';
 import 'im_sdk_ffi.dart';
 
@@ -226,6 +227,19 @@ class PocketController extends ChangeNotifier {
   bool isDarkMode = true;
   bool notifyBannerEnabled = true;
   bool isViewingDetail = false;
+  AppLocaleMode localeMode = AppLocaleMode.system;
+
+  AppL10n get l10n => AppL10n.resolve(localeMode, PlatformDispatcher.instance.locale);
+
+  Future<void> setLocaleMode(AppLocaleMode mode) async {
+    if (localeMode == mode) return;
+    localeMode = mode;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('app_locale_mode', mode.storageKey);
+    } catch (_) {}
+  }
   String statusBanner = '正在连接 Astro IM 中转层...';
   String lastSyncLabel = '等待同步';
   String authError = '';
@@ -339,13 +353,13 @@ class PocketController extends ChangeNotifier {
 
   String get machineFilterLabel {
     if (selectedMachineFilter == 'all') {
-      if (machines.length > 1) return '全部电脑 (${machines.length})';
-      return pairedHostName ?? '我的电脑';
+      if (machines.length > 1) return l10n.t('全部电脑 (${machines.length})', 'All computers (${machines.length})');
+      return pairedHostName ?? l10n.t('我的电脑', 'My computer');
     }
     for (final m in machines) {
       if (m.nodeUid == selectedMachineFilter) return m.hostName;
     }
-    return pairedHostName ?? '我的电脑';
+    return pairedHostName ?? l10n.t('我的电脑', 'My computer');
   }
 
   List<PocketSession> get sessionsForSelectedMachine {
@@ -478,9 +492,14 @@ class PocketController extends ChangeNotifier {
     initializing = true;
     notifyListeners();
     try {
+      final prefs = await SharedPreferences.getInstance();
+      localeMode = AppLocaleMode.fromStorage(prefs.getString('app_locale_mode'));
       sdkVersion = _sdk.sdkVersion();
       if (_clientSecret.isEmpty) {
-        statusBanner = '缺少 IM_CLIENT_SECRET（请通过 --dart-define 传入）';
+        statusBanner = l10n.t(
+          '缺少 IM_CLIENT_SECRET（请通过 --dart-define 传入）',
+          'Missing IM_CLIENT_SECRET (pass via --dart-define)',
+        );
         initializing = false;
         busy = false;
         notifyListeners();
@@ -488,7 +507,6 @@ class PocketController extends ChangeNotifier {
       }
 
       // Fast path: check saved account first so already-signed-in users never see the Login screen.
-      final prefs = await SharedPreferences.getInstance();
       final account = prefs.getString('phone_account') ?? '';
       final password = prefs.getString('phone_password') ?? '';
       final savedUid = prefs.getString('phone_uid') ?? '';
@@ -1386,6 +1404,8 @@ class PocketController extends ChangeNotifier {
           pairMessage = hint.isEmpty ? msg : '$msg（$hint）';
         }
         statusBanner = pairMessage;
+      } else if (code == 'AUTH_REQUIRED' || code == 'TOOL_NOT_READY') {
+        statusBanner = hint.isEmpty ? '需要先完成工具授权：$msg' : '$msg\n👉 $hint';
       } else {
         statusBanner = hint.isEmpty ? '错误: $msg' : '错误: $msg（$hint）';
       }
