@@ -1172,6 +1172,14 @@ class _HomeShellState extends State<_HomeShell> {
                       );
                     }).toList(),
                   ),
+                  if (c.tools.any((t) => t.id == selectedTool && t.state != 'ready')) ...[
+                    const SizedBox(height: 10),
+                    _ToolSetupCard(
+                      tool: c.tools.firstWhere((t) => t.id == selectedTool),
+                      p: p,
+                      compact: true,
+                    ),
+                  ],
                   const SizedBox(height: 16),
                   Text(
                     '3. 选择工区（${toolProjects.length}）',
@@ -1469,6 +1477,18 @@ class _SessionsTabState extends State<_SessionsTab> {
             ],
           ),
         ),
+
+        // Inline setup guidance banner when the selected tool is amber (needs_setup)
+        if (_selectedTool != 'all' &&
+            ctrl.tools.any((t) => t.id == _selectedTool && t.state != 'ready'))
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+            child: _ToolSetupCard(
+              tool: ctrl.tools.firstWhere((t) => t.id == _selectedTool),
+              p: p,
+              onRecheck: () => ctrl.syncNode(),
+            ),
+          ),
 
         Expanded(
           child: RefreshIndicator(
@@ -3133,6 +3153,139 @@ void _showAddMachineDialog(
   );
 }
 
+String _extractCopyableCommand(ToolBadge tool) {
+  final hint = tool.fixHint.trim();
+  if (hint.isEmpty) return '';
+  if (tool.id == 'cursor') {
+    if (hint.contains('curl -fsS')) {
+      return 'curl -fsS https://cursor.com/install | bash && agent login';
+    }
+    if (hint.contains('agent login')) {
+      return 'agent login';
+    }
+  }
+  final colonIdx = hint.indexOf(':');
+  if (colonIdx >= 0 && colonIdx + 1 < hint.length) {
+    var cmd = hint.substring(colonIdx + 1).trim();
+    final paren = cmd.indexOf('（');
+    if (paren > 0) cmd = cmd.substring(0, paren).trim();
+    if (cmd.isNotEmpty) return cmd;
+  }
+  return hint;
+}
+
+class _ToolSetupCard extends StatelessWidget {
+  final ToolBadge tool;
+  final _PocketPalette p;
+  final bool compact;
+  final VoidCallback? onRecheck;
+
+  const _ToolSetupCard({
+    required this.tool,
+    required this.p,
+    this.compact = false,
+    this.onRecheck,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final copyCmd = _extractCopyableCommand(tool);
+    return Container(
+      padding: EdgeInsets.all(compact ? 11 : 13),
+      decoration: BoxDecoration(
+        color: p.warningSoft,
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: p.warning.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.warning_amber_rounded, size: 16, color: p.warning),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '${_toolDisplayName(tool.id)} 尚未就绪（当前仅可读历史，暂不能远程派活）',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.warning),
+                ),
+              ),
+            ],
+          ),
+          if (tool.detail.isNotEmpty) ...[
+            const SizedBox(height: 5),
+            Text(
+              '原因：${tool.detail}',
+              style: TextStyle(fontSize: 12, height: 1.4, color: p.text2),
+            ),
+          ],
+          if (tool.fixHint.isNotEmpty) ...[
+            const SizedBox(height: 7),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: p.codeBg,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: p.border),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: SelectableText(
+                      tool.fixHint,
+                      style: TextStyle(fontFamily: 'Menlo', fontSize: 11.5, color: p.text),
+                    ),
+                  ),
+                  if (copyCmd.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    GestureDetector(
+                      onTap: () {
+                        Clipboard.setData(ClipboardData(text: copyCmd));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            behavior: SnackBarBehavior.floating,
+                            content: Text('已复制命令：$copyCmd'),
+                            duration: const Duration(seconds: 2),
+                          ),
+                        );
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: p.surface2,
+                          borderRadius: BorderRadius.circular(7),
+                          border: Border.all(color: p.border),
+                        ),
+                        child: Text('复制命令', style: TextStyle(fontSize: 11, color: p.accent)),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+          if (onRecheck != null) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Text('在电脑终端完成后点右侧复检即可生效', style: TextStyle(fontSize: 11.5, color: p.text3)),
+                const Spacer(),
+                GestureDetector(
+                  onTap: onRecheck,
+                  child: Text(
+                    '已处理，复检',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.accent),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 class _ToolRow extends StatelessWidget {
   final ToolBadge tool;
   final _PocketPalette p;
@@ -3165,12 +3318,9 @@ class _ToolRow extends StatelessWidget {
               ),
             ],
           ),
-          if (!ok && tool.fixHint.isNotEmpty) ...[
-            const SizedBox(height: 5),
-            Text(
-              tool.fixHint,
-              style: TextStyle(fontSize: 11.5, fontFamily: 'Menlo', color: p.text3),
-            ),
+          if (!ok) ...[
+            const SizedBox(height: 8),
+            _ToolSetupCard(tool: tool, p: p, compact: true),
           ],
         ],
       ),
