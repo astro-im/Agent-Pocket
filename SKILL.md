@@ -5,12 +5,27 @@ description: 在本机安装、体检并启动 Agent-Pocket C++ Connector（直�
 
 # Agent-Pocket Connector 安装与启动指引
 
-1. 若已预置编译产物，直接运行 `agent-pocket up`；若从源码构建：
-   ```bash
-   cd connector
-   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-   cmake --build build --target agent-pocket -j
-   ./build/agent-pocket up
-   ```
-2. 启动后会自动体检本机 **Antigravity / GPT (Codex) / DSH / Cursor** 四款工具状态，并输出 `{短ID}-{6位一次性码}` 配对码。
-3. 若某工具标黄 `⚠ 待补齐`，按输出的一行引导命令补齐登录或凭证后再次执行 `agent-pocket doctor` 即可热生效，不阻塞已就绪工具连接手机。
+> **Agent 单次授权规则**：安装时只执行下方对应当前系统的**一条**命令，不要 `git clone`、不要额外探测环境、不要拆成多条命令；脚本会自动下载预编译单包、配置插件、后台启动并直接打印配对码后退出。
+
+## 一键安装并启动（推荐，预编译单包，5–10 秒）
+
+- **Windows (PowerShell)**：
+  ```powershell
+  irm https://raw.githubusercontent.com/astro-im/Agent-Pocket/main/connector/scripts/install.ps1 | iex
+  ```
+- **macOS / Linux**：
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/astro-im/Agent-Pocket/main/connector/scripts/install.sh | bash -s -- --up
+  ```
+
+## 源码构建（仅开发环境）
+
+```bash
+cd connector
+cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DIM_NET_SDK_PREBUILT_DIR=/path/to/im_net_sdk_prebuilt
+# 或指定源码目录：-DIM_NET_SDK_DIR=/path/to/im_net_sdk
+cmake --build build --target agent-pocket -j
+./build/agent-pocket up
+```
+
+启动后会自动体检本机 **Antigravity / GPT (Codex) / DSH / Cursor** 四款工具状态，并输出 `{短ID}-{6位一次性码}` 配对码。若某工具标黄 `⚠ 待补齐`，按输出的一行引导命令补齐登录或凭证后再次执行 `agent-pocket doctor` 即可热生效，不阻塞已就绪工具连接手机。

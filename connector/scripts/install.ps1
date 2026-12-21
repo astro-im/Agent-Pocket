@@ -1,0 +1,171 @@
+﻿# Agent-Pocket Connector · Windows 原生一键安装脚本（免编译、免 UAC、单次授权）
+# 用法: irm https://raw.githubusercontent.com/astro-im/Agent-Pocket/main/connector/scripts/install.ps1 | iex
+$ErrorActionPreference = "Stop"
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+$Repo = if ($env:AGENT_POCKET_REPO) { $env:AGENT_POCKET_REPO } else { "astro-im/Agent-Pocket" }
+$AssetName = "agent-pocket-windows-x64.zip"
+if ($env:AGENT_POCKET_DOWNLOAD_URL) {
+    $DownloadUrl = $env:AGENT_POCKET_DOWNLOAD_URL
+} elseif ($env:AGENT_POCKET_RELEASE_TAG) {
+    $DownloadUrl = "https://github.com/$Repo/releases/download/$($env:AGENT_POCKET_RELEASE_TAG)/$AssetName"
+} else {
+    $DownloadUrl = "https://github.com/$Repo/releases/latest/download/$AssetName"
+}
+
+$InstallDir = Join-Path $env:LOCALAPPDATA "AgentPocket\bin"
+$StateDir   = Join-Path $env:USERPROFILE  ".agent-pocket"
+$BinDst     = Join-Path $InstallDir "agent-pocket.exe"
+
+New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+New-Item -ItemType Directory -Force -Path $StateDir   | Out-Null
+
+# 停止旧进程，避免覆盖 exe / dll 时触发文件占用
+Get-Process -Name "agent-pocket" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 300
+
+$TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("agent-pocket-install-" + [System.Guid]::NewGuid().ToString("N").Substring(0, 8))
+New-Item -ItemType Directory -Force -Path $TempDir | Out-Null
+
+try {
+    $ZipPath = Join-Path $TempDir $AssetName
+    $ExtractDir = Join-Path $TempDir "extract"
+    $Downloaded = $false
+
+    Write-Host "正在下载 Agent-Pocket Windows 预编译单包 ($AssetName)..." -ForegroundColor Cyan
+    try {
+        Invoke-WebRequest -Uri $DownloadUrl -OutFile $ZipPath -UseBasicParsing
+        $Downloaded = $true
+    } catch {
+        Write-Host "⚠ 未能从 Release 下载预编译包 ($DownloadUrl): $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+
+    if ($Downloaded) {
+        Expand-Archive -Path $ZipPath -DestinationPath $ExtractDir -Force
+        $ExeFile = Get-ChildItem -Path $ExtractDir -Filter "agent-pocket.exe" -Recurse | Select-Object -First 1
+        if (-not $ExeFile) {
+            throw "预编译压缩包中未找到 agent-pocket.exe"
+        }
+        $PkgRoot = $ExeFile.DirectoryName
+        Copy-Item -Path $ExeFile.FullName -Destination $BinDst -Force
+
+        # 若伴随 im_net_sdk.dll / 依赖 dll，一并复制到同目录
+        Get-ChildItem -Path $PkgRoot -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item -Path $_.FullName -Destination (Join-Path $InstallDir $_.Name) -Force
+        }
+        Write-Host "✓ 已安装 agent-pocket.exe 到 $BinDst" -ForegroundColor Green
+
+        # 自动安装内置插件（若压缩包内包含 plugins/）
+        $PluginsDir = Join-Path $PkgRoot "plugins"
+        if (-not (Test-Path $PluginsDir)) {
+            $ParentPlugins = Join-Path (Split-Path $PkgRoot -Parent) "plugins"
+            if (Test-Path $ParentPlugins) { $PluginsDir = $ParentPlugins }
+        }
+        if (Test-Path $PluginsDir) {
+            $AgySrc = Join-Path $PluginsDir "antigravity-bridge"
+            $GeminiCfg = Join-Path $env:USERPROFILE ".gemini\config"
+            if ((Test-Path $AgySrc) -and (Test-Path $GeminiCfg)) {
+                $AgyPlugins = Join-Path $GeminiCfg "plugins"
+                $AgyDst = Join-Path $AgyPlugins "agent-pocket-bridge"
+                New-Item -ItemType Directory -Force -Path $AgyPlugins | Out-Null
+                if (Test-Path $AgyDst) { Remove-Item -Path $AgyDst -Recurse -Force }
+                Copy-Item -Path $AgySrc -Destination $AgyDst -Recurse -Force
+                Write-Host "✓ 已安装 Antigravity Bridge 插件到 $AgyDst" -ForegroundColor Green
+            }
+
+            $DshSrc = Join-Path $PluginsDir "dsh-bridge"
+            $DshCmd = Get-Command dsh -ErrorAction SilentlyContinue
+            if ((Test-Path $DshSrc) -and $DshCmd) {
+                $DshPluginDst = Join-Path $StateDir "plugins\dsh-bridge"
+                New-Item -ItemType Directory -Force -Path (Split-Path $DshPluginDst -Parent) | Out-Null
+                if (Test-Path $DshPluginDst) { Remove-Item -Path $DshPluginDst -Recurse -Force }
+                Copy-Item -Path $DshSrc -Destination $DshPluginDst -Recurse -Force
+                try {
+                    & $DshCmd.Source plugin --profile desktop add $DshPluginDst *> $null
+                    Write-Host "✓ 已注册 @agent-pocket/dsh-bridge 到 DSH desktop profile" -ForegroundColor Green
+                } catch {
+                    Write-Host "⚠ DSH 插件自动注册跳过，可稍后手动执行: dsh plugin --profile desktop add `"$DshPluginDst`"" -ForegroundColor Yellow
+                }
+            }
+        }
+    } else {
+        # Fallback: 本地源码目录存在时尝试使用 Ninja/CMake 快速构建
+        $LocalConnector = Join-Path (Get-Location) "connector"
+        if (-not (Test-Path (Join-Path $LocalConnector "CMakeLists.txt"))) {
+            throw "当前尚未发布 Windows 预编译 Release（$DownloadUrl），且当前目录不是源码仓库。请先在 GitHub Actions 触发 Release 构建后再试。"
+        }
+        Write-Host "正在回退到本地 CMake 构建..." -ForegroundColor Yellow
+        $BuildDir = Join-Path $LocalConnector "build"
+        $CmakeArgs = @("-S", $LocalConnector, "-B", $BuildDir, "-DCMAKE_BUILD_TYPE=Release")
+        if (Get-Command ninja -ErrorAction SilentlyContinue) {
+            $CmakeArgs = @("-G", "Ninja") + $CmakeArgs
+        }
+        & cmake @CmakeArgs
+        & cmake --build $BuildDir --target agent-pocket --config Release --parallel
+        $BuiltExe = Get-ChildItem -Path $BuildDir -Filter "agent-pocket.exe" -Recurse | Select-Object -First 1
+        if (-not $BuiltExe) { throw "本地构建未产出 agent-pocket.exe" }
+        Copy-Item -Path $BuiltExe.FullName -Destination $BinDst -Force
+        Get-ChildItem -Path $BuiltExe.DirectoryName -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item -Path $_.FullName -Destination (Join-Path $InstallDir $_.Name) -Force
+        }
+        Write-Host "✓ 已从源码安装 agent-pocket.exe 到 $BinDst" -ForegroundColor Green
+    }
+
+    # 免 UAC 写入用户级 PATH
+    $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    if (-not $UserPath) { $UserPath = "" }
+    $Parts = $UserPath -split ";" | Where-Object { $_ -ne "" }
+    if ($Parts -notcontains $InstallDir) {
+        $NewUserPath = ($Parts + $InstallDir) -join ";"
+        [Environment]::SetEnvironmentVariable("Path", $NewUserPath, "User")
+        Write-Host "✓ 已将 $InstallDir 加入用户 PATH" -ForegroundColor Green
+    }
+    if (($env:Path -split ";") -notcontains $InstallDir) {
+        $env:Path = "$InstallDir;$env:Path"
+    }
+
+    if ($env:AGENT_POCKET_NO_RUN -eq "1") {
+        Write-Host "`n✓ 安装完成（AGENT_POCKET_NO_RUN=1，已跳过启动）。" -ForegroundColor Green
+        exit 0
+    }
+
+    # 后台启动 agent-pocket up，等待配对码输出后立即返回（单次授权闭环）
+    $LogOut = Join-Path $StateDir "connector.log"
+    $LogErr = Join-Path $StateDir "connector.err.log"
+    if (Test-Path $LogOut) { Remove-Item -Path $LogOut -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $LogErr) { Remove-Item -Path $LogErr -Force -ErrorAction SilentlyContinue }
+
+    $Proc = Start-Process -FilePath $BinDst -ArgumentList "up" -WindowStyle Hidden `
+        -RedirectStandardOutput $LogOut -RedirectStandardError $LogErr -PassThru
+
+    $Deadline = (Get-Date).AddSeconds(12)
+    $Content = ""
+    while ((Get-Date) -lt $Deadline) {
+        Start-Sleep -Milliseconds 350
+        if (Test-Path $LogOut) {
+            $Content = Get-Content -Path $LogOut -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+            if ($Content -and ($Content -match "配对码|已绑定主人账号|尚未配置")) {
+                break
+            }
+        }
+        if ($Proc.HasExited) { break }
+    }
+
+    Write-Host ""
+    if ($Content) {
+        Write-Host $Content.TrimEnd()
+    }
+    if (Test-Path $LogErr) {
+        $ErrText = Get-Content -Path $LogErr -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+        if ($ErrText -and $ErrText.Trim().Length -gt 0) {
+            Write-Host $ErrText.TrimEnd() -ForegroundColor Yellow
+        }
+    }
+    if (-not $Proc.HasExited) {
+        Write-Host "`n✓ Agent-Pocket 已在后台运行 (PID $($Proc.Id))，日志: $LogOut" -ForegroundColor Green
+    }
+} finally {
+    if (Test-Path $TempDir) {
+        Remove-Item -Path $TempDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}

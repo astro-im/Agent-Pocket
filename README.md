@@ -18,12 +18,46 @@
   - [08-系统架构设计.md](docs/08-系统架构设计.md)
 - `prototype/`：静态 HTML 交互高保真原型（手机 + iPad 双布局）
 
-## 快速开始（Connector C++）
+## 一键安装（预编译单包 · 5–10 秒 · 单次授权）
+
+- **Windows (PowerShell，免管理员 / 免编译)**：
+  ```powershell
+  irm https://raw.githubusercontent.com/astro-im/Agent-Pocket/main/connector/scripts/install.ps1 | iex
+  ```
+- **macOS / Linux**：
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/astro-im/Agent-Pocket/main/connector/scripts/install.sh | bash -s -- --up
+  ```
+
+## AI 安装指引（Agent 请按此执行）
+
+当用户让你帮他安装、启动或配对 Agent-Pocket Connector 时，请按以下规则执行：
+
+1. **只执行对应当前系统的【一条】一键安装命令**（见上方“一键安装”）：不要 `git clone` 仓库、不要先探测环境、不要拆成多条命令，确保尽量只触发一次终端授权。若本机已安装过 `agent-pocket`，可直接运行 `agent-pocket up`。
+2. **返回配对码**：若本机尚未绑定账号，等待终端输出 `{电脑ID}-{6位码}` 配对码并直接发给用户。
+3. **若检测到本机已绑定其他账号（切勿静默解绑）**：
+   - 当输出提示 `已绑定主人账号: <owner_id>`（本机 `~/.agent-pocket/owner.json` 已存在绑定）时，先不要自动解绑。
+   - 告知用户当前已绑定的原账号 ID，并让用户二选一：
+     1. **保留原绑定**：不做解绑，继续使用原账号连接。
+     2. **换绑新账号**：待用户确认后，执行 `agent-pocket unpair && agent-pocket up`（原账号将立即失效），再把新生成的配对码发给用户。
+
+## CI 发布预编译包（GitHub Actions）
+
+工作流见 [release-connector.yml](.github/workflows/release-connector.yml)，在推送 `v*` 标签或手动触发 `workflow_dispatch` 时自动构建并发布 `agent-pocket-windows-x64.zip` 与 `agent-pocket-macos-arm64.tar.gz` 到 GitHub Releases。
+
+仓库 Secrets 配置（二选一）：
+- **推荐（最快）**：配置 `IM_NET_SDK_WINDOWS_URL` 与 `IM_NET_SDK_MACOS_ARM64_URL`（指向预编译 `im_net_sdk` 压缩包，跳过重编 SDK）
+- **源码方式**：配置 `IM_NET_SDK_TOKEN`（具备 `AstroTalk2026/im_net_sdk` 只读权限的 PAT）
+
+## 本地源码开发（Connector C++）
 
 ```bash
 cd connector
-cmake -S . -B build -DIM_NET_SDK_DIR=/Users/dylan/workspace/Astro/sdks/im_net_sdk
-cmake --build build -j
+# 优先链接预编译 im_net_sdk（推荐）：
+cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DIM_NET_SDK_PREBUILT_DIR=/path/to/im_net_sdk_prebuilt
+# 或从源码编译：
+cmake -S . -B build -DIM_NET_SDK_DIR=/path/to/Astro/sdks/im_net_sdk
+cmake --build build --target agent-pocket -j
 ./build/agent-pocket doctor     # 体检本机 Antigravity / Codex / DSH / Cursor 状态与引导
 ./build/agent-pocket sessions   # 读取四款主力工具的本地会话
 ./build/agent-pocket up         # 启动引导 + 输出配对码 + 初始化 im_net_sdk 中转通道
