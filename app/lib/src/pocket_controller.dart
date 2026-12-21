@@ -1184,10 +1184,18 @@ class PocketController extends ChangeNotifier {
   }
 
   String _shortTime(String iso) {
-    if (iso.length >= 16) {
-      return '${iso.substring(5, 10)} ${iso.substring(11, 16)}';
+    final trimmed = iso.trim();
+    if (trimmed.isEmpty) return '';
+    final parsed = DateTime.tryParse(trimmed);
+    if (parsed != null) {
+      final local = parsed.toLocal();
+      String two(int n) => n < 10 ? '0$n' : '$n';
+      return '${two(local.month)}-${two(local.day)} ${two(local.hour)}:${two(local.minute)}';
     }
-    return iso;
+    if (trimmed.length >= 16) {
+      return '${trimmed.substring(5, 10)} ${trimmed.substring(11, 16)}';
+    }
+    return trimmed;
   }
 
   @override

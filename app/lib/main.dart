@@ -1891,7 +1891,7 @@ class _SessionCardState extends State<_SessionCard> {
                         ),
                         if (proj.isNotEmpty && proj != s.toolId) ...[
                           const SizedBox(width: 6),
-                          Flexible(
+                          Expanded(
                             child: Text(
                               proj,
                               maxLines: 1,
@@ -1899,10 +1899,12 @@ class _SessionCardState extends State<_SessionCard> {
                               style: TextStyle(fontSize: 11.5, color: p.text3),
                             ),
                           ),
-                        ],
-                        const Spacer(),
-                        if (s.updatedAt.isNotEmpty)
+                        ] else
+                          const Spacer(),
+                        if (s.updatedAt.isNotEmpty) ...[
+                          const SizedBox(width: 8),
                           Text(s.updatedAt, style: TextStyle(fontSize: 11, color: p.text3)),
+                        ],
                       ],
                     ),
                   ],
