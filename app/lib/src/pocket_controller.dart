@@ -183,6 +183,7 @@ class PocketController extends ChangeNotifier {
   bool busy = false;
   bool syncing = false;
   bool isDarkMode = true;
+  bool notifyBannerEnabled = true;
   bool isViewingDetail = false;
   String statusBanner = '正在连接 Astro IM 中转层...';
   String lastSyncLabel = '等待同步';
@@ -219,6 +220,11 @@ class PocketController extends ChangeNotifier {
 
   void toggleTheme() {
     isDarkMode = !isDarkMode;
+    notifyListeners();
+  }
+
+  void toggleNotifyBanner() {
+    notifyBannerEnabled = !notifyBannerEnabled;
     notifyListeners();
   }
 

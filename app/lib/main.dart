@@ -780,6 +780,8 @@ class _HomeShell extends StatefulWidget {
 class _HomeShellState extends State<_HomeShell> {
   int _tab = 0;
   StreamSubscription<PocketNotice>? _noticeSub;
+  OverlayEntry? _noticeOverlay;
+  Timer? _noticeTimer;
 
   @override
   void initState() {
@@ -789,61 +791,46 @@ class _HomeShellState extends State<_HomeShell> {
 
   @override
   void dispose() {
+    _dismissNotice();
     _noticeSub?.cancel();
     super.dispose();
   }
 
+  void _dismissNotice() {
+    _noticeTimer?.cancel();
+    _noticeTimer = null;
+    _noticeOverlay?.remove();
+    _noticeOverlay = null;
+  }
+
   void _onNotice(PocketNotice n) {
-    if (!mounted) return;
-    final p = widget.p;
-    final messenger = ScaffoldMessenger.of(context);
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(
-      SnackBar(
-        behavior: SnackBarBehavior.floating,
-        backgroundColor: p.surface2,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: n.isQuestion ? p.warning : p.border),
-        ),
-        margin: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-        duration: const Duration(seconds: 4),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              n.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: p.text),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              n.body,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 12, color: p.text2),
-            ),
-          ],
-        ),
-        action: SnackBarAction(
-          label: '查看',
-          textColor: p.accent,
-          onPressed: () {
-            widget.ctrl.openSession(n.session);
-            if (!mounted) return;
-            final isWide = MediaQuery.of(context).size.width >= 768;
-            if (!isWide) {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => _SessionDetailPage(ctrl: widget.ctrl)),
-              );
-            }
-          },
-        ),
+    if (!mounted || !widget.ctrl.notifyBannerEnabled) return;
+    _dismissNotice();
+    final overlay = Overlay.maybeOf(context);
+    if (overlay == null) return;
+    final p = _PocketPalette.of(widget.ctrl.isDarkMode);
+
+    _noticeOverlay = OverlayEntry(
+      builder: (ctx) => _TopNoticeBanner(
+        notice: n,
+        p: p,
+        onDismiss: _dismissNotice,
+        onOpen: () {
+          _dismissNotice();
+          widget.ctrl.openSession(n.session);
+          if (!mounted) return;
+          final isWide = MediaQuery.of(context).size.width >= 768;
+          if (!isWide) {
+            Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => _SessionDetailPage(ctrl: widget.ctrl)),
+            );
+          }
+        },
       ),
     );
+    overlay.insert(_noticeOverlay!);
+    _noticeTimer = Timer(const Duration(seconds: 4), _dismissNotice);
   }
 
   @override
@@ -3017,10 +3004,10 @@ class _SettingsTab extends StatelessWidget {
           const SizedBox(height: 16),
         ],
 
-        // Appearance
+        // Appearance & Notifications
         Padding(
           padding: const EdgeInsets.only(left: 4, bottom: 8),
-          child: Text('外观', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.text2)),
+          child: Text('通知与外观', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.text2)),
         ),
         Container(
           decoration: BoxDecoration(
@@ -3028,12 +3015,24 @@ class _SettingsTab extends StatelessWidget {
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: p.border),
           ),
-          child: SwitchListTile(
-            value: ctrl.isDarkMode,
-            onChanged: (_) => ctrl.toggleTheme(),
-            activeThumbColor: p.accent,
-            title: Text('深色控制台模式', style: TextStyle(fontSize: 14, color: p.text)),
-            subtitle: Text('低眩光暖灰暗色 / 浅色切换', style: TextStyle(fontSize: 12, color: p.text3)),
+          child: Column(
+            children: [
+              SwitchListTile(
+                value: ctrl.notifyBannerEnabled,
+                onChanged: (_) => ctrl.toggleNotifyBanner(),
+                activeThumbColor: p.accent,
+                title: Text('新消息顶部通知横幅', style: TextStyle(fontSize: 14, color: p.text)),
+                subtitle: Text('收到新回复或待选择时在顶部弹出，支持上滑关闭', style: TextStyle(fontSize: 12, color: p.text3)),
+              ),
+              Divider(height: 1, color: p.border),
+              SwitchListTile(
+                value: ctrl.isDarkMode,
+                onChanged: (_) => ctrl.toggleTheme(),
+                activeThumbColor: p.accent,
+                title: Text('深色控制台模式', style: TextStyle(fontSize: 14, color: p.text)),
+                subtitle: Text('低眩光暖灰暗色 / 浅色切换', style: TextStyle(fontSize: 12, color: p.text3)),
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 20),
@@ -3405,6 +3404,158 @@ class _ToolSetupCard extends StatelessWidget {
             ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+class _TopNoticeBanner extends StatefulWidget {
+  final PocketNotice notice;
+  final _PocketPalette p;
+  final VoidCallback onOpen;
+  final VoidCallback onDismiss;
+
+  const _TopNoticeBanner({
+    required this.notice,
+    required this.p,
+    required this.onOpen,
+    required this.onDismiss,
+  });
+
+  @override
+  State<_TopNoticeBanner> createState() => _TopNoticeBannerState();
+}
+
+class _TopNoticeBannerState extends State<_TopNoticeBanner>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _anim;
+  late final Animation<Offset> _slide;
+
+  @override
+  void initState() {
+    super.initState();
+    _anim = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 220),
+    );
+    _slide = Tween<Offset>(
+      begin: const Offset(0, -1.2),
+      end: Offset.zero,
+    ).animate(CurvedAnimation(parent: _anim, curve: Curves.easeOutCubic));
+    _anim.forward();
+  }
+
+  @override
+  void dispose() {
+    _anim.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final n = widget.notice;
+    final p = widget.p;
+    final topPad = MediaQuery.of(context).padding.top;
+
+    return Positioned(
+      top: topPad + 8,
+      left: 12,
+      right: 12,
+      child: SlideTransition(
+        position: _slide,
+        child: Dismissible(
+          key: ValueKey('notice_${n.session.localId}_${n.body.hashCode}'),
+          direction: DismissDirection.up,
+          onDismissed: (_) => widget.onDismiss(),
+          child: Material(
+            color: Colors.transparent,
+            child: GestureDetector(
+              onTap: widget.onOpen,
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(13, 11, 8, 10),
+                decoration: BoxDecoration(
+                  color: p.surface2,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: n.isQuestion ? p.warning.withValues(alpha: 0.7) : p.border,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: p.isDark ? 0.42 : 0.14),
+                      blurRadius: 18,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 30,
+                          height: 30,
+                          decoration: BoxDecoration(
+                            color: n.isQuestion ? p.warningSoft : p.accentSoft,
+                            borderRadius: BorderRadius.circular(9),
+                          ),
+                          child: Icon(
+                            n.isQuestion
+                                ? Icons.help_outline_rounded
+                                : Icons.chat_bubble_outline_rounded,
+                            size: 16,
+                            color: n.isQuestion ? p.warning : p.accent,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                n.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: p.text,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                n.body,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 12, color: p.text2),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                          icon: Icon(Icons.close_rounded, size: 17, color: p.text3),
+                          onPressed: widget.onDismiss,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 5),
+                    Container(
+                      width: 28,
+                      height: 3,
+                      decoration: BoxDecoration(
+                        color: p.border,
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
