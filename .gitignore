@@ -18,6 +18,11 @@ app/android/app/libs/
 # Local state & secrets
 .DS_Store
 .env
+.env.*
+!.env.example
+app/env.json
+app/env.*.json
+!app/env.example.json
 *.pem
 *.key
 .agent-pocket/

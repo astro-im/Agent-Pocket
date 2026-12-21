@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'env_config.dart';
 import 'im_sdk_ffi.dart';
 
 class PairedMachine {
@@ -203,12 +204,9 @@ class PocketSession {
 }
 
 class PocketController extends ChangeNotifier {
-  static const _appId = String.fromEnvironment('IM_APP_ID', defaultValue: '9H6WM4');
-  static const _clientSecret = String.fromEnvironment('IM_CLIENT_SECRET', defaultValue: '');
-  static const _navUrl = String.fromEnvironment(
-    'IM_NAV_URL',
-    defaultValue: 'https://nav.astro-talk.org',
-  );
+  static const _appId = EnvConfig.imAppId;
+  static const _clientSecret = EnvConfig.imClientSecret;
+  static const _navUrl = EnvConfig.imNavUrl;
 
   final ImSdkFfi _sdk = ImSdkFfi();
   StreamSubscription<CustomMessageEvent>? _sub;
