@@ -12,7 +12,7 @@ struct ExecResult {
   std::string stderr_text;
 };
 
-// Runs a command via /bin/sh -c with a hard timeout (ms).
+// Runs a command via /bin/sh -c (POSIX) or cmd.exe /C (Windows) with a hard timeout (ms).
 // If stop_after_first_line is true, kills the child immediately after reading
 // the first non-empty stdout line (prevents CLIs like `agent create-chat` from hanging).
 ExecResult RunCommand(const std::string& command,
@@ -22,6 +22,8 @@ ExecResult RunCommand(const std::string& command,
 
 std::string HomeDir();
 std::string GetEnvString(const char* name);
+std::string GetHostName();
+void RestrictPermissions(const std::string& path, bool is_dir);
 bool PathExists(const std::string& path);
 bool IsExecutable(const std::string& path);
 std::string Trim(const std::string& s);

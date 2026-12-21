@@ -3,9 +3,6 @@
 #include "shell_util.hpp"
 #include "tools.hpp"
 
-#include <sys/stat.h>
-#include <unistd.h>
-
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -50,11 +47,7 @@ std::string PathSep() {
 }
 
 std::string HostName() {
-  char buf[256] = {0};
-  if (::gethostname(buf, sizeof(buf) - 1) == 0 && buf[0] != '\0') {
-    return std::string(buf);
-  }
-  return "Mac";
+  return GetHostName();
 }
 
 #ifndef AGENT_POCKET_VERSION
@@ -180,7 +173,7 @@ ConnectorDispatcher::ConnectorDispatcher(std::string state_dir,
       on_revoke_shutdown_(std::move(on_revoke_shutdown)) {
   std::error_code ec;
   fs::create_directories(state_dir_, ec);
-  ::chmod(state_dir_.c_str(), 0700);
+  RestrictPermissions(state_dir_, true);
   LoadOwnerState();
 }
 
@@ -200,7 +193,7 @@ void ConnectorDispatcher::SaveOwnerState() const {
       << "  \"owner_user_id\": \"" << JsonEscape(owner_user_id_) << "\",\n"
       << "  \"owner_pub_key\": \"" << JsonEscape(owner_pub_key_) << "\"\n"
       << "}\n";
-  ::chmod(owner_file_.c_str(), 0600);
+  RestrictPermissions(owner_file_, false);
 }
 
 void ConnectorDispatcher::ClearOwnerState() {
@@ -955,13 +948,27 @@ for tc in d.get("tool_calls") or []:
     auto send_fn = send_fn_;
     std::thread([to_uid, send_fn]() {
       std::string repo_dir = AGENT_POCKET_REPO_DIR;
-      if (repo_dir.empty() || !PathExists(repo_dir)) {
+      if (repo_dir.empty() || !PathExists(repo_dir + "/.git")) {
         repo_dir = HomeDir() + "/workspace/Agent-Pocket";
       }
-      auto r = RunCommand(
-          "git pull --ff-only && cmake --build connector/build --target agent-pocket -j 8 && "
-          "cp connector/build/agent-pocket \"$HOME/.local/bin/agent-pocket\"",
-          repo_dir, 45000);
+      ExecResult r;
+#ifdef _WIN32
+      r = RunCommand(
+          "powershell -NoProfile -ExecutionPolicy Bypass -Command "
+          "\"irm https://raw.githubusercontent.com/astro-im/Agent-Pocket/main/connector/scripts/install.ps1 | iex\"",
+          "", 60000);
+#else
+      if (PathExists(repo_dir + "/.git") && PathExists(repo_dir + "/connector/build")) {
+        r = RunCommand(
+            "git pull --ff-only && cmake --build connector/build --target agent-pocket -j 8 && "
+            "cp connector/build/agent-pocket \"$HOME/.local/bin/agent-pocket\"",
+            repo_dir, 45000);
+      } else {
+        r = RunCommand(
+            "curl -fsSL https://raw.githubusercontent.com/astro-im/Agent-Pocket/main/connector/scripts/install.sh | bash -s -- --no-run",
+            "", 60000);
+      }
+#endif
       std::string msg = r.exit_code == 0
                             ? "桌面端 Connector 与插件已更新完成，请重启终端中的 agent-pocket up 生效"
                             : ("更新失败：" + Trim(r.stderr_text.empty() ? r.stdout_text : r.stderr_text));

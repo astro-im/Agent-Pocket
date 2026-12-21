@@ -1,16 +1,31 @@
 #include "shell_util.hpp"
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <sstream>
+#include <thread>
+
+namespace fs = std::filesystem;
 
 namespace agent_pocket {
 
@@ -31,13 +46,48 @@ std::string GetEnvString(const char* name) {
   return v ? std::string(v) : std::string();
 }
 
+std::string GetHostName() {
+#ifdef _WIN32
+  const char* env_name = std::getenv("COMPUTERNAME");
+  if (env_name && env_name[0] != '\0') return std::string(env_name);
+  char buf[MAX_COMPUTERNAME_LENGTH + 1] = {0};
+  DWORD sz = MAX_COMPUTERNAME_LENGTH + 1;
+  if (::GetComputerNameA(buf, &sz) && buf[0] != '\0') {
+    return std::string(buf, sz);
+  }
+  return "Windows-PC";
+#else
+  char buf[256] = {0};
+  if (::gethostname(buf, sizeof(buf) - 1) == 0 && buf[0] != '\0') {
+    return std::string(buf);
+  }
+  return "Mac";
+#endif
+}
+
+void RestrictPermissions(const std::string& path, bool is_dir) {
+#ifdef _WIN32
+  (void)path;
+  (void)is_dir;
+#else
+  ::chmod(path.c_str(), is_dir ? 0700 : 0600);
+#endif
+}
+
 bool PathExists(const std::string& path) {
-  struct stat st {};
-  return ::stat(path.c_str(), &st) == 0;
+  if (path.empty()) return false;
+  std::error_code ec;
+  return fs::exists(fs::path(path), ec);
 }
 
 bool IsExecutable(const std::string& path) {
+  if (path.empty()) return false;
+#ifdef _WIN32
+  std::error_code ec;
+  return fs::is_regular_file(fs::path(path), ec);
+#else
   return ::access(path.c_str(), X_OK) == 0;
+#endif
 }
 
 std::string Trim(const std::string& s) {
@@ -73,6 +123,18 @@ std::string JsonEscape(const std::string& s) {
 }
 
 std::string ShellQuote(const std::string& s) {
+#ifdef _WIN32
+  std::string out = "\"";
+  for (char c : s) {
+    if (c == '"') {
+      out += "\\\"";
+    } else {
+      out += c;
+    }
+  }
+  out += "\"";
+  return out;
+#else
   std::string out = "'";
   for (char c : s) {
     if (c == '\'') {
@@ -83,6 +145,7 @@ std::string ShellQuote(const std::string& s) {
   }
   out += "'";
   return out;
+#endif
 }
 
 std::string ExtractJsonStringField(const std::string& json, const std::string& key) {
@@ -118,6 +181,108 @@ std::string ExtractJsonStringField(const std::string& json, const std::string& k
   }
   return value;
 }
+
+#ifdef _WIN32
+
+ExecResult RunCommand(const std::string& command,
+                      const std::string& cwd,
+                      int timeout_ms,
+                      bool stop_after_first_line) {
+  ExecResult res;
+  SECURITY_ATTRIBUTES sa{};
+  sa.nLength = sizeof(sa);
+  sa.bInheritHandle = TRUE;
+
+  HANDLE out_read = nullptr, out_write = nullptr;
+  HANDLE err_read = nullptr, err_write = nullptr;
+  if (!::CreatePipe(&out_read, &out_write, &sa, 0)) return res;
+  if (!::CreatePipe(&err_read, &err_write, &sa, 0)) {
+    ::CloseHandle(out_read);
+    ::CloseHandle(out_write);
+    return res;
+  }
+  ::SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0);
+  ::SetHandleInformation(err_read, HANDLE_FLAG_INHERIT, 0);
+
+  STARTUPINFOA si{};
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+  si.wShowWindow = SW_HIDE;
+  si.hStdOutput = out_write;
+  si.hStdError = err_write;
+  si.hStdInput = ::GetStdHandle(STD_INPUT_HANDLE);
+
+  PROCESS_INFORMATION pi{};
+  std::string cmdline = "cmd.exe /C " + command;
+  std::vector<char> cmd_buf(cmdline.begin(), cmdline.end());
+  cmd_buf.push_back('\0');
+
+  const char* cwd_ptr = cwd.empty() ? nullptr : cwd.c_str();
+  BOOL ok = ::CreateProcessA(
+      nullptr, cmd_buf.data(), nullptr, nullptr, TRUE,
+      CREATE_NO_WINDOW, nullptr, cwd_ptr, &si, &pi);
+
+  ::CloseHandle(out_write);
+  ::CloseHandle(err_write);
+
+  if (!ok) {
+    ::CloseHandle(out_read);
+    ::CloseHandle(err_read);
+    return res;
+  }
+
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  bool killed_early = false;
+  char buf[4096];
+
+  auto drain_pipe = [&](HANDLE h, std::string& dst) {
+    DWORD avail = 0;
+    while (::PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+      DWORD to_read = avail < sizeof(buf) ? avail : static_cast<DWORD>(sizeof(buf));
+      DWORD n = 0;
+      if (!::ReadFile(h, buf, to_read, &n, nullptr) || n == 0) break;
+      dst.append(buf, n);
+    }
+  };
+
+  for (;;) {
+    drain_pipe(out_read, res.stdout_text);
+    drain_pipe(err_read, res.stderr_text);
+
+    if (stop_after_first_line && res.stdout_text.find('\n') != std::string::npos) {
+      killed_early = true;
+      ::TerminateProcess(pi.hProcess, 0);
+      break;
+    }
+
+    DWORD wait_rc = ::WaitForSingleObject(pi.hProcess, 25);
+    if (wait_rc == WAIT_OBJECT_0) {
+      drain_pipe(out_read, res.stdout_text);
+      drain_pipe(err_read, res.stderr_text);
+      break;
+    }
+
+    if (std::chrono::steady_clock::now() >= deadline) {
+      res.timed_out = true;
+      ::TerminateProcess(pi.hProcess, 1);
+      break;
+    }
+  }
+
+  ::WaitForSingleObject(pi.hProcess, 1000);
+  DWORD exit_code = 1;
+  if (::GetExitCodeProcess(pi.hProcess, &exit_code)) {
+    res.exit_code = killed_early ? 0 : static_cast<int>(exit_code);
+  }
+
+  ::CloseHandle(out_read);
+  ::CloseHandle(err_read);
+  ::CloseHandle(pi.hThread);
+  ::CloseHandle(pi.hProcess);
+  return res;
+}
+
+#else
 
 ExecResult RunCommand(const std::string& command,
                       const std::string& cwd,
@@ -235,5 +400,7 @@ ExecResult RunCommand(const std::string& command,
   }
   return res;
 }
+
+#endif
 
 }  // namespace agent_pocket

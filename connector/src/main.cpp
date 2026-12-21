@@ -3,8 +3,7 @@
 #include "shell_util.hpp"
 #include "tools.hpp"
 
-#include <signal.h>
-#include <sys/stat.h>
+#include <csignal>
 
 #include <atomic>
 #include <chrono>
@@ -144,7 +143,7 @@ int main(int argc, char** argv) {
     std::string cfg_path = data_dir + "/config.json";
     std::error_code ec;
     fs::create_directories(data_dir + "/sdk_data", ec);
-    ::chmod(data_dir.c_str(), 0700);
+    RestrictPermissions(data_dir, true);
 
     bool already_done = PathExists(cfg_path);
     std::cout << "\n============================================================\n";
@@ -176,6 +175,7 @@ int main(int argc, char** argv) {
       }
     }
 
+#ifdef __APPLE__
     // Write launchd plist template for macOS background daemon
     std::string plist_path = data_dir + "/com.agentpocket.connector.plist";
     {
@@ -197,6 +197,13 @@ int main(int argc, char** argv) {
     std::cout << "    ✓ 已生成 macOS launchd 配置: " << plist_path << "\n";
     std::cout << "      启用自启命令: cp " << plist_path
               << " ~/Library/LaunchAgents/ && launchctl load ~/Library/LaunchAgents/com.agentpocket.connector.plist\n";
+#elif defined(_WIN32)
+    std::cout << "\n  [步骤 3/4] 后台常驻提示（Windows）\n";
+    std::cout << "    ✓ 后台启动命令: Start-Process -WindowStyle Hidden agent-pocket up\n";
+#else
+    std::cout << "\n  [步骤 3/4] 后台常驻提示\n";
+    std::cout << "    ✓ 后台启动命令: nohup agent-pocket up > ~/.agent-pocket/connector.log 2>&1 &\n";
+#endif
 
     auto pair = RelayClient::GeneratePairingCode();
     if (!already_done || force) {
@@ -241,7 +248,7 @@ int main(int argc, char** argv) {
     std::string state_dir = HomeDir() + "/.agent-pocket";
     std::error_code ec;
     fs::create_directories(state_dir + "/sdk_data", ec);
-    ::chmod(state_dir.c_str(), 0700);
+    RestrictPermissions(state_dir, true);
 
     auto dotenv = LoadDotEnv(state_dir + "/.env");
     auto get_cfg = [&](const std::string& flag, const char* env_key) {
@@ -279,10 +286,12 @@ int main(int argc, char** argv) {
 
     RelayClient relay;
     ConnectorDispatcher* active_dispatcher = nullptr;
+    std::string endpoint_uid;
     std::string err;
     if (!relay.Initialize(
             cfg,
             [&](const IncomingCustomEvent& ev) {
+              if (!endpoint_uid.empty() && ev.sender_user_id == endpoint_uid) return;
               std::cout << "[PC recv] from=" << ev.sender_user_id
                         << " seq=" << ev.server_seq
                         << " persist=" << ev.is_persistent
@@ -296,7 +305,6 @@ int main(int argc, char** argv) {
 
     std::cout << "\n  [2/2] 正在连接 Astro IM 中转服务（app_id=" << app_id
               << ", nav=" << nav << "）...\n";
-    std::string endpoint_uid;
     if (!relay.ConnectAndAuthenticate(state_dir, &endpoint_uid, &err)) {
       std::cerr << "  ✗ 连接/登录中转服务失败: " << err << "\n";
       return 1;
@@ -369,7 +377,7 @@ int main(int argc, char** argv) {
     std::string phone_dir = base_dir + "/mock_phone";
     std::error_code ec;
     fs::create_directories(phone_dir + "/sdk_data", ec);
-    ::chmod(phone_dir.c_str(), 0700);
+    RestrictPermissions(phone_dir, true);
 
     auto dotenv = LoadDotEnv(base_dir + "/.env");
     std::string app_id = dotenv["AGENT_POCKET_APP_ID"];
@@ -582,6 +590,14 @@ int main(int argc, char** argv) {
       return fail("pair.confirm");
     }
     if (!d.IsPaired() || d.OwnerUserId() != "phone_owner") return fail("owner lock");
+
+    // 2b. Self-echoed outgoing messages must be ignored without replying
+    size_t sent_before_echo = sent.size();
+    if (d.HandleIncoming({"m11b", "104829", "phone_owner",
+                          "{\"v\":1,\"kind\":\"pair.meta\",\"ts\":1}", "", 0, true}) ||
+        sent.size() != sent_before_echo) {
+      return fail("self-echo suppression");
+    }
 
     // 3. Stranger command must be dropped
     if (d.HandleIncoming({"m12", "stranger", "pc_1",

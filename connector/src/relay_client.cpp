@@ -5,9 +5,6 @@
 #include "im_sdk/user.h"
 #include "shell_util.hpp"
 
-#include <sys/stat.h>
-#include <unistd.h>
-
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -96,11 +93,8 @@ std::string RandomAlphaNum(size_t len) {
 }
 
 std::string HostNickname() {
-  char buf[128] = {0};
-  if (::gethostname(buf, sizeof(buf) - 1) == 0 && buf[0] != '\0') {
-    return std::string("PC-") + buf;
-  }
-  return "PC-AgentPocket";
+  std::string h = GetHostName();
+  return h.empty() ? "PC-AgentPocket" : ("PC-" + h);
 }
 
 void OnSdkCustomMessage(const im_sdk_custom_message_event_t* ev, void* user_data) {
@@ -378,7 +372,7 @@ bool RelayClient::ConnectAndAuthenticate(const std::string& state_dir,
         << "  \"password\": \"" << JsonEscape(password) << "\",\n"
         << "  \"user_id\": \"" << JsonEscape(sess.user_id) << "\"\n"
         << "}\n";
-    ::chmod(ep_file.c_str(), 0600);
+    RestrictPermissions(ep_file, false);
   }
 
   // 3. Open who_can_message=EVERYONE so phone can pair by uid without friend requests
