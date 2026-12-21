@@ -15,6 +15,103 @@ permissions:
   contents: write
 
 jobs:
+  build-linux-x64:
+    name: Build Linux x64 (agent-pocket-linux-x64.tar.gz)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Agent-Pocket
+        uses: actions/checkout@v4
+
+      - name: Install Build Tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build pkg-config zip unzip tar
+
+      - name: Cache vcpkg Binary Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/vcpkg
+            /tmp/vcpkg_installed_linux
+          key: vcpkg-linux-x64-openssl-sqlite3-protobuf-v1
+
+      - name: Prepare im_net_sdk (prebuilt or build via packaging/)
+        env:
+          PREBUILT_URL: ${{ secrets.IM_NET_SDK_LINUX_X64_URL }}
+          SDK_TOKEN: ${{ secrets.IM_NET_SDK_TOKEN }}
+        run: |
+          PREBUILT="${RUNNER_TEMP}/im_net_sdk_prebuilt"
+          mkdir -p "${PREBUILT}"
+          if [ -n "${PREBUILT_URL}" ]; then
+            echo "Downloading prebuilt im_net_sdk for Linux x64..."
+            curl -fsSL "${PREBUILT_URL}" -o "${RUNNER_TEMP}/im_net_sdk_linux.tar.gz"
+            tar -xzf "${RUNNER_TEMP}/im_net_sdk_linux.tar.gz" -C "${PREBUILT}"
+          elif [ -n "${SDK_TOKEN}" ]; then
+            echo "Cloning AstroTalk2026/im_net_sdk (dev) & im-proto..."
+            git clone --depth 1 -b dev "https://x-access-token:${SDK_TOKEN}@github.com/AstroTalk2026/im_net_sdk.git" "${RUNNER_TEMP}/im_net_sdk"
+            git clone --depth 1 "https://x-access-token:${SDK_TOKEN}@github.com/AstroTalk2026/im-proto.git" "${RUNNER_TEMP}/im-proto"
+
+            VCPKG_INSTALLED="/tmp/vcpkg_installed_linux"
+            "${VCPKG_ROOT}/vcpkg" install --triplet=x64-linux --x-install-root="${VCPKG_INSTALLED}" openssl sqlite3 protobuf
+
+            PROTOC="${VCPKG_INSTALLED}/x64-linux/tools/protobuf/protoc"
+            HGEN="${RUNNER_TEMP}/handshake_gen"
+            mkdir -p "${HGEN}/astro/im/proto"
+            "${PROTOC}" --proto_path="${RUNNER_TEMP}/im-proto/src/main/proto" \
+              --cpp_out="${HGEN}/astro/im/proto" handshake_pb.proto
+
+            cmake -G Ninja \
+              -S "${RUNNER_TEMP}/im_net_sdk/packaging" \
+              -B "${RUNNER_TEMP}/im_net_sdk_build" \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_PREFIX_PATH="${VCPKG_INSTALLED}/x64-linux" \
+              -DOPENSSL_ROOT_DIR="${VCPKG_INSTALLED}/x64-linux" \
+              -DOPENSSL_USE_STATIC_LIBS=ON \
+              -DASTRO_IM_PROTO_ROOT="/nonexistent" \
+              -DHANDSHAKE_GEN_DIR="${HGEN}"
+            cmake --build "${RUNNER_TEMP}/im_net_sdk_build" --target im_net_sdk -j
+
+            mkdir -p "${PREBUILT}/lib"
+            cp -R "${RUNNER_TEMP}/im_net_sdk/include" "${PREBUILT}/include"
+            cp "${RUNNER_TEMP}/im_net_sdk_build/lib/libim_net_sdk.so" "${PREBUILT}/lib/"
+          else
+            echo "::error::Missing secret: configure IM_NET_SDK_LINUX_X64_URL or IM_NET_SDK_TOKEN."
+            exit 1
+          fi
+          echo "IM_NET_SDK_PREBUILT_DIR=${PREBUILT}" >> "${GITHUB_ENV}"
+
+      - name: Configure, Build & Self-Test Connector (Ninja Release)
+        env:
+          AGENT_POCKET_APP_ID: ${{ secrets.AGENT_POCKET_APP_ID }}
+          AGENT_POCKET_CLIENT_SECRET: ${{ secrets.AGENT_POCKET_CLIENT_SECRET }}
+          AGENT_POCKET_NAV_URL: ${{ secrets.AGENT_POCKET_NAV_URL }}
+        run: |
+          cmake -G Ninja -S connector -B connector/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DIM_NET_SDK_PREBUILT_DIR="${IM_NET_SDK_PREBUILT_DIR}"
+          cmake --build connector/build --target agent-pocket -j
+          ./connector/build/agent-pocket selftest
+
+      - name: Package agent-pocket-linux-x64.tar.gz
+        run: |
+          STAGE="${RUNNER_TEMP}/pkg-linux-x64"
+          mkdir -p "${STAGE}"
+          cp connector/build/agent-pocket "${STAGE}/"
+          chmod 755 "${STAGE}/agent-pocket"
+          for libfile in connector/build/libim_net_sdk.so "${IM_NET_SDK_PREBUILT_DIR}/lib/libim_net_sdk.so"; do
+            if [ -f "${libfile}" ]; then
+              cp "${libfile}" "${STAGE}/"
+              break
+            fi
+          done
+          cp -R connector/plugins "${STAGE}/plugins"
+          mkdir -p dist
+          tar -czf dist/agent-pocket-linux-x64.tar.gz -C "${STAGE}" .
+
+      - name: Upload Linux Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-pocket-linux-x64
+          path: dist/agent-pocket-linux-x64.tar.gz
+
   build-windows-x64:
     name: Build Windows x64 (agent-pocket-windows-x64.zip)
     runs-on: windows-latest
@@ -34,52 +131,85 @@ jobs:
             choco install ninja -y --no-progress
           }
 
-      - name: Prepare im_net_sdk (prebuilt URL or private repo source)
+      - name: Cache vcpkg Binary Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\vcpkg_installed_win
+          key: vcpkg-win-x64-static-md-openssl-sqlite3-protobuf-v1
+
+      - name: Prepare im_net_sdk (prebuilt or build via packaging/)
         shell: pwsh
         env:
           PREBUILT_URL: ${{ secrets.IM_NET_SDK_WINDOWS_URL }}
           SDK_TOKEN: ${{ secrets.IM_NET_SDK_TOKEN }}
         run: |
+          $prebuilt = "$env:RUNNER_TEMP\im_net_sdk_prebuilt"
+          New-Item -ItemType Directory -Force -Path $prebuilt | Out-Null
           if ($env:PREBUILT_URL) {
             Write-Host "Downloading prebuilt im_net_sdk for Windows..."
-            New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\im_net_sdk_prebuilt" | Out-Null
             $archive = "$env:RUNNER_TEMP\im_net_sdk_win.zip"
             Invoke-WebRequest -Uri $env:PREBUILT_URL -OutFile $archive -UseBasicParsing
-            Expand-Archive -Path $archive -DestinationPath "$env:RUNNER_TEMP\im_net_sdk_prebuilt" -Force
-            "IM_NET_SDK_PREBUILT_DIR=$env:RUNNER_TEMP\im_net_sdk_prebuilt" | Out-File -FilePath $env:GITHUB_ENV -Append
+            Expand-Archive -Path $archive -DestinationPath $prebuilt -Force
           } elseif ($env:SDK_TOKEN) {
-            Write-Host "Cloning AstroTalk2026/im_net_sdk..."
-            git clone --depth 1 "https://x-access-token:$($env:SDK_TOKEN)@github.com/AstroTalk2026/im_net_sdk.git" "$env:RUNNER_TEMP\im_net_sdk"
-            "IM_NET_SDK_DIR=$env:RUNNER_TEMP\im_net_sdk" | Out-File -FilePath $env:GITHUB_ENV -Append
+            Write-Host "Cloning AstroTalk2026/im_net_sdk (dev) & im-proto..."
+            git clone --depth 1 -b dev "https://x-access-token:$($env:SDK_TOKEN)@github.com/AstroTalk2026/im_net_sdk.git" "$env:RUNNER_TEMP\im_net_sdk"
+            git clone --depth 1 "https://x-access-token:$($env:SDK_TOKEN)@github.com/AstroTalk2026/im-proto.git" "$env:RUNNER_TEMP\im-proto"
+
+            $vcpkgExe = Join-Path $env:VCPKG_INSTALLATION_ROOT "vcpkg.exe"
+            $vcpkgRoot = "C:\vcpkg_installed_win"
+            & $vcpkgExe install --triplet=x64-windows-static-md --x-install-root=$vcpkgRoot openssl sqlite3 protobuf
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $protoc = Join-Path $vcpkgRoot "x64-windows-static-md\tools\protobuf\protoc.exe"
+            $hgen = "$env:RUNNER_TEMP\handshake_gen"
+            New-Item -ItemType Directory -Force -Path "$hgen\astro\im\proto" | Out-Null
+            & $protoc --proto_path="$env:RUNNER_TEMP\im-proto\src\main\proto" --cpp_out="$hgen\astro\im\proto" handshake_pb.proto
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $tripletDir = Join-Path $vcpkgRoot "x64-windows-static-md"
+            cmake -G Ninja `
+              -S "$env:RUNNER_TEMP\im_net_sdk\packaging" `
+              -B "$env:RUNNER_TEMP\im_net_sdk_build" `
+              -DCMAKE_BUILD_TYPE=Release `
+              "-DCMAKE_PREFIX_PATH=$tripletDir" `
+              "-DOPENSSL_ROOT_DIR=$tripletDir" `
+              -DOPENSSL_USE_STATIC_LIBS=ON `
+              -DASTRO_IM_PROTO_ROOT="C:/nonexistent" `
+              "-DHANDSHAKE_GEN_DIR=$hgen" `
+              -DCMAKE_WINDOWS_EXPORT_ALL_SYMBOLS=ON `
+              "-DCMAKE_CXX_FLAGS=/utf-8 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_CRT_SECURE_NO_WARNINGS" `
+              "-DCMAKE_CXX_STANDARD_LIBRARIES=ws2_32.lib crypt32.lib bcrypt.lib advapi32.lib"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            cmake --build "$env:RUNNER_TEMP\im_net_sdk_build" --target im_net_sdk --parallel
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            New-Item -ItemType Directory -Force -Path "$prebuilt\lib" | Out-Null
+            Copy-Item -Path "$env:RUNNER_TEMP\im_net_sdk\include" -Destination "$prebuilt\include" -Recurse -Force
+            Copy-Item -Path "$env:RUNNER_TEMP\im_net_sdk_build\lib\im_net_sdk.lib" -Destination "$prebuilt\lib\" -Force
+            Copy-Item -Path "$env:RUNNER_TEMP\im_net_sdk_build\lib\im_net_sdk.dll" -Destination "$prebuilt\lib\" -Force
           } else {
-            Write-Error "Missing secret: configure either IM_NET_SDK_WINDOWS_URL (recommended, prebuilt .lib/.dll zip) or IM_NET_SDK_TOKEN (PAT with read access to AstroTalk2026/im_net_sdk)."
+            Write-Error "Missing secret: configure IM_NET_SDK_WINDOWS_URL or IM_NET_SDK_TOKEN."
             exit 1
           }
+          "IM_NET_SDK_PREBUILT_DIR=$prebuilt" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-      - name: Cache Connector Build Tree
-        uses: actions/cache@v4
-        with:
-          path: connector/build
-          key: connector-win-x64-${{ hashFiles('connector/CMakeLists.txt') }}-${{ github.sha }}
-          restore-keys: |
-            connector-win-x64-${{ hashFiles('connector/CMakeLists.txt') }}-
-            connector-win-x64-
-
-      - name: Configure & Build (Ninja Release)
+      - name: Configure, Build & Self-Test Connector (Ninja Release)
         shell: pwsh
         env:
           AGENT_POCKET_APP_ID: ${{ secrets.AGENT_POCKET_APP_ID }}
           AGENT_POCKET_CLIENT_SECRET: ${{ secrets.AGENT_POCKET_CLIENT_SECRET }}
           AGENT_POCKET_NAV_URL: ${{ secrets.AGENT_POCKET_NAV_URL }}
         run: |
-          $args = @("-G", "Ninja", "-S", "connector", "-B", "connector/build", "-DCMAKE_BUILD_TYPE=Release")
-          if ($env:IM_NET_SDK_PREBUILT_DIR) {
-            $args += "-DIM_NET_SDK_PREBUILT_DIR=$env:IM_NET_SDK_PREBUILT_DIR"
-          } else {
-            $args += "-DIM_NET_SDK_DIR=$env:IM_NET_SDK_DIR"
-          }
-          cmake @args
+          cmake -G Ninja -S connector -B connector/build `
+            -DCMAKE_BUILD_TYPE=Release `
+            "-DIM_NET_SDK_PREBUILT_DIR=$env:IM_NET_SDK_PREBUILT_DIR"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build connector/build --target agent-pocket --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\connector\build\agent-pocket.exe selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package agent-pocket-windows-x64.zip
         shell: pwsh
@@ -110,51 +240,60 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Build Tools
-        run: brew install ninja openssl@3
+        run: brew install ninja openssl@3 protobuf
 
-      - name: Prepare im_net_sdk (prebuilt URL or private repo source)
+      - name: Prepare im_net_sdk (prebuilt or build via packaging/)
         env:
           PREBUILT_URL: ${{ secrets.IM_NET_SDK_MACOS_ARM64_URL }}
           SDK_TOKEN: ${{ secrets.IM_NET_SDK_TOKEN }}
         run: |
+          PREBUILT="${RUNNER_TEMP}/im_net_sdk_prebuilt"
+          mkdir -p "${PREBUILT}"
           if [ -n "${PREBUILT_URL}" ]; then
             echo "Downloading prebuilt im_net_sdk for macOS arm64..."
-            mkdir -p "${RUNNER_TEMP}/im_net_sdk_prebuilt"
             curl -fsSL "${PREBUILT_URL}" -o "${RUNNER_TEMP}/im_net_sdk_macos.tar.gz"
-            tar -xzf "${RUNNER_TEMP}/im_net_sdk_macos.tar.gz" -C "${RUNNER_TEMP}/im_net_sdk_prebuilt"
-            echo "IM_NET_SDK_PREBUILT_DIR=${RUNNER_TEMP}/im_net_sdk_prebuilt" >> "${GITHUB_ENV}"
+            tar -xzf "${RUNNER_TEMP}/im_net_sdk_macos.tar.gz" -C "${PREBUILT}"
           elif [ -n "${SDK_TOKEN}" ]; then
-            echo "Cloning AstroTalk2026/im_net_sdk..."
-            git clone --depth 1 "https://x-access-token:${SDK_TOKEN}@github.com/AstroTalk2026/im_net_sdk.git" "${RUNNER_TEMP}/im_net_sdk"
-            echo "IM_NET_SDK_DIR=${RUNNER_TEMP}/im_net_sdk" >> "${GITHUB_ENV}"
+            echo "Cloning AstroTalk2026/im_net_sdk (dev) & im-proto..."
+            git clone --depth 1 -b dev "https://x-access-token:${SDK_TOKEN}@github.com/AstroTalk2026/im_net_sdk.git" "${RUNNER_TEMP}/im_net_sdk"
+            git clone --depth 1 "https://x-access-token:${SDK_TOKEN}@github.com/AstroTalk2026/im-proto.git" "${RUNNER_TEMP}/im-proto"
+
+            HGEN="${RUNNER_TEMP}/handshake_gen"
+            mkdir -p "${HGEN}/astro/im/proto"
+            protoc --proto_path="${RUNNER_TEMP}/im-proto/src/main/proto" \
+              --cpp_out="${HGEN}/astro/im/proto" handshake_pb.proto
+
+            BREW_PREFIX="$(brew --prefix)"
+            cmake -G Ninja \
+              -S "${RUNNER_TEMP}/im_net_sdk/packaging" \
+              -B "${RUNNER_TEMP}/im_net_sdk_build" \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_PREFIX_PATH="${BREW_PREFIX};${BREW_PREFIX}/opt/openssl@3" \
+              -DOPENSSL_ROOT_DIR="${BREW_PREFIX}/opt/openssl@3" \
+              -DASTRO_IM_PROTO_ROOT="/nonexistent" \
+              -DHANDSHAKE_GEN_DIR="${HGEN}"
+            cmake --build "${RUNNER_TEMP}/im_net_sdk_build" --target im_net_sdk -j
+
+            mkdir -p "${PREBUILT}/lib"
+            cp -R "${RUNNER_TEMP}/im_net_sdk/include" "${PREBUILT}/include"
+            cp "${RUNNER_TEMP}/im_net_sdk_build/lib/libim_net_sdk.dylib" "${PREBUILT}/lib/"
           else
-            echo "::error::Missing secret: configure either IM_NET_SDK_MACOS_ARM64_URL (recommended) or IM_NET_SDK_TOKEN."
+            echo "::error::Missing secret: configure IM_NET_SDK_MACOS_ARM64_URL or IM_NET_SDK_TOKEN."
             exit 1
           fi
+          echo "IM_NET_SDK_PREBUILT_DIR=${PREBUILT}" >> "${GITHUB_ENV}"
 
-      - name: Cache Connector Build Tree
-        uses: actions/cache@v4
-        with:
-          path: connector/build
-          key: connector-macos-arm64-${{ hashFiles('connector/CMakeLists.txt') }}-${{ github.sha }}
-          restore-keys: |
-            connector-macos-arm64-${{ hashFiles('connector/CMakeLists.txt') }}-
-            connector-macos-arm64-
-
-      - name: Configure & Build (Ninja Release)
+      - name: Configure, Build & Self-Test Connector (Ninja Release)
         env:
           AGENT_POCKET_APP_ID: ${{ secrets.AGENT_POCKET_APP_ID }}
           AGENT_POCKET_CLIENT_SECRET: ${{ secrets.AGENT_POCKET_CLIENT_SECRET }}
           AGENT_POCKET_NAV_URL: ${{ secrets.AGENT_POCKET_NAV_URL }}
         run: |
-          CMAKE_ARGS=(-G Ninja -S connector -B connector/build -DCMAKE_BUILD_TYPE=Release)
-          if [ -n "${IM_NET_SDK_PREBUILT_DIR:-}" ]; then
-            CMAKE_ARGS+=("-DIM_NET_SDK_PREBUILT_DIR=${IM_NET_SDK_PREBUILT_DIR}")
-          else
-            CMAKE_ARGS+=("-DIM_NET_SDK_DIR=${IM_NET_SDK_DIR}")
-          fi
-          cmake "${CMAKE_ARGS[@]}"
+          cmake -G Ninja -S connector -B connector/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DIM_NET_SDK_PREBUILT_DIR="${IM_NET_SDK_PREBUILT_DIR}"
           cmake --build connector/build --target agent-pocket -j
+          ./connector/build/agent-pocket selftest
 
       - name: Package agent-pocket-macos-arm64.tar.gz
         run: |
@@ -162,7 +301,7 @@ jobs:
           mkdir -p "${STAGE}"
           cp connector/build/agent-pocket "${STAGE}/"
           chmod 755 "${STAGE}/agent-pocket"
-          for libfile in connector/build/libim_net_sdk.dylib connector/build/lib/release/libim_net_sdk.dylib; do
+          for libfile in connector/build/libim_net_sdk.dylib "${IM_NET_SDK_PREBUILT_DIR}/lib/libim_net_sdk.dylib"; do
             if [ -f "${libfile}" ]; then
               cp "${libfile}" "${STAGE}/"
               break
@@ -177,82 +316,6 @@ jobs:
         with:
           name: agent-pocket-macos-arm64
           path: dist/agent-pocket-macos-arm64.tar.gz
-
-  build-linux-x64:
-    name: Build Linux x64 (agent-pocket-linux-x64.tar.gz)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout Agent-Pocket
-        uses: actions/checkout@v4
-
-      - name: Install Build Tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build libssl-dev libsqlite3-dev
-
-      - name: Prepare im_net_sdk (prebuilt URL or private repo source)
-        env:
-          PREBUILT_URL: ${{ secrets.IM_NET_SDK_LINUX_X64_URL }}
-          SDK_TOKEN: ${{ secrets.IM_NET_SDK_TOKEN }}
-        run: |
-          if [ -n "${PREBUILT_URL}" ]; then
-            echo "Downloading prebuilt im_net_sdk for Linux x64..."
-            mkdir -p "${RUNNER_TEMP}/im_net_sdk_prebuilt"
-            curl -fsSL "${PREBUILT_URL}" -o "${RUNNER_TEMP}/im_net_sdk_linux.tar.gz"
-            tar -xzf "${RUNNER_TEMP}/im_net_sdk_linux.tar.gz" -C "${RUNNER_TEMP}/im_net_sdk_prebuilt"
-            echo "IM_NET_SDK_PREBUILT_DIR=${RUNNER_TEMP}/im_net_sdk_prebuilt" >> "${GITHUB_ENV}"
-          elif [ -n "${SDK_TOKEN}" ]; then
-            echo "Cloning AstroTalk2026/im_net_sdk..."
-            git clone --depth 1 "https://x-access-token:${SDK_TOKEN}@github.com/AstroTalk2026/im_net_sdk.git" "${RUNNER_TEMP}/im_net_sdk"
-            echo "IM_NET_SDK_DIR=${RUNNER_TEMP}/im_net_sdk" >> "${GITHUB_ENV}"
-          else
-            echo "::error::Missing secret: configure either IM_NET_SDK_LINUX_X64_URL (recommended) or IM_NET_SDK_TOKEN."
-            exit 1
-          fi
-
-      - name: Cache Connector Build Tree
-        uses: actions/cache@v4
-        with:
-          path: connector/build
-          key: connector-linux-x64-${{ hashFiles('connector/CMakeLists.txt') }}-${{ github.sha }}
-          restore-keys: |
-            connector-linux-x64-${{ hashFiles('connector/CMakeLists.txt') }}-
-            connector-linux-x64-
-
-      - name: Configure & Build (Ninja Release)
-        env:
-          AGENT_POCKET_APP_ID: ${{ secrets.AGENT_POCKET_APP_ID }}
-          AGENT_POCKET_CLIENT_SECRET: ${{ secrets.AGENT_POCKET_CLIENT_SECRET }}
-          AGENT_POCKET_NAV_URL: ${{ secrets.AGENT_POCKET_NAV_URL }}
-        run: |
-          CMAKE_ARGS=(-G Ninja -S connector -B connector/build -DCMAKE_BUILD_TYPE=Release)
-          if [ -n "${IM_NET_SDK_PREBUILT_DIR:-}" ]; then
-            CMAKE_ARGS+=("-DIM_NET_SDK_PREBUILT_DIR=${IM_NET_SDK_PREBUILT_DIR}")
-          else
-            CMAKE_ARGS+=("-DIM_NET_SDK_DIR=${IM_NET_SDK_DIR}")
-          fi
-          cmake "${CMAKE_ARGS[@]}"
-          cmake --build connector/build --target agent-pocket -j
-
-      - name: Package agent-pocket-linux-x64.tar.gz
-        run: |
-          STAGE="${RUNNER_TEMP}/pkg-linux-x64"
-          mkdir -p "${STAGE}"
-          cp connector/build/agent-pocket "${STAGE}/"
-          chmod 755 "${STAGE}/agent-pocket"
-          for libfile in connector/build/libim_net_sdk.so connector/build/lib/release/libim_net_sdk.so; do
-            if [ -f "${libfile}" ]; then
-              cp "${libfile}" "${STAGE}/"
-              break
-            fi
-          done
-          cp -R connector/plugins "${STAGE}/plugins"
-          mkdir -p dist
-          tar -czf dist/agent-pocket-linux-x64.tar.gz -C "${STAGE}" .
-
-      - name: Upload Linux Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: agent-pocket-linux-x64
-          path: dist/agent-pocket-linux-x64.tar.gz
 
   publish-release:
     name: Publish GitHub Release
