@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 import 'src/pocket_controller.dart';
 
@@ -2842,7 +2843,14 @@ class _SessionDetailBody extends StatefulWidget {
 class _SessionDetailBodyState extends State<_SessionDetailBody> {
   final _inputCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
+  final stt.SpeechToText _speech = stt.SpeechToText();
   bool _commandMode = false;
+  bool _voiceBarMode = false;
+  bool _voiceListening = false;
+  bool _voiceCanceling = false;
+  bool _speechReady = false;
+  String _voiceTranscript = '';
+  double _voiceLevel = 0;
   String _lastSessionId = '';
   int _lastMsgCount = 0;
   int _lastTailLen = 0;
@@ -2851,6 +2859,114 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
   void initState() {
     super.initState();
     widget.ctrl.isViewingDetail = true;
+  }
+
+  Future<void> _startVoiceHold() async {
+    HapticFeedback.mediumImpact();
+    setState(() {
+      _voiceListening = true;
+      _voiceCanceling = false;
+      _voiceTranscript = '';
+      _voiceLevel = 0;
+    });
+    if (!_speechReady) {
+      try {
+        _speechReady = await _speech.initialize(
+          onError: (err) {
+            if (!mounted) return;
+            setState(() {
+              _voiceListening = false;
+              _voiceCanceling = false;
+            });
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                behavior: SnackBarBehavior.floating,
+                content: Text('语音识别不可用：${err.errorMsg}'),
+                duration: const Duration(seconds: 2),
+              ),
+            );
+          },
+        );
+      } catch (e) {
+        _speechReady = false;
+      }
+    }
+    if (!mounted) return;
+    if (!_speechReady) {
+      setState(() {
+        _voiceListening = false;
+        _voiceCanceling = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text('当前设备未开启麦克风/语音识别权限（模拟器需在真机体验完整实时语音）'),
+          duration: Duration(seconds: 3),
+        ),
+      );
+      return;
+    }
+    try {
+      await _speech.listen(
+        listenOptions: stt.SpeechListenOptions(
+          localeId: 'zh_CN',
+          partialResults: true,
+          cancelOnError: true,
+          listenMode: stt.ListenMode.dictation,
+        ),
+        onSoundLevelChange: (level) {
+          if (!mounted || !_voiceListening) return;
+          setState(() => _voiceLevel = level.clamp(0.0, 10.0));
+        },
+        onResult: (res) {
+          if (!mounted || !_voiceListening) return;
+          setState(() => _voiceTranscript = res.recognizedWords);
+        },
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _voiceListening = false);
+    }
+  }
+
+  void _updateVoiceDrag(LongPressMoveUpdateDetails details) {
+    if (!_voiceListening) return;
+    final cancelNow = details.offsetFromOrigin.dy < -56;
+    if (cancelNow != _voiceCanceling) {
+      HapticFeedback.selectionClick();
+      setState(() => _voiceCanceling = cancelNow);
+    }
+  }
+
+  Future<void> _finishVoiceHold({bool forceCancel = false}) async {
+    if (!_voiceListening) return;
+    final canceled = forceCancel || _voiceCanceling;
+    try {
+      if (canceled) {
+        await _speech.cancel();
+      } else {
+        await _speech.stop();
+      }
+    } catch (_) {}
+
+    // Give the recognizer a tiny moment for the final partial flush
+    if (!canceled) {
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+    }
+    if (!mounted) return;
+    final text = _voiceTranscript.trim();
+    setState(() {
+      _voiceListening = false;
+      _voiceCanceling = false;
+      _voiceLevel = 0;
+      if (!canceled && text.isNotEmpty) {
+        final existing = _inputCtrl.text;
+        _inputCtrl.text = existing.isEmpty ? text : '$existing $text';
+        _inputCtrl.selection = TextSelection.collapsed(offset: _inputCtrl.text.length);
+        _voiceBarMode = false;
+      }
+      _voiceTranscript = '';
+    });
   }
 
   void _scrollToBottom({required bool immediate}) {
@@ -2878,6 +2994,9 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
 
   @override
   void dispose() {
+    if (_voiceListening) {
+      _speech.cancel();
+    }
     widget.ctrl.isViewingDetail = false;
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
@@ -3138,6 +3257,78 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      if (_voiceListening)
+                        Container(
+                          margin: const EdgeInsets.fromLTRB(12, 8, 12, 2),
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                          decoration: BoxDecoration(
+                            color: _voiceCanceling
+                                ? p.danger.withValues(alpha: p.isDark ? 0.2 : 0.12)
+                                : p.accentSoft,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: _voiceCanceling
+                                  ? p.danger.withValues(alpha: 0.65)
+                                  : p.accent.withValues(alpha: 0.55),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                _voiceCanceling ? Icons.close_rounded : Icons.mic_rounded,
+                                size: 20,
+                                color: _voiceCanceling ? p.danger : p.accent,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      _voiceCanceling
+                                          ? '松开取消'
+                                          : (_voiceTranscript.isEmpty ? '正在听…' : _voiceTranscript),
+                                      maxLines: 3,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: _voiceCanceling ? p.danger : p.text,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      _voiceCanceling
+                                          ? '手指上移已进入取消区域'
+                                          : '松手转为文字填入输入框 · 上滑取消',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: _voiceCanceling ? p.danger : p.text2,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: List.generate(4, (i) {
+                                  final h = 6.0 + ((_voiceLevel + i * 2) % 10) * 1.4;
+                                  return AnimatedContainer(
+                                    duration: const Duration(milliseconds: 90),
+                                    width: 3,
+                                    height: _voiceCanceling ? 6 : h,
+                                    margin: const EdgeInsets.symmetric(horizontal: 1.5),
+                                    decoration: BoxDecoration(
+                                      color: _voiceCanceling ? p.danger : p.accent,
+                                      borderRadius: BorderRadius.circular(99),
+                                    ),
+                                  );
+                                }),
+                              ),
+                            ],
+                          ),
+                        ),
                       if (_commandMode)
                         Container(
                           padding: const EdgeInsets.fromLTRB(14, 7, 10, 4),
@@ -3191,41 +3382,113 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: TextField(
-                                controller: _inputCtrl,
-                                minLines: 1,
-                                maxLines: 4,
-                                autocorrect: !_commandMode,
-                                onSubmitted: (_) => _submitInput(),
-                                style: TextStyle(
-                                  fontSize: _commandMode ? 13 : 14,
-                                  fontFamily: _commandMode ? 'Menlo' : null,
-                                  color: p.text,
-                                ),
-                                decoration: InputDecoration(
-                                  hintText: _commandMode
-                                      ? '输入单次命令，如 git status…'
-                                      : '输入任务，或输 /run 跑命令…',
-                                  hintStyle: TextStyle(fontSize: 13.5, color: p.text3),
-                                  filled: true,
-                                  fillColor: _commandMode ? p.codeBg : p.surface2,
-                                  isDense: true,
-                                  contentPadding:
-                                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                                  enabledBorder: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(12),
-                                    borderSide: BorderSide(
-                                      color: _commandMode ? p.accent.withValues(alpha: 0.4) : p.border,
+                            if (!_commandMode) ...[
+                              const SizedBox(width: 6),
+                              GestureDetector(
+                                onTap: () => setState(() => _voiceBarMode = !_voiceBarMode),
+                                onLongPressStart: (_) => _startVoiceHold(),
+                                onLongPressMoveUpdate: _updateVoiceDrag,
+                                onLongPressEnd: (_) => _finishVoiceHold(),
+                                onLongPressCancel: () => _finishVoiceHold(forceCancel: true),
+                                child: Container(
+                                  width: 38,
+                                  height: 38,
+                                  decoration: BoxDecoration(
+                                    color: (_voiceListening || _voiceBarMode)
+                                        ? p.accentSoft
+                                        : p.surface2,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: (_voiceListening || _voiceBarMode)
+                                          ? p.accent
+                                          : p.border,
                                     ),
                                   ),
-                                  focusedBorder: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(12),
-                                    borderSide: BorderSide(color: p.accent),
+                                  child: Icon(
+                                    _voiceBarMode
+                                        ? Icons.keyboard_alt_outlined
+                                        : Icons.mic_none_rounded,
+                                    size: 19,
+                                    color: (_voiceListening || _voiceBarMode)
+                                        ? p.accent
+                                        : p.text2,
                                   ),
                                 ),
                               ),
+                            ],
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: (!_commandMode && _voiceBarMode)
+                                  ? GestureDetector(
+                                      onLongPressStart: (_) => _startVoiceHold(),
+                                      onLongPressMoveUpdate: _updateVoiceDrag,
+                                      onLongPressEnd: (_) => _finishVoiceHold(),
+                                      onLongPressCancel: () => _finishVoiceHold(forceCancel: true),
+                                      child: Container(
+                                        height: 40,
+                                        alignment: Alignment.center,
+                                        decoration: BoxDecoration(
+                                          color: _voiceListening
+                                              ? (_voiceCanceling
+                                                  ? p.danger.withValues(alpha: 0.2)
+                                                  : p.accentSoft)
+                                              : p.surface2,
+                                          borderRadius: BorderRadius.circular(12),
+                                          border: Border.all(
+                                            color: _voiceListening
+                                                ? (_voiceCanceling ? p.danger : p.accent)
+                                                : p.border,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          _voiceListening
+                                              ? (_voiceCanceling ? '松开 取消' : '松开 转为文字')
+                                              : '按住 说话，松开转文字',
+                                          style: TextStyle(
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: _voiceListening
+                                                ? (_voiceCanceling ? p.danger : p.accent)
+                                                : p.text,
+                                          ),
+                                        ),
+                                      ),
+                                    )
+                                  : TextField(
+                                      controller: _inputCtrl,
+                                      minLines: 1,
+                                      maxLines: 4,
+                                      autocorrect: !_commandMode,
+                                      onSubmitted: (_) => _submitInput(),
+                                      style: TextStyle(
+                                        fontSize: _commandMode ? 13 : 14,
+                                        fontFamily: _commandMode ? 'Menlo' : null,
+                                        color: p.text,
+                                      ),
+                                      decoration: InputDecoration(
+                                        hintText: _commandMode
+                                            ? '输入单次命令，如 git status…'
+                                            : '输入任务，或按住左侧麦克风说话…',
+                                        hintStyle: TextStyle(fontSize: 13.5, color: p.text3),
+                                        filled: true,
+                                        fillColor: _commandMode ? p.codeBg : p.surface2,
+                                        isDense: true,
+                                        contentPadding:
+                                            const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                        enabledBorder: OutlineInputBorder(
+                                          borderRadius: BorderRadius.circular(12),
+                                          borderSide: BorderSide(
+                                            color: _commandMode
+                                                ? p.accent.withValues(alpha: 0.4)
+                                                : p.border,
+                                          ),
+                                        ),
+                                        focusedBorder: OutlineInputBorder(
+                                          borderRadius: BorderRadius.circular(12),
+                                          borderSide: BorderSide(color: p.accent),
+                                        ),
+                                      ),
+                                    ),
                             ),
                             const SizedBox(width: 8),
                             SizedBox(
