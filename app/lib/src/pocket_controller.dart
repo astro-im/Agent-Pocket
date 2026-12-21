@@ -82,6 +82,8 @@ class ProjectItem {
       );
 }
 
+enum PairState { idle, connecting, timeout, failed }
+
 enum MessageKind { user, assistant, status, cli, error, question, diff }
 
 class ChatEntry {
@@ -309,6 +311,9 @@ class PocketController extends ChangeNotifier {
 
   String? _pendingPairUid;
   String? _pendingPairCode;
+  Timer? _pairTimer;
+  PairState pairState = PairState.idle;
+  String pairMessage = '';
   final Set<String> _seenMessageKeys = {};
 
   bool get isPaired => pairedNodeUid != null && pairedNodeUid!.isNotEmpty;
@@ -449,11 +454,39 @@ class PocketController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void cancelPairing() {
+    _pairTimer?.cancel();
+    _pairTimer = null;
+    _pendingPairUid = null;
+    _pendingPairCode = null;
+    busy = false;
+    pairState = PairState.idle;
+    pairMessage = '';
+    statusBanner = '已取消连接，可重新输入配对码';
+    notifyListeners();
+  }
+
+  void _armPairTimeout(String uid, {int seconds = 15}) {
+    _pairTimer?.cancel();
+    _pairTimer = Timer(Duration(seconds: seconds), () {
+      if (pairState != PairState.connecting) return;
+      _pendingPairUid = null;
+      _pendingPairCode = null;
+      busy = false;
+      pairState = PairState.timeout;
+      pairMessage = '连接超时（电脑 $uid 未响应）。请确认电脑已启动 agent-pocket up，且配对码未过期后重试。';
+      statusBanner = pairMessage;
+      notifyListeners();
+    });
+  }
+
   Future<void> pairWithCode(String rawInput) async {
     final trimmed = rawInput.trim().toUpperCase();
     final idx = trimmed.indexOf('-');
     if (idx <= 0 || idx >= trimmed.length - 1) {
-      statusBanner = '配对码格式应为 {电脑ID}-{6位码}，例如 WU2XSR4A-R4BG5N';
+      pairState = PairState.failed;
+      pairMessage = '配对码格式应为 {电脑ID}-{6位码}，例如 WU2XSR4A-R4BG5N';
+      statusBanner = pairMessage;
       notifyListeners();
       return;
     }
@@ -462,7 +495,10 @@ class PocketController extends ChangeNotifier {
     _pendingPairUid = uid;
     _pendingPairCode = code;
     busy = true;
-    statusBanner = '正在向 $uid 发送配对握手...';
+    pairState = PairState.connecting;
+    pairMessage = '正在向 $uid 发送配对握手，等待电脑响应…';
+    statusBanner = pairMessage;
+    _armPairTimeout(uid, seconds: 15);
     notifyListeners();
 
     try {
@@ -476,8 +512,13 @@ class PocketController extends ChangeNotifier {
         },
       );
     } catch (e) {
+      _pairTimer?.cancel();
+      _pendingPairUid = null;
+      _pendingPairCode = null;
       busy = false;
-      statusBanner = '配对发送失败: $e';
+      pairState = PairState.failed;
+      pairMessage = '配对发送失败: $e';
+      statusBanner = pairMessage;
       notifyListeners();
     }
   }
@@ -744,7 +785,9 @@ class PocketController extends ChangeNotifier {
 
     if (kind == 'pair.meta' && ev.senderUserId == _pendingPairUid) {
       pairedHostName = (payload['host'] ?? ev.senderUserId).toString();
-      statusBanner = '校验通过（$pairedHostName），正在确认绑定...';
+      pairMessage = '校验通过（$pairedHostName），正在确认绑定…';
+      statusBanner = pairMessage;
+      _armPairTimeout(_pendingPairUid!, seconds: 12);
       notifyListeners();
       await _sdk.sendCustom(
         toUid: _pendingPairUid!,
@@ -760,6 +803,12 @@ class PocketController extends ChangeNotifier {
     }
 
     if (kind == 'pair.ack' && ev.senderUserId == _pendingPairUid) {
+      _pairTimer?.cancel();
+      _pairTimer = null;
+      _pendingPairUid = null;
+      _pendingPairCode = null;
+      pairState = PairState.idle;
+      pairMessage = '';
       final host = (payload['host'] ?? ev.senderUserId).toString();
       final existing = machines.where((m) => m.nodeUid == ev.senderUserId);
       if (existing.isNotEmpty) {
@@ -1051,7 +1100,27 @@ class PocketController extends ChangeNotifier {
       final hint = (payload['fix_hint'] ?? '').toString();
       busy = false;
       syncing = false;
-      statusBanner = hint.isEmpty ? '错误: $msg' : '错误: $msg（$hint）';
+      if (pairState == PairState.connecting ||
+          code == 'PAIR_CODE_INVALID' ||
+          code == 'ALREADY_PAIRED') {
+        _pairTimer?.cancel();
+        _pendingPairUid = null;
+        _pendingPairCode = null;
+        pairState = PairState.failed;
+        if (code == 'PAIR_CODE_INVALID') {
+          final rotated = payload['rotated'] == true;
+          pairMessage = rotated
+              ? '配对码错误或已过期，电脑端已自动换新码，请重新查看后输入。'
+              : '配对码错误或已过期，请核对电脑端显示的 6 位配对码后重试。';
+        } else if (code == 'ALREADY_PAIRED') {
+          pairMessage = '该电脑已绑定其他账号。请在电脑终端执行 agent-pocket unpair 后重新连接。';
+        } else {
+          pairMessage = hint.isEmpty ? msg : '$msg（$hint）';
+        }
+        statusBanner = pairMessage;
+      } else {
+        statusBanner = hint.isEmpty ? '错误: $msg' : '错误: $msg（$hint）';
+      }
       if (code == 'UNAUTHORIZED_OWNER') {
         lastSyncLabel = '无权访问（需重新配对）';
       }
@@ -1123,6 +1192,7 @@ class PocketController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _pairTimer?.cancel();
     _sub?.cancel();
     _noticeCtrl.close();
     _sdk.dispose();

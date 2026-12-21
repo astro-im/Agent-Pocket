@@ -625,18 +625,99 @@ class _ConnectPageState extends State<_ConnectPage> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                FilledButton(
-                  onPressed: (!c.relayReady || c.busy) ? null : () => c.pairWithCode(_codeCtrl.text),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: p.accent,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                if (c.pairState != PairState.idle && c.pairMessage.isNotEmpty) ...[
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: c.pairState == PairState.connecting
+                          ? p.accentSoft
+                          : (c.pairState == PairState.timeout
+                              ? p.warningSoft
+                              : p.danger.withValues(alpha: p.isDark ? 0.16 : 0.1)),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: c.pairState == PairState.connecting
+                            ? p.accent.withValues(alpha: 0.45)
+                            : (c.pairState == PairState.timeout
+                                ? p.warning.withValues(alpha: 0.55)
+                                : p.danger.withValues(alpha: 0.5)),
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: c.pairState == PairState.connecting
+                              ? SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: p.accent),
+                                )
+                              : Icon(
+                                  c.pairState == PairState.timeout
+                                      ? Icons.schedule_rounded
+                                      : Icons.error_outline_rounded,
+                                  size: 16,
+                                  color: c.pairState == PairState.timeout ? p.warning : p.danger,
+                                ),
+                        ),
+                        const SizedBox(width: 9),
+                        Expanded(
+                          child: Text(
+                            c.pairMessage,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              height: 1.45,
+                              color: c.pairState == PairState.connecting
+                                  ? p.text
+                                  : (c.pairState == PairState.timeout ? p.warning : p.danger),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                  child: Text(
-                    c.busy ? '连接中...' : '确认连接电脑',
-                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
-                  ),
+                  const SizedBox(height: 12),
+                ],
+                Row(
+                  children: [
+                    if (c.pairState == PairState.connecting) ...[
+                      OutlinedButton(
+                        onPressed: () => c.cancelPairing(),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: p.text2,
+                          side: BorderSide(color: p.border),
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        child: const Text('取消'),
+                      ),
+                      const SizedBox(width: 10),
+                    ],
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: (!c.relayReady || c.busy)
+                            ? null
+                            : () => c.pairWithCode(_codeCtrl.text),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: p.accent,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        child: Text(
+                          c.busy
+                              ? '连接中…'
+                              : ((c.pairState == PairState.timeout ||
+                                      c.pairState == PairState.failed)
+                                  ? '重新连接'
+                                  : '确认连接电脑'),
+                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 12),
                 Center(
