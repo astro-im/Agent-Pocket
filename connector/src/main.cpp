@@ -19,6 +19,19 @@
 namespace fs = std::filesystem;
 using namespace agent_pocket;
 
+#ifndef AGENT_POCKET_VERSION
+#define AGENT_POCKET_VERSION "0.2.0"
+#endif
+#ifndef AGENT_POCKET_DEFAULT_APP_ID
+#define AGENT_POCKET_DEFAULT_APP_ID ""
+#endif
+#ifndef AGENT_POCKET_DEFAULT_CLIENT_SECRET
+#define AGENT_POCKET_DEFAULT_CLIENT_SECRET ""
+#endif
+#ifndef AGENT_POCKET_DEFAULT_NAV_URL
+#define AGENT_POCKET_DEFAULT_NAV_URL "https://nav.astro-talk.org"
+#endif
+
 namespace {
 
 std::atomic<bool> g_stop_requested{false};
@@ -240,8 +253,8 @@ int main(int argc, char** argv) {
       if (std::string("--once") == argv[i]) run_once = true;
     }
 
-    std::cout << "\n  Agent-Pocket Connector v0.1.0 (C++ · im_net_sdk "
-              << RelayClient::SdkVersion() << ")\n";
+    std::cout << "\n  Agent-Pocket Connector v" << AGENT_POCKET_VERSION
+              << " (C++ · im_net_sdk " << RelayClient::SdkVersion() << ")\n";
     auto results = RunFourToolDoctor();
     int ready = PrintDoctorReport(results);
 
@@ -251,18 +264,21 @@ int main(int argc, char** argv) {
     RestrictPermissions(state_dir, true);
 
     auto dotenv = LoadDotEnv(state_dir + "/.env");
-    auto get_cfg = [&](const std::string& flag, const char* env_key) {
+    auto get_cfg = [&](const std::string& flag, const char* env_key, const char* builtin_default) {
       std::string v = ArgValue(argc, argv, flag, GetEnvString(env_key));
       if (v.empty()) {
         auto it = dotenv.find(env_key);
         if (it != dotenv.end()) v = it->second;
       }
+      if (v.empty() && builtin_default) {
+        v = builtin_default;
+      }
       return v;
     };
 
-    std::string app_id = get_cfg("--app-id", "AGENT_POCKET_APP_ID");
-    std::string secret = get_cfg("--secret", "AGENT_POCKET_CLIENT_SECRET");
-    std::string nav = get_cfg("--nav", "AGENT_POCKET_NAV_URL");
+    std::string app_id = get_cfg("--app-id", "AGENT_POCKET_APP_ID", AGENT_POCKET_DEFAULT_APP_ID);
+    std::string secret = get_cfg("--secret", "AGENT_POCKET_CLIENT_SECRET", AGENT_POCKET_DEFAULT_CLIENT_SECRET);
+    std::string nav = get_cfg("--nav", "AGENT_POCKET_NAV_URL", AGENT_POCKET_DEFAULT_NAV_URL);
 
     if (app_id.empty() || secret.empty() || nav.empty()) {
       auto pair = RelayClient::GeneratePairingCode();
@@ -383,6 +399,9 @@ int main(int argc, char** argv) {
     std::string app_id = dotenv["AGENT_POCKET_APP_ID"];
     std::string secret = dotenv["AGENT_POCKET_CLIENT_SECRET"];
     std::string nav = dotenv["AGENT_POCKET_NAV_URL"];
+    if (app_id.empty()) app_id = AGENT_POCKET_DEFAULT_APP_ID;
+    if (secret.empty()) secret = AGENT_POCKET_DEFAULT_CLIENT_SECRET;
+    if (nav.empty()) nav = AGENT_POCKET_DEFAULT_NAV_URL;
     if (app_id.empty() || secret.empty() || nav.empty()) {
       std::cerr << "缺少 ~/.agent-pocket/.env 配置\n";
       return 1;
@@ -515,10 +534,10 @@ int main(int argc, char** argv) {
     RelayConfig cfg;
     cfg.storage_dir = state_dir + "/sdk_data";
     cfg.environment = "prod";
-    cfg.app_id = dotenv["AGENT_POCKET_APP_ID"];
-    cfg.client_secret = dotenv["AGENT_POCKET_CLIENT_SECRET"];
+    cfg.app_id = dotenv["AGENT_POCKET_APP_ID"].empty() ? std::string(AGENT_POCKET_DEFAULT_APP_ID) : dotenv["AGENT_POCKET_APP_ID"];
+    cfg.client_secret = dotenv["AGENT_POCKET_CLIENT_SECRET"].empty() ? std::string(AGENT_POCKET_DEFAULT_CLIENT_SECRET) : dotenv["AGENT_POCKET_CLIENT_SECRET"];
     cfg.nav_type = "http";
-    cfg.nav_host = dotenv["AGENT_POCKET_NAV_URL"];
+    cfg.nav_host = dotenv["AGENT_POCKET_NAV_URL"].empty() ? std::string(AGENT_POCKET_DEFAULT_NAV_URL) : dotenv["AGENT_POCKET_NAV_URL"];
 
     RelayClient relay;
     std::string err, uid;

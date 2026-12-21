@@ -94,10 +94,58 @@ if(NOT AGENT_POCKET_GIT_SHA)
   set(AGENT_POCKET_GIT_SHA "dev")
 endif()
 get_filename_component(AGENT_POCKET_REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+
+# Compile-time default Astro IM relay config (never committed to git; injected from
+# -DAGENT_POCKET_DEFAULT_*, environment variables, or local untracked ../.env).
+set(_ap_app_id "")
+set(_ap_secret "")
+set(_ap_nav "https://nav.astro-talk.org")
+
+set(_ap_env_file "${AGENT_POCKET_REPO_DIR}/.env")
+if(EXISTS "${_ap_env_file}")
+  file(STRINGS "${_ap_env_file}" _ap_env_lines)
+  foreach(_line IN LISTS _ap_env_lines)
+    string(STRIP "${_line}" _line)
+    if(_line STREQUAL "" OR _line MATCHES "^#")
+      continue()
+    endif()
+    if(_line MATCHES "^AGENT_POCKET_APP_ID=(.*)$")
+      set(_ap_app_id "${CMAKE_MATCH_1}")
+    elseif(_line MATCHES "^AGENT_POCKET_CLIENT_SECRET=(.*)$")
+      set(_ap_secret "${CMAKE_MATCH_1}")
+    elseif(_line MATCHES "^AGENT_POCKET_NAV_URL=(.*)$")
+      set(_ap_nav "${CMAKE_MATCH_1}")
+    endif()
+  endforeach()
+endif()
+
+if(DEFINED ENV{AGENT_POCKET_APP_ID} AND NOT "$ENV{AGENT_POCKET_APP_ID}" STREQUAL "")
+  set(_ap_app_id "$ENV{AGENT_POCKET_APP_ID}")
+endif()
+if(DEFINED ENV{AGENT_POCKET_CLIENT_SECRET} AND NOT "$ENV{AGENT_POCKET_CLIENT_SECRET}" STREQUAL "")
+  set(_ap_secret "$ENV{AGENT_POCKET_CLIENT_SECRET}")
+endif()
+if(DEFINED ENV{AGENT_POCKET_NAV_URL} AND NOT "$ENV{AGENT_POCKET_NAV_URL}" STREQUAL "")
+  set(_ap_nav "$ENV{AGENT_POCKET_NAV_URL}")
+endif()
+
+set(AGENT_POCKET_DEFAULT_APP_ID "${_ap_app_id}" CACHE STRING "Built-in default IM App ID")
+set(AGENT_POCKET_DEFAULT_CLIENT_SECRET "${_ap_secret}" CACHE STRING "Built-in default IM Client Secret")
+set(AGENT_POCKET_DEFAULT_NAV_URL "${_ap_nav}" CACHE STRING "Built-in default IM Nav URL")
+
+if(NOT AGENT_POCKET_DEFAULT_APP_ID STREQUAL "" AND NOT AGENT_POCKET_DEFAULT_CLIENT_SECRET STREQUAL "")
+  message(STATUS "Built-in default relay credentials: enabled (nav=${AGENT_POCKET_DEFAULT_NAV_URL})")
+else()
+  message(STATUS "Built-in default relay credentials: disabled (will read ~/.agent-pocket/.env at runtime)")
+endif()
+
 target_compile_definitions(agent-pocket PRIVATE
   AGENT_POCKET_VERSION="0.2.0"
   AGENT_POCKET_GIT_SHA="${AGENT_POCKET_GIT_SHA}"
   AGENT_POCKET_REPO_DIR="${AGENT_POCKET_REPO_DIR}"
+  AGENT_POCKET_DEFAULT_APP_ID="${AGENT_POCKET_DEFAULT_APP_ID}"
+  AGENT_POCKET_DEFAULT_CLIENT_SECRET="${AGENT_POCKET_DEFAULT_CLIENT_SECRET}"
+  AGENT_POCKET_DEFAULT_NAV_URL="${AGENT_POCKET_DEFAULT_NAV_URL}"
 )
 
 if(APPLE)

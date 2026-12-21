@@ -67,6 +67,10 @@ jobs:
 
       - name: Configure & Build (Ninja Release)
         shell: pwsh
+        env:
+          AGENT_POCKET_APP_ID: ${{ secrets.AGENT_POCKET_APP_ID }}
+          AGENT_POCKET_CLIENT_SECRET: ${{ secrets.AGENT_POCKET_CLIENT_SECRET }}
+          AGENT_POCKET_NAV_URL: ${{ secrets.AGENT_POCKET_NAV_URL }}
         run: |
           $args = @("-G", "Ninja", "-S", "connector", "-B", "connector/build", "-DCMAKE_BUILD_TYPE=Release")
           if ($env:IM_NET_SDK_PREBUILT_DIR) {
@@ -138,6 +142,10 @@ jobs:
             connector-macos-arm64-
 
       - name: Configure & Build (Ninja Release)
+        env:
+          AGENT_POCKET_APP_ID: ${{ secrets.AGENT_POCKET_APP_ID }}
+          AGENT_POCKET_CLIENT_SECRET: ${{ secrets.AGENT_POCKET_CLIENT_SECRET }}
+          AGENT_POCKET_NAV_URL: ${{ secrets.AGENT_POCKET_NAV_URL }}
         run: |
           CMAKE_ARGS=(-G Ninja -S connector -B connector/build -DCMAKE_BUILD_TYPE=Release)
           if [ -n "${IM_NET_SDK_PREBUILT_DIR:-}" ]; then
@@ -170,9 +178,85 @@ jobs:
           name: agent-pocket-macos-arm64
           path: dist/agent-pocket-macos-arm64.tar.gz
 
+  build-linux-x64:
+    name: Build Linux x64 (agent-pocket-linux-x64.tar.gz)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Agent-Pocket
+        uses: actions/checkout@v4
+
+      - name: Install Build Tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build libssl-dev libsqlite3-dev
+
+      - name: Prepare im_net_sdk (prebuilt URL or private repo source)
+        env:
+          PREBUILT_URL: ${{ secrets.IM_NET_SDK_LINUX_X64_URL }}
+          SDK_TOKEN: ${{ secrets.IM_NET_SDK_TOKEN }}
+        run: |
+          if [ -n "${PREBUILT_URL}" ]; then
+            echo "Downloading prebuilt im_net_sdk for Linux x64..."
+            mkdir -p "${RUNNER_TEMP}/im_net_sdk_prebuilt"
+            curl -fsSL "${PREBUILT_URL}" -o "${RUNNER_TEMP}/im_net_sdk_linux.tar.gz"
+            tar -xzf "${RUNNER_TEMP}/im_net_sdk_linux.tar.gz" -C "${RUNNER_TEMP}/im_net_sdk_prebuilt"
+            echo "IM_NET_SDK_PREBUILT_DIR=${RUNNER_TEMP}/im_net_sdk_prebuilt" >> "${GITHUB_ENV}"
+          elif [ -n "${SDK_TOKEN}" ]; then
+            echo "Cloning AstroTalk2026/im_net_sdk..."
+            git clone --depth 1 "https://x-access-token:${SDK_TOKEN}@github.com/AstroTalk2026/im_net_sdk.git" "${RUNNER_TEMP}/im_net_sdk"
+            echo "IM_NET_SDK_DIR=${RUNNER_TEMP}/im_net_sdk" >> "${GITHUB_ENV}"
+          else
+            echo "::error::Missing secret: configure either IM_NET_SDK_LINUX_X64_URL (recommended) or IM_NET_SDK_TOKEN."
+            exit 1
+          fi
+
+      - name: Cache Connector Build Tree
+        uses: actions/cache@v4
+        with:
+          path: connector/build
+          key: connector-linux-x64-${{ hashFiles('connector/CMakeLists.txt') }}-${{ github.sha }}
+          restore-keys: |
+            connector-linux-x64-${{ hashFiles('connector/CMakeLists.txt') }}-
+            connector-linux-x64-
+
+      - name: Configure & Build (Ninja Release)
+        env:
+          AGENT_POCKET_APP_ID: ${{ secrets.AGENT_POCKET_APP_ID }}
+          AGENT_POCKET_CLIENT_SECRET: ${{ secrets.AGENT_POCKET_CLIENT_SECRET }}
+          AGENT_POCKET_NAV_URL: ${{ secrets.AGENT_POCKET_NAV_URL }}
+        run: |
+          CMAKE_ARGS=(-G Ninja -S connector -B connector/build -DCMAKE_BUILD_TYPE=Release)
+          if [ -n "${IM_NET_SDK_PREBUILT_DIR:-}" ]; then
+            CMAKE_ARGS+=("-DIM_NET_SDK_PREBUILT_DIR=${IM_NET_SDK_PREBUILT_DIR}")
+          else
+            CMAKE_ARGS+=("-DIM_NET_SDK_DIR=${IM_NET_SDK_DIR}")
+          fi
+          cmake "${CMAKE_ARGS[@]}"
+          cmake --build connector/build --target agent-pocket -j
+
+      - name: Package agent-pocket-linux-x64.tar.gz
+        run: |
+          STAGE="${RUNNER_TEMP}/pkg-linux-x64"
+          mkdir -p "${STAGE}"
+          cp connector/build/agent-pocket "${STAGE}/"
+          chmod 755 "${STAGE}/agent-pocket"
+          for libfile in connector/build/libim_net_sdk.so connector/build/lib/release/libim_net_sdk.so; do
+            if [ -f "${libfile}" ]; then
+              cp "${libfile}" "${STAGE}/"
+              break
+            fi
+          done
+          cp -R connector/plugins "${STAGE}/plugins"
+          mkdir -p dist
+          tar -czf dist/agent-pocket-linux-x64.tar.gz -C "${STAGE}" .
+
+      - name: Upload Linux Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-pocket-linux-x64
+          path: dist/agent-pocket-linux-x64.tar.gz
+
   publish-release:
     name: Publish GitHub Release
-    needs: [build-windows-x64, build-macos-arm64]
+    needs: [build-windows-x64, build-macos-arm64, build-linux-x64]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Agent-Pocket (for install scripts)
@@ -199,6 +283,7 @@ jobs:
           files: |
             release-assets/agent-pocket-windows-x64.zip
             release-assets/agent-pocket-macos-arm64.tar.gz
+            release-assets/agent-pocket-linux-x64.tar.gz
             release-assets/SHA256SUMS.txt
             connector/scripts/install.sh
             connector/scripts/install.ps1

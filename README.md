@@ -43,11 +43,13 @@
 
 ## CI 发布预编译包（GitHub Actions）
 
-工作流见 [release-connector.yml](.github/workflows/release-connector.yml)，在推送 `v*` 标签或手动触发 `workflow_dispatch` 时自动构建并发布 `agent-pocket-windows-x64.zip` 与 `agent-pocket-macos-arm64.tar.gz` 到 GitHub Releases。
+工作流见 [release-connector.yml](.github/workflows/release-connector.yml)，在推送 `v*` 标签或手动触发 `workflow_dispatch` 时自动构建并发布 `agent-pocket-windows-x64.zip`、`agent-pocket-macos-arm64.tar.gz`、`agent-pocket-linux-x64.tar.gz` 与安装脚本到 GitHub Releases。
 
-仓库 Secrets 配置（二选一）：
-- **推荐（最快）**：配置 `IM_NET_SDK_WINDOWS_URL` 与 `IM_NET_SDK_MACOS_ARM64_URL`（指向预编译 `im_net_sdk` 压缩包，跳过重编 SDK）
-- **源码方式**：配置 `IM_NET_SDK_TOKEN`（具备 `AstroTalk2026/im_net_sdk` 只读权限的 PAT）
+仓库 Secrets 配置：
+- **默认中转凭证（编译期注入，实现零配置开箱即用，源码零硬编码）**：`AGENT_POCKET_APP_ID`、`AGENT_POCKET_CLIENT_SECRET`、`AGENT_POCKET_NAV_URL`
+- **`im_net_sdk` 依赖（二选一）**：
+  - **推荐（最快）**：`IM_NET_SDK_WINDOWS_URL`、`IM_NET_SDK_MACOS_ARM64_URL`、`IM_NET_SDK_LINUX_X64_URL`（指向预编译 `im_net_sdk` 压缩包，跳过重编 SDK）
+  - **源码方式**：`IM_NET_SDK_TOKEN`（具备 `AstroTalk2026/im_net_sdk` 只读权限的 PAT）
 
 ## 本地源码开发（Connector C++）
 
