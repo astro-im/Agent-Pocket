@@ -64,7 +64,7 @@ jobs:
               -S "${RUNNER_TEMP}/im_net_sdk/packaging" \
               -B "${RUNNER_TEMP}/im_net_sdk_build" \
               -DCMAKE_BUILD_TYPE=Release \
-              -DCMAKE_CXX_FLAGS="-include system_error -include algorithm -DMQTTTime_clock_gettime=clock_gettime" \
+              -DCMAKE_CXX_FLAGS="-include system_error -include algorithm -include cstring -include cstdint -DMQTTTime_clock_gettime=clock_gettime" \
               -DCMAKE_PREFIX_PATH="${PROTO_SHIM}" \
               -DASTRO_IM_PROTO_ROOT="/nonexistent" \
               -DHANDSHAKE_GEN_DIR="${HGEN}"
