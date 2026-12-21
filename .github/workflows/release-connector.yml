@@ -175,6 +175,9 @@ jobs:
     needs: [build-windows-x64, build-macos-arm64]
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout Agent-Pocket (for install scripts)
+        uses: actions/checkout@v4
+
       - name: Download All Artifacts
         uses: actions/download-artifact@v4
         with:
@@ -197,3 +200,5 @@ jobs:
             release-assets/agent-pocket-windows-x64.zip
             release-assets/agent-pocket-macos-arm64.tar.gz
             release-assets/SHA256SUMS.txt
+            connector/scripts/install.sh
+            connector/scripts/install.ps1

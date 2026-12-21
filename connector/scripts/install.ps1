@@ -1,5 +1,5 @@
 ﻿# Agent-Pocket Connector · Windows 原生一键安装脚本（免编译、免 UAC、单次授权）
-# 用法: irm https://raw.githubusercontent.com/astro-im/Agent-Pocket/main/connector/scripts/install.ps1 | iex
+# 用法: irm https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.ps1 | iex
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
@@ -33,11 +33,18 @@ try {
     $Downloaded = $false
 
     Write-Host "正在下载 Agent-Pocket Windows 预编译单包 ($AssetName)..." -ForegroundColor Cyan
-    try {
-        Invoke-WebRequest -Uri $DownloadUrl -OutFile $ZipPath -UseBasicParsing
-        $Downloaded = $true
-    } catch {
-        Write-Host "⚠ 未能从 Release 下载预编译包 ($DownloadUrl): $($_.Exception.Message)" -ForegroundColor Yellow
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        try {
+            Invoke-WebRequest -Uri $DownloadUrl -OutFile $ZipPath -UseBasicParsing
+            $Downloaded = $true
+            break
+        } catch {
+            if ($attempt -lt 3) {
+                Start-Sleep -Seconds 1
+            } else {
+                Write-Host "⚠ 未能从 Release 下载预编译包 ($DownloadUrl): $($_.Exception.Message)" -ForegroundColor Yellow
+            }
+        }
     }
 
     if ($Downloaded) {

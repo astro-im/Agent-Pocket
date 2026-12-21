@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Agent-Pocket Connector · macOS / Linux 一键安装脚本（预编译优先、免 clone、单次授权）
-# 远程用法: curl -fsSL https://raw.githubusercontent.com/astro-im/Agent-Pocket/main/connector/scripts/install.sh | bash -s -- --up
+# 远程用法: curl -fsSL --retry 3 https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.sh | bash -s -- --up
 set -euo pipefail
 
 REPO="${AGENT_POCKET_REPO:-astro-im/Agent-Pocket}"
@@ -123,7 +123,7 @@ fi
 # 2. 预编译 Release 极速下载安装（默认路径，5-10 秒完成）
 if [[ "${INSTALLED}" -eq 0 ]]; then
   echo "正在下载 Agent-Pocket 预编译包 (${ASSET_NAME})..."
-  if curl -fsSL "${DOWNLOAD_URL}" -o "${TMP_DIR}/${ASSET_NAME}"; then
+  if curl -fsSL --retry 3 --retry-all-errors --retry-delay 1 --connect-timeout 10 "${DOWNLOAD_URL}" -o "${TMP_DIR}/${ASSET_NAME}"; then
     mkdir -p "${TMP_DIR}/extract"
     tar -xzf "${TMP_DIR}/${ASSET_NAME}" -C "${TMP_DIR}/extract"
     EXTRACTED_BIN="$(find "${TMP_DIR}/extract" -type f -name 'agent-pocket' | head -n 1 || true)"

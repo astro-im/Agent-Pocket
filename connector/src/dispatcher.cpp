@@ -955,7 +955,7 @@ for tc in d.get("tool_calls") or []:
 #ifdef _WIN32
       r = RunCommand(
           "powershell -NoProfile -ExecutionPolicy Bypass -Command "
-          "\"irm https://raw.githubusercontent.com/astro-im/Agent-Pocket/main/connector/scripts/install.ps1 | iex\"",
+          "\"irm https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.ps1 | iex\"",
           "", 60000);
 #else
       if (PathExists(repo_dir + "/.git") && PathExists(repo_dir + "/connector/build")) {
@@ -965,7 +965,7 @@ for tc in d.get("tool_calls") or []:
             repo_dir, 45000);
       } else {
         r = RunCommand(
-            "curl -fsSL https://raw.githubusercontent.com/astro-im/Agent-Pocket/main/connector/scripts/install.sh | bash -s -- --no-run",
+            "curl -fsSL --retry 3 https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.sh | bash -s -- --no-run",
             "", 60000);
       }
 #endif

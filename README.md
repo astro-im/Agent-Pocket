@@ -22,11 +22,11 @@
 
 - **Windows (PowerShell，免管理员 / 免编译)**：
   ```powershell
-  irm https://raw.githubusercontent.com/astro-im/Agent-Pocket/main/connector/scripts/install.ps1 | iex
+  irm https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.ps1 | iex
   ```
 - **macOS / Linux**：
   ```bash
-  curl -fsSL https://raw.githubusercontent.com/astro-im/Agent-Pocket/main/connector/scripts/install.sh | bash -s -- --up
+  curl -fsSL https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.sh | bash -s -- --up
   ```
 
 ## AI 安装指引（Agent 请按此执行）
