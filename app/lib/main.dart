@@ -2831,6 +2831,8 @@ class _SessionDetailPage extends StatelessWidget {
   }
 }
 
+enum _VoiceHoldZone { send, cancel, edit }
+
 class _SessionDetailBody extends StatefulWidget {
   final PocketController ctrl;
   final bool embedded;
@@ -2847,8 +2849,9 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
   bool _commandMode = false;
   bool _voiceBarMode = false;
   bool _voiceListening = false;
-  bool _voiceCanceling = false;
+  _VoiceHoldZone _voiceZone = _VoiceHoldZone.send;
   bool _speechReady = false;
+  bool _speechUnavailable = false;
   String _voiceTranscript = '';
   double _voiceLevel = 0;
   String _lastSessionId = '';
@@ -2997,45 +3000,24 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
     HapticFeedback.mediumImpact();
     setState(() {
       _voiceListening = true;
-      _voiceCanceling = false;
+      _voiceZone = _VoiceHoldZone.send;
       _voiceTranscript = '';
       _voiceLevel = 0;
+      _speechUnavailable = false;
     });
     if (!_speechReady) {
       try {
         _speechReady = await _speech.initialize(
-          onError: (err) {
-            if (!mounted) return;
-            setState(() {
-              _voiceListening = false;
-              _voiceCanceling = false;
-            });
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                behavior: SnackBarBehavior.floating,
-                content: Text('语音识别不可用：${err.errorMsg}'),
-                duration: const Duration(seconds: 2),
-              ),
-            );
-          },
+          onError: (_) {},
         );
-      } catch (e) {
+      } catch (_) {
         _speechReady = false;
       }
     }
-    if (!mounted) return;
+    if (!mounted || !_voiceListening) return;
     if (!_speechReady) {
-      setState(() {
-        _voiceListening = false;
-        _voiceCanceling = false;
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          behavior: SnackBarBehavior.floating,
-          content: Text('当前设备未开启麦克风/语音识别权限（模拟器需在真机体验完整实时语音）'),
-          duration: Duration(seconds: 3),
-        ),
-      );
+      // Keep overlay open on simulator so user can preview the full WeChat gesture & zones
+      setState(() => _speechUnavailable = true);
       return;
     }
     try {
@@ -3057,48 +3039,68 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
       );
     } catch (_) {
       if (!mounted) return;
-      setState(() => _voiceListening = false);
+      setState(() => _speechUnavailable = true);
     }
   }
 
   void _updateVoiceDrag(LongPressMoveUpdateDetails details) {
     if (!_voiceListening) return;
-    final cancelNow = details.offsetFromOrigin.dy < -56;
-    if (cancelNow != _voiceCanceling) {
+    final box = context.findRenderObject() as RenderBox?;
+    final width = box?.size.width ?? MediaQuery.of(context).size.width;
+    final globalX = details.globalPosition.dx;
+    final dy = details.offsetFromOrigin.dy;
+
+    _VoiceHoldZone nextZone = _VoiceHoldZone.send;
+    if (dy < -44) {
+      if (globalX < width * 0.48) {
+        nextZone = _VoiceHoldZone.cancel;
+      } else {
+        nextZone = _VoiceHoldZone.edit;
+      }
+    }
+    if (nextZone != _voiceZone) {
       HapticFeedback.selectionClick();
-      setState(() => _voiceCanceling = cancelNow);
+      setState(() => _voiceZone = nextZone);
     }
   }
 
   Future<void> _finishVoiceHold({bool forceCancel = false}) async {
     if (!_voiceListening) return;
-    final canceled = forceCancel || _voiceCanceling;
-    try {
-      if (canceled) {
-        await _speech.cancel();
-      } else {
-        await _speech.stop();
+    final zone = forceCancel ? _VoiceHoldZone.cancel : _voiceZone;
+    if (_speechReady) {
+      try {
+        if (zone == _VoiceHoldZone.cancel) {
+          await _speech.cancel();
+        } else {
+          await _speech.stop();
+        }
+      } catch (_) {}
+      if (zone != _VoiceHoldZone.cancel) {
+        await Future<void>.delayed(const Duration(milliseconds: 120));
       }
-    } catch (_) {}
-
-    // Give the recognizer a tiny moment for the final partial flush
-    if (!canceled) {
-      await Future<void>.delayed(const Duration(milliseconds: 120));
     }
     if (!mounted) return;
     final text = _voiceTranscript.trim();
+    final p = _PocketPalette.of(widget.ctrl.isDarkMode);
     setState(() {
       _voiceListening = false;
-      _voiceCanceling = false;
+      _voiceZone = _VoiceHoldZone.send;
       _voiceLevel = 0;
-      if (!canceled && text.isNotEmpty) {
-        final existing = _inputCtrl.text;
-        _inputCtrl.text = existing.isEmpty ? text : '$existing $text';
-        _inputCtrl.selection = TextSelection.collapsed(offset: _inputCtrl.text.length);
-        _voiceBarMode = false;
-      }
       _voiceTranscript = '';
     });
+
+    if (zone == _VoiceHoldZone.cancel || text.isEmpty) {
+      return;
+    }
+    if (zone == _VoiceHoldZone.send) {
+      widget.ctrl.sendInActiveSession(text);
+    } else if (zone == _VoiceHoldZone.edit) {
+      final existing = _inputCtrl.text;
+      _inputCtrl.text = existing.isEmpty ? text : '$existing $text';
+      _inputCtrl.selection = TextSelection.collapsed(offset: _inputCtrl.text.length);
+      setState(() => _voiceBarMode = false);
+      await _openExpandedEditor(context, p);
+    }
   }
 
   void _scrollToBottom({required bool immediate}) {
@@ -3356,308 +3358,241 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                 ),
         );
 
-        return Scaffold(
-          backgroundColor: p.bg,
-          appBar: header,
-          body: Column(
-            children: [
-              Expanded(
-                child: s.messages.isEmpty
-                    ? Center(
-                        child: Text(
-                          s.loadingHistory ? '正在从电脑读取历史对话…' : '暂无消息，在下方输入即可继续任务',
-                          style: TextStyle(fontSize: 13.5, color: p.text3),
-                        ),
-                      )
-                    : ListView.builder(
-                        controller: _scrollCtrl,
-                        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-                        itemCount: s.messages.length,
-                        itemBuilder: (_, i) => _buildMessageItem(context, s.messages[i], p),
-                      ),
-              ),
-
-              // Demo Composer (with Command Mode bar + `＋` trigger)
-              Container(
-                decoration: BoxDecoration(
-                  color: p.surface,
-                  border: Border(
-                    top: BorderSide(color: _commandMode ? p.accent.withValues(alpha: 0.6) : p.border),
-                  ),
-                ),
-                child: SafeArea(
-                  top: false,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (_voiceListening)
-                        Container(
-                          margin: const EdgeInsets.fromLTRB(12, 8, 12, 2),
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                          decoration: BoxDecoration(
-                            color: _voiceCanceling
-                                ? p.danger.withValues(alpha: p.isDark ? 0.2 : 0.12)
-                                : p.accentSoft,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: _voiceCanceling
-                                  ? p.danger.withValues(alpha: 0.65)
-                                  : p.accent.withValues(alpha: 0.55),
+        return Stack(
+          children: [
+            Scaffold(
+              backgroundColor: p.bg,
+              appBar: header,
+              body: Column(
+                children: [
+                  Expanded(
+                    child: s.messages.isEmpty
+                        ? Center(
+                            child: Text(
+                              s.loadingHistory ? '正在从电脑读取历史对话…' : '暂无消息，在下方输入即可继续任务',
+                              style: TextStyle(fontSize: 13.5, color: p.text3),
                             ),
+                          )
+                        : ListView.builder(
+                            controller: _scrollCtrl,
+                            padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                            itemCount: s.messages.length,
+                            itemBuilder: (_, i) => _buildMessageItem(context, s.messages[i], p),
                           ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                _voiceCanceling ? Icons.close_rounded : Icons.mic_rounded,
-                                size: 20,
-                                color: _voiceCanceling ? p.danger : p.accent,
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      _voiceCanceling
-                                          ? '松开取消'
-                                          : (_voiceTranscript.isEmpty ? '正在听…' : _voiceTranscript),
-                                      maxLines: 3,
+                  ),
+
+                  // WeChat-style borderless composer
+                  Container(
+                    decoration: BoxDecoration(
+                      color: p.surface,
+                      border: Border(
+                        top: BorderSide(color: _commandMode ? p.accent.withValues(alpha: 0.6) : p.border),
+                      ),
+                    ),
+                    child: SafeArea(
+                      top: false,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_commandMode)
+                            Container(
+                              padding: const EdgeInsets.fromLTRB(14, 7, 10, 4),
+                              child: Row(
+                                children: [
+                                  Icon(Icons.terminal_rounded, size: 14, color: p.accent),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      '命令 · ${s.cwd.isEmpty ? "默认目录" : s.cwd}',
+                                      maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
-                                        fontSize: 13.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: _voiceCanceling ? p.danger : p.text,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      _voiceCanceling
-                                          ? '手指上移已进入取消区域'
-                                          : '松手转为文字填入输入框 · 上滑取消',
-                                      style: TextStyle(
                                         fontSize: 11.5,
-                                        color: _voiceCanceling ? p.danger : p.text2,
+                                        fontFamily: 'Menlo',
+                                        color: p.accent,
                                       ),
                                     ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: List.generate(4, (i) {
-                                  final h = 6.0 + ((_voiceLevel + i * 2) % 10) * 1.4;
-                                  return AnimatedContainer(
-                                    duration: const Duration(milliseconds: 90),
-                                    width: 3,
-                                    height: _voiceCanceling ? 6 : h,
-                                    margin: const EdgeInsets.symmetric(horizontal: 1.5),
-                                    decoration: BoxDecoration(
-                                      color: _voiceCanceling ? p.danger : p.accent,
-                                      borderRadius: BorderRadius.circular(99),
+                                  ),
+                                  GestureDetector(
+                                    onTap: () => setState(() => _commandMode = false),
+                                    child: Text(
+                                      '切回对话 ×',
+                                      style: TextStyle(fontSize: 11.5, color: p.text2),
                                     ),
-                                  );
-                                }),
-                              ),
-                            ],
-                          ),
-                        ),
-                      if (_commandMode)
-                        Container(
-                          padding: const EdgeInsets.fromLTRB(14, 7, 10, 4),
-                          child: Row(
-                            children: [
-                              Icon(Icons.terminal_rounded, size: 14, color: p.accent),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  '命令 · ${s.cwd.isEmpty ? "默认目录" : s.cwd}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    fontFamily: 'Menlo',
-                                    color: p.accent,
                                   ),
-                                ),
+                                ],
                               ),
-                              GestureDetector(
-                                onTap: () => setState(() => _commandMode = false),
-                                child: Text(
-                                  '切回对话 ×',
-                                  style: TextStyle(fontSize: 11.5, color: p.text2),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            // Left: WeChat-style clean Voice / Keyboard icon (no heavy box)
-                            if (!_commandMode)
-                              GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: () => setState(() => _voiceBarMode = !_voiceBarMode),
-                                onLongPressStart: (_) => _startVoiceHold(),
-                                onLongPressMoveUpdate: _updateVoiceDrag,
-                                onLongPressEnd: (_) => _finishVoiceHold(),
-                                onLongPressCancel: () => _finishVoiceHold(forceCancel: true),
-                                child: SizedBox(
-                                  width: 34,
-                                  height: 36,
-                                  child: Icon(
-                                    _voiceBarMode
-                                        ? Icons.keyboard_alt_outlined
-                                        : Icons.mic_none_rounded,
-                                    size: 24,
-                                    color: (_voiceListening || _voiceBarMode)
-                                        ? p.accent
-                                        : p.text2,
+                            ),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                // Left: WeChat-style clean Voice / Keyboard icon
+                                if (!_commandMode)
+                                  GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () => setState(() => _voiceBarMode = !_voiceBarMode),
+                                    onLongPressStart: (_) => _startVoiceHold(),
+                                    onLongPressMoveUpdate: _updateVoiceDrag,
+                                    onLongPressEnd: (_) => _finishVoiceHold(),
+                                    onLongPressCancel: () => _finishVoiceHold(forceCancel: true),
+                                    child: SizedBox(
+                                      width: 34,
+                                      height: 36,
+                                      child: Icon(
+                                        _voiceBarMode
+                                            ? Icons.keyboard_alt_outlined
+                                            : Icons.mic_none_rounded,
+                                        size: 24,
+                                        color: (_voiceListening || _voiceBarMode)
+                                            ? p.accent
+                                            : p.text2,
+                                      ),
+                                    ),
+                                  )
+                                else
+                                  GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () => setState(() => _commandMode = false),
+                                    child: SizedBox(
+                                      width: 34,
+                                      height: 36,
+                                      child: Icon(Icons.terminal_rounded, size: 22, color: p.accent),
+                                    ),
                                   ),
-                                ),
-                              )
-                            else
-                              GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: () => setState(() => _commandMode = false),
-                                child: SizedBox(
-                                  width: 34,
-                                  height: 36,
-                                  child: Icon(Icons.terminal_rounded, size: 22, color: p.accent),
-                                ),
-                              ),
-                            const SizedBox(width: 6),
+                                const SizedBox(width: 6),
 
-                            // Center: WeChat-style soft-filled input (or Hold-to-Talk bar)
-                            Expanded(
-                              child: (!_commandMode && _voiceBarMode)
-                                  ? GestureDetector(
-                                      onLongPressStart: (_) => _startVoiceHold(),
-                                      onLongPressMoveUpdate: _updateVoiceDrag,
-                                      onLongPressEnd: (_) => _finishVoiceHold(),
-                                      onLongPressCancel: () => _finishVoiceHold(forceCancel: true),
-                                      child: Container(
-                                        height: 36,
-                                        alignment: Alignment.center,
-                                        decoration: BoxDecoration(
-                                          color: _voiceListening
-                                              ? (_voiceCanceling
-                                                  ? p.danger.withValues(alpha: 0.2)
-                                                  : p.accentSoft)
-                                              : p.surface2,
-                                          borderRadius: BorderRadius.circular(8),
-                                        ),
-                                        child: Text(
-                                          _voiceListening
-                                              ? (_voiceCanceling ? '松开 取消' : '松开 转文字')
-                                              : '按住 说话',
-                                          style: TextStyle(
-                                            fontSize: 14,
-                                            fontWeight: FontWeight.w500,
-                                            color: _voiceListening
-                                                ? (_voiceCanceling ? p.danger : p.accent)
-                                                : p.text,
-                                          ),
-                                        ),
-                                      ),
-                                    )
-                                  : Container(
-                                      constraints: const BoxConstraints(minHeight: 36),
-                                      decoration: BoxDecoration(
-                                        color: _commandMode ? p.codeBg : p.surface2,
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                      child: Row(
-                                        crossAxisAlignment: CrossAxisAlignment.center,
-                                        children: [
-                                          Expanded(
-                                            child: TextField(
-                                              controller: _inputCtrl,
-                                              minLines: 1,
-                                              maxLines: 3,
-                                              autocorrect: !_commandMode,
-                                              onSubmitted: (_) => _submitInput(),
+                                // Center: WeChat-style soft-filled input (or Hold-to-Talk bar)
+                                Expanded(
+                                  child: (!_commandMode && _voiceBarMode)
+                                      ? GestureDetector(
+                                          onLongPressStart: (_) => _startVoiceHold(),
+                                          onLongPressMoveUpdate: _updateVoiceDrag,
+                                          onLongPressEnd: (_) => _finishVoiceHold(),
+                                          onLongPressCancel: () => _finishVoiceHold(forceCancel: true),
+                                          child: Container(
+                                            height: 36,
+                                            alignment: Alignment.center,
+                                            decoration: BoxDecoration(
+                                              color: _voiceListening ? p.surface : p.surface2,
+                                              borderRadius: BorderRadius.circular(8),
+                                            ),
+                                            child: Text(
+                                              _voiceListening ? '松开 结束' : '按住 说话',
                                               style: TextStyle(
-                                                fontSize: _commandMode ? 13 : 14.5,
-                                                fontFamily: _commandMode ? 'Menlo' : null,
+                                                fontSize: 14,
+                                                fontWeight: FontWeight.w500,
                                                 color: p.text,
                                               ),
-                                              decoration: InputDecoration(
-                                                hintText: _commandMode
-                                                    ? '输入单次命令…'
-                                                    : '发消息…',
-                                                hintStyle: TextStyle(fontSize: 14, color: p.text3),
-                                                isDense: true,
-                                                border: InputBorder.none,
-                                                contentPadding: const EdgeInsets.fromLTRB(11, 8, 4, 8),
-                                              ),
                                             ),
                                           ),
-                                          GestureDetector(
-                                            behavior: HitTestBehavior.opaque,
-                                            onTap: () => _openExpandedEditor(context, p),
-                                            child: Padding(
-                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                                              child: Icon(
-                                                Icons.open_in_full_rounded,
-                                                size: 14,
-                                                color: p.text3,
-                                              ),
-                                            ),
+                                        )
+                                      : Container(
+                                          constraints: const BoxConstraints(minHeight: 36),
+                                          decoration: BoxDecoration(
+                                            color: _commandMode ? p.codeBg : p.surface2,
+                                            borderRadius: BorderRadius.circular(8),
                                           ),
-                                        ],
+                                          child: Row(
+                                            crossAxisAlignment: CrossAxisAlignment.center,
+                                            children: [
+                                              Expanded(
+                                                child: TextField(
+                                                  controller: _inputCtrl,
+                                                  minLines: 1,
+                                                  maxLines: 3,
+                                                  autocorrect: !_commandMode,
+                                                  onSubmitted: (_) => _submitInput(),
+                                                  style: TextStyle(
+                                                    fontSize: _commandMode ? 13 : 14.5,
+                                                    fontFamily: _commandMode ? 'Menlo' : null,
+                                                    color: p.text,
+                                                  ),
+                                                  decoration: InputDecoration(
+                                                    hintText: _commandMode
+                                                        ? '输入单次命令…'
+                                                        : '发消息…',
+                                                    hintStyle: TextStyle(fontSize: 14, color: p.text3),
+                                                    isDense: true,
+                                                    border: InputBorder.none,
+                                                    contentPadding: const EdgeInsets.fromLTRB(11, 8, 4, 8),
+                                                  ),
+                                                ),
+                                              ),
+                                              GestureDetector(
+                                                behavior: HitTestBehavior.opaque,
+                                                onTap: () => _openExpandedEditor(context, p),
+                                                child: Padding(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                                  child: Icon(
+                                                    Icons.open_in_full_rounded,
+                                                    size: 14,
+                                                    color: p.text3,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                ),
+                                const SizedBox(width: 6),
+
+                                // Right: WeChat-style ⊕ when empty, crisp Send/Run pill when has text
+                                if (!_commandMode && _inputCtrl.text.trim().isEmpty)
+                                  GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () => _openCliDrawer(context, p, s),
+                                    child: SizedBox(
+                                      width: 34,
+                                      height: 36,
+                                      child: Icon(
+                                        Icons.add_circle_outline_rounded,
+                                        size: 25,
+                                        color: p.text2,
                                       ),
                                     ),
-                            ),
-                            const SizedBox(width: 6),
-
-                            // Right: WeChat-style ⊕ when empty, crisp Send/Run pill when has text
-                            if (!_commandMode && _inputCtrl.text.trim().isEmpty)
-                              GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: () => _openCliDrawer(context, p, s),
-                                child: SizedBox(
-                                  width: 34,
-                                  height: 36,
-                                  child: Icon(
-                                    Icons.add_circle_outline_rounded,
-                                    size: 25,
-                                    color: p.text2,
-                                  ),
-                                ),
-                              )
-                            else
-                              SizedBox(
-                                height: 34,
-                                child: FilledButton(
-                                  onPressed: _submitInput,
-                                  style: FilledButton.styleFrom(
-                                    backgroundColor: p.accent,
-                                    foregroundColor: Colors.white,
-                                    padding: const EdgeInsets.symmetric(horizontal: 13),
-                                    minimumSize: const Size(0, 34),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(8),
+                                  )
+                                else
+                                  SizedBox(
+                                    height: 34,
+                                    child: FilledButton(
+                                      onPressed: _submitInput,
+                                      style: FilledButton.styleFrom(
+                                        backgroundColor: p.accent,
+                                        foregroundColor: Colors.white,
+                                        padding: const EdgeInsets.symmetric(horizontal: 13),
+                                        minimumSize: const Size(0, 34),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(8),
+                                        ),
+                                      ),
+                                      child: Text(
+                                        _commandMode ? '运行' : '发送',
+                                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                                      ),
                                     ),
                                   ),
-                                  child: Text(
-                                    _commandMode ? '运行' : '发送',
-                                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
-                ),
+                ],
               ),
-            ],
-          ),
+            ),
+
+            // WeChat-style full-screen push-to-talk live transcription overlay
+            if (_voiceListening)
+              _WeChatVoiceOverlay(
+                transcript: _voiceTranscript,
+                zone: _voiceZone,
+                soundLevel: _voiceLevel,
+                speechUnavailable: _speechUnavailable,
+              ),
+          ],
         );
       },
     );
@@ -4773,6 +4708,196 @@ class _TopNoticeBannerState extends State<_TopNoticeBanner>
                 ),
               ),
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _WeChatVoiceOverlay extends StatelessWidget {
+  final String transcript;
+  final _VoiceHoldZone zone;
+  final double soundLevel;
+  final bool speechUnavailable;
+
+  const _WeChatVoiceOverlay({
+    required this.transcript,
+    required this.zone,
+    required this.soundLevel,
+    required this.speechUnavailable,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isCancel = zone == _VoiceHoldZone.cancel;
+    final isEdit = zone == _VoiceHoldZone.edit;
+    final bubbleColor = isCancel
+        ? const Color(0xFFE2636E)
+        : (isEdit ? const Color(0xFF5E81F4) : const Color(0xFF95EC69));
+    final bubbleTextColor = (isCancel || isEdit) ? Colors.white : const Color(0xFF14171F);
+    final hintText = isCancel
+        ? '松手 取消'
+        : (isEdit ? '松手 编辑' : '松手 发送');
+
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: Material(
+          color: Colors.black.withValues(alpha: 0.72),
+          child: Column(
+            children: [
+              const Spacer(flex: 3),
+              // Center live transcription bubble (WeChat style)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 140),
+                  width: double.infinity,
+                  constraints: const BoxConstraints(minHeight: 82),
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+                  decoration: BoxDecoration(
+                    color: bubbleColor,
+                    borderRadius: BorderRadius.circular(22),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        transcript.isNotEmpty
+                            ? transcript
+                            : (speechUnavailable
+                                ? '模拟器无硬件麦克风（真机上这里会实时出字）'
+                                : '正在聆听，请直接说话…'),
+                        style: TextStyle(
+                          fontSize: transcript.isNotEmpty ? 19 : 15,
+                          fontWeight: FontWeight.w500,
+                          height: 1.4,
+                          color: bubbleTextColor,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: List.generate(5, (i) {
+                          final h = 5.0 + ((soundLevel + i * 2) % 10) * 1.4;
+                          return AnimatedContainer(
+                            duration: const Duration(milliseconds: 90),
+                            width: 3,
+                            height: isCancel ? 5 : h,
+                            margin: const EdgeInsets.symmetric(horizontal: 1.5),
+                            decoration: BoxDecoration(
+                              color: bubbleTextColor.withValues(alpha: 0.55),
+                              borderRadius: BorderRadius.circular(99),
+                            ),
+                          );
+                        }),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 18),
+              Text(
+                hintText,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                  color: isCancel
+                      ? const Color(0xFFFF9AA2)
+                      : Colors.white.withValues(alpha: 0.72),
+                ),
+              ),
+              const Spacer(flex: 3),
+
+              // Left (取消) & Right (编辑) angled pill zones
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Transform.rotate(
+                        angle: -0.14,
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 140),
+                          height: 62,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: isCancel
+                                ? const Color(0xFFE2636E)
+                                : Colors.white.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(31),
+                          ),
+                          child: Text(
+                            '取消',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: isCancel ? FontWeight.w600 : FontWeight.w400,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 24),
+                    Expanded(
+                      child: Transform.rotate(
+                        angle: 0.14,
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 140),
+                          height: 62,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: isEdit
+                                ? const Color(0xFF5E81F4)
+                                : Colors.white.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(31),
+                          ),
+                          child: Text(
+                            '编辑',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: isEdit ? FontWeight.w600 : FontWeight.w400,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 18),
+
+              // Bottom curved speaking arc
+              ClipRect(
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  heightFactor: 0.52,
+                  child: Container(
+                    width: MediaQuery.of(context).size.width * 1.25,
+                    height: 190,
+                    decoration: BoxDecoration(
+                      color: zone == _VoiceHoldZone.send
+                          ? Colors.white.withValues(alpha: 0.78)
+                          : Colors.white.withValues(alpha: 0.25),
+                      borderRadius: const BorderRadius.vertical(
+                        top: Radius.elliptical(340, 120),
+                      ),
+                    ),
+                    padding: const EdgeInsets.only(top: 32),
+                    alignment: Alignment.topCenter,
+                    child: Icon(
+                      Icons.graphic_eq_rounded,
+                      size: 28,
+                      color: zone == _VoiceHoldZone.send
+                          ? const Color(0xFF222631)
+                          : Colors.white70,
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),
