@@ -116,116 +116,113 @@ jobs:
   build-windows-x64:
     name: Build Windows x64 (agent-pocket-windows-x64.zip)
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
     steps:
       - name: Checkout Agent-Pocket
         uses: actions/checkout@v4
 
-      - name: Setup MSVC & Ninja
-        uses: ilammy/msvc-dev-cmd@v1
+      - name: Setup MSYS2 UCRT64 (Prebuilt OpenSSL / SQLite3 / Protobuf)
+        uses: msys2/setup-msys2@v2
         with:
-          arch: x64
-
-      - name: Install Ninja
-        shell: pwsh
-        run: |
-          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
-            choco install ninja -y --no-progress
-          }
-
-      - name: Cache vcpkg Binary Cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            C:\vcpkg_installed_win
-          key: vcpkg-win-x64-static-md-openssl-sqlite3-protobuf-v1
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-sqlite3
+            mingw-w64-ucrt-x86_64-protobuf
 
       - name: Prepare im_net_sdk (prebuilt or build via packaging/)
-        shell: pwsh
         env:
           PREBUILT_URL: ${{ secrets.IM_NET_SDK_WINDOWS_URL }}
           SDK_TOKEN: ${{ secrets.IM_NET_SDK_TOKEN }}
         run: |
-          $prebuilt = "$env:RUNNER_TEMP\im_net_sdk_prebuilt"
-          New-Item -ItemType Directory -Force -Path $prebuilt | Out-Null
-          if ($env:PREBUILT_URL) {
-            Write-Host "Downloading prebuilt im_net_sdk for Windows..."
-            $archive = "$env:RUNNER_TEMP\im_net_sdk_win.zip"
-            Invoke-WebRequest -Uri $env:PREBUILT_URL -OutFile $archive -UseBasicParsing
-            Expand-Archive -Path $archive -DestinationPath $prebuilt -Force
-          } elseif ($env:SDK_TOKEN) {
-            Write-Host "Cloning AstroTalk2026/im_net_sdk (dev) & im-proto..."
-            git clone --depth 1 -b dev "https://x-access-token:$($env:SDK_TOKEN)@github.com/AstroTalk2026/im_net_sdk.git" "$env:RUNNER_TEMP\im_net_sdk"
-            git clone --depth 1 "https://x-access-token:$($env:SDK_TOKEN)@github.com/AstroTalk2026/im-proto.git" "$env:RUNNER_TEMP\im-proto"
+          set -euo pipefail
+          PREBUILT="$(cygpath -u "${RUNNER_TEMP}")/im_net_sdk_prebuilt"
+          mkdir -p "${PREBUILT}"
+          if [ -n "${PREBUILT_URL}" ]; then
+            echo "Downloading prebuilt im_net_sdk for Windows..."
+            curl -fsSL "${PREBUILT_URL}" -o "$(cygpath -u "${RUNNER_TEMP}")/im_net_sdk_win.zip"
+            unzip -qo "$(cygpath -u "${RUNNER_TEMP}")/im_net_sdk_win.zip" -d "${PREBUILT}"
+          elif [ -n "${SDK_TOKEN}" ]; then
+            echo "Cloning AstroTalk2026/im_net_sdk (dev) & im-proto..."
+            TMP_U="$(cygpath -u "${RUNNER_TEMP}")"
+            git clone --depth 1 -b dev "https://x-access-token:${SDK_TOKEN}@github.com/AstroTalk2026/im_net_sdk.git" "${TMP_U}/im_net_sdk"
+            git clone --depth 1 "https://x-access-token:${SDK_TOKEN}@github.com/AstroTalk2026/im-proto.git" "${TMP_U}/im-proto"
 
-            $vcpkgExe = Join-Path $env:VCPKG_INSTALLATION_ROOT "vcpkg.exe"
-            $vcpkgRoot = "C:\vcpkg_installed_win"
-            & $vcpkgExe install --triplet=x64-windows-static-md --x-install-root=$vcpkgRoot openssl sqlite3 protobuf
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            HGEN="${TMP_U}/handshake_gen"
+            mkdir -p "${HGEN}/astro/im/proto"
+            protoc --proto_path="${TMP_U}/im-proto/src/main/proto" \
+              --cpp_out="${HGEN}/astro/im/proto" handshake_pb.proto
 
-            $protoc = Join-Path $vcpkgRoot "x64-windows-static-md\tools\protobuf\protoc.exe"
-            $hgen = "$env:RUNNER_TEMP\handshake_gen"
-            New-Item -ItemType Directory -Force -Path "$hgen\astro\im\proto" | Out-Null
-            & $protoc --proto_path="$env:RUNNER_TEMP\im-proto\src\main\proto" --cpp_out="$hgen\astro\im\proto" handshake_pb.proto
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cmake -G Ninja \
+              -S "${TMP_U}/im_net_sdk/packaging" \
+              -B "${TMP_U}/im_net_sdk_build" \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DASTRO_IM_PROTO_ROOT="/nonexistent" \
+              -DHANDSHAKE_GEN_DIR="${HGEN}" \
+              -DCMAKE_WINDOWS_EXPORT_ALL_SYMBOLS=ON \
+              -DCMAKE_CXX_FLAGS="-include system_error -include algorithm -include cstring -include cstdint -DNOMINMAX -DWIN32_LEAN_AND_MEAN" \
+              -DCMAKE_SHARED_LINKER_FLAGS="-lws2_32 -lcrypt32 -lbcrypt -Wl,--export-all-symbols"
+            cmake --build "${TMP_U}/im_net_sdk_build" --target im_net_sdk -j
 
-            $tripletDir = Join-Path $vcpkgRoot "x64-windows-static-md"
-            cmake -G Ninja `
-              -S "$env:RUNNER_TEMP\im_net_sdk\packaging" `
-              -B "$env:RUNNER_TEMP\im_net_sdk_build" `
-              -DCMAKE_BUILD_TYPE=Release `
-              "-DCMAKE_PREFIX_PATH=$tripletDir" `
-              "-DOPENSSL_ROOT_DIR=$tripletDir" `
-              -DOPENSSL_USE_STATIC_LIBS=ON `
-              -DASTRO_IM_PROTO_ROOT="C:/nonexistent" `
-              "-DHANDSHAKE_GEN_DIR=$hgen" `
-              -DCMAKE_WINDOWS_EXPORT_ALL_SYMBOLS=ON `
-              "-DCMAKE_CXX_FLAGS=/utf-8 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_CRT_SECURE_NO_WARNINGS" `
-              "-DCMAKE_CXX_STANDARD_LIBRARIES=ws2_32.lib crypt32.lib bcrypt.lib advapi32.lib"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-            cmake --build "$env:RUNNER_TEMP\im_net_sdk_build" --target im_net_sdk --parallel
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-            New-Item -ItemType Directory -Force -Path "$prebuilt\lib" | Out-Null
-            Copy-Item -Path "$env:RUNNER_TEMP\im_net_sdk\include" -Destination "$prebuilt\include" -Recurse -Force
-            Copy-Item -Path "$env:RUNNER_TEMP\im_net_sdk_build\lib\im_net_sdk.lib" -Destination "$prebuilt\lib\" -Force
-            Copy-Item -Path "$env:RUNNER_TEMP\im_net_sdk_build\lib\im_net_sdk.dll" -Destination "$prebuilt\lib\" -Force
-          } else {
-            Write-Error "Missing secret: configure IM_NET_SDK_WINDOWS_URL or IM_NET_SDK_TOKEN."
+            mkdir -p "${PREBUILT}/lib"
+            cp -R "${TMP_U}/im_net_sdk/include" "${PREBUILT}/include"
+            cp "${TMP_U}/im_net_sdk_build/lib/libim_net_sdk.dll.a" "${PREBUILT}/lib/" 2>/dev/null || true
+            cp "${TMP_U}/im_net_sdk_build/lib/im_net_sdk.lib" "${PREBUILT}/lib/" 2>/dev/null || true
+            cp "${TMP_U}/im_net_sdk_build/lib/libim_net_sdk.dll" "${PREBUILT}/lib/im_net_sdk.dll" 2>/dev/null || \
+              cp "${TMP_U}/im_net_sdk_build/lib/im_net_sdk.dll" "${PREBUILT}/lib/im_net_sdk.dll"
+          else
+            echo "::error::Missing secret: configure IM_NET_SDK_WINDOWS_URL or IM_NET_SDK_TOKEN."
             exit 1
-          }
-          "IM_NET_SDK_PREBUILT_DIR=$prebuilt" | Out-File -FilePath $env:GITHUB_ENV -Append
+          fi
+          echo "IM_NET_SDK_PREBUILT_DIR=$(cygpath -m "${PREBUILT}")" >> "${GITHUB_ENV}"
 
       - name: Configure, Build & Self-Test Connector (Ninja Release)
-        shell: pwsh
         env:
           AGENT_POCKET_APP_ID: ${{ secrets.AGENT_POCKET_APP_ID }}
           AGENT_POCKET_CLIENT_SECRET: ${{ secrets.AGENT_POCKET_CLIENT_SECRET }}
           AGENT_POCKET_NAV_URL: ${{ secrets.AGENT_POCKET_NAV_URL }}
         run: |
-          cmake -G Ninja -S connector -B connector/build `
-            -DCMAKE_BUILD_TYPE=Release `
-            "-DIM_NET_SDK_PREBUILT_DIR=$env:IM_NET_SDK_PREBUILT_DIR"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build connector/build --target agent-pocket --parallel
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\connector\build\agent-pocket.exe selftest
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          set -euo pipefail
+          cmake -G Ninja -S connector -B connector/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DIM_NET_SDK_PREBUILT_DIR="${IM_NET_SDK_PREBUILT_DIR}" \
+            -DCMAKE_EXE_LINKER_FLAGS="-lws2_32"
+          cmake --build connector/build --target agent-pocket -j
+          ./connector/build/agent-pocket.exe selftest
 
       - name: Package agent-pocket-windows-x64.zip
-        shell: pwsh
         run: |
-          $stage = "$env:RUNNER_TEMP\pkg-windows-x64"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          $exe = Get-ChildItem -Path "connector/build" -Filter "agent-pocket.exe" -Recurse | Select-Object -First 1
-          if (-not $exe) { throw "agent-pocket.exe not found" }
-          Copy-Item $exe.FullName -Destination $stage -Force
-          Get-ChildItem -Path $exe.DirectoryName -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
-            Copy-Item $_.FullName -Destination $stage -Force
-          }
-          Copy-Item -Path "connector/plugins" -Destination (Join-Path $stage "plugins") -Recurse -Force
-          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
-          Compress-Archive -Path "$stage\*" -DestinationPath "dist/agent-pocket-windows-x64.zip" -Force
+          set -euo pipefail
+          STAGE="$(cygpath -u "${RUNNER_TEMP}")/pkg-windows-x64"
+          mkdir -p "${STAGE}"
+          cp connector/build/agent-pocket.exe "${STAGE}/"
+          cp "$(cygpath -u "${IM_NET_SDK_PREBUILT_DIR}")/lib/im_net_sdk.dll" "${STAGE}/" 2>/dev/null || true
+          cp connector/build/*.dll "${STAGE}/" 2>/dev/null || true
+          # Bundle required UCRT64 runtime DLLs so the zip is 100% standalone on any Windows PC
+          for bin in "${STAGE}/agent-pocket.exe" "${STAGE}"/*.dll; do
+            [ -f "$bin" ] || continue
+            ldd "$bin" | awk '/\/ucrt64\/bin\// {print $3}' | while read -r dll; do
+              [ -f "$dll" ] && cp -n "$dll" "${STAGE}/" || true
+            done
+          done
+          # Second pass for transitive UCRT64 DLLs
+          for bin in "${STAGE}"/*.dll; do
+            [ -f "$bin" ] || continue
+            ldd "$bin" | awk '/\/ucrt64\/bin\// {print $3}' | while read -r dll; do
+              [ -f "$dll" ] && cp -n "$dll" "${STAGE}/" || true
+            done
+          done
+          cp -R connector/plugins "${STAGE}/plugins"
+          # Verify standalone execution with clean Windows-only PATH (no MSYS2 in PATH)
+          PATH="/c/Windows/System32:/c/Windows" "${STAGE}/agent-pocket.exe" selftest
+          mkdir -p dist
+          powershell.exe -NoProfile -Command "Compress-Archive -Path '$(cygpath -w "${STAGE}")\*' -DestinationPath 'dist\agent-pocket-windows-x64.zip' -Force"
 
       - name: Upload Windows Artifact
         uses: actions/upload-artifact@v4
