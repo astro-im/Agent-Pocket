@@ -3043,16 +3043,18 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
     }
   }
 
-  void _updateVoiceDrag(LongPressMoveUpdateDetails details) {
+  Offset? _voiceDownPos;
+
+  void _updateVoicePointer(Offset globalPosition) {
     if (!_voiceListening) return;
     final box = context.findRenderObject() as RenderBox?;
     final width = box?.size.width ?? MediaQuery.of(context).size.width;
-    final globalX = details.globalPosition.dx;
-    final dy = details.offsetFromOrigin.dy;
+    final startY = _voiceDownPos?.dy ?? globalPosition.dy;
+    final dy = globalPosition.dy - startY;
 
     _VoiceHoldZone nextZone = _VoiceHoldZone.send;
     if (dy < -44) {
-      if (globalX < width * 0.48) {
+      if (globalPosition.dx < width * 0.48) {
         nextZone = _VoiceHoldZone.cancel;
       } else {
         nextZone = _VoiceHoldZone.edit;
@@ -3062,6 +3064,11 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
       HapticFeedback.selectionClick();
       setState(() => _voiceZone = nextZone);
     }
+  }
+
+  void _updateVoiceDrag(LongPressMoveUpdateDetails details) {
+    _voiceDownPos ??= details.globalPosition - details.offsetFromOrigin;
+    _updateVoicePointer(details.globalPosition);
   }
 
   Future<void> _finishVoiceHold({bool forceCancel = false}) async {
@@ -3463,14 +3470,24 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                                   ),
                                 const SizedBox(width: 6),
 
-                                // Center: WeChat-style soft-filled input (or Hold-to-Talk bar)
+                                // Center: WeChat-style soft-filled input (or 0ms instant Hold-to-Talk bar)
                                 Expanded(
                                   child: (!_commandMode && _voiceBarMode)
-                                      ? GestureDetector(
-                                          onLongPressStart: (_) => _startVoiceHold(),
-                                          onLongPressMoveUpdate: _updateVoiceDrag,
-                                          onLongPressEnd: (_) => _finishVoiceHold(),
-                                          onLongPressCancel: () => _finishVoiceHold(forceCancel: true),
+                                      ? Listener(
+                                          behavior: HitTestBehavior.opaque,
+                                          onPointerDown: (ev) {
+                                            _voiceDownPos = ev.position;
+                                            _startVoiceHold();
+                                          },
+                                          onPointerMove: (ev) => _updateVoicePointer(ev.position),
+                                          onPointerUp: (_) {
+                                            _voiceDownPos = null;
+                                            _finishVoiceHold();
+                                          },
+                                          onPointerCancel: (_) {
+                                            _voiceDownPos = null;
+                                            _finishVoiceHold(forceCancel: true);
+                                          },
                                           child: Container(
                                             height: 36,
                                             alignment: Alignment.center,
