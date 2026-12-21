@@ -1765,7 +1765,7 @@ class _FilterPill extends StatelessWidget {
   }
 }
 
-class _SessionCard extends StatelessWidget {
+class _SessionCard extends StatefulWidget {
   final PocketSession session;
   final bool selected;
   final _PocketPalette p;
@@ -1783,24 +1783,44 @@ class _SessionCard extends StatelessWidget {
   });
 
   @override
+  State<_SessionCard> createState() => _SessionCardState();
+}
+
+class _SessionCardState extends State<_SessionCard> {
+  static const double _kActionsWidth = 136;
+  double _dragOffset = 0;
+
+  void _closeSwipe() {
+    if (_dragOffset != 0) setState(() => _dragOffset = 0);
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final s = session;
+    final s = widget.session;
+    final p = widget.p;
     final proj = s.projectName.isNotEmpty
         ? s.projectName
         : (s.cwd.isNotEmpty ? s.cwd.split('/').where((e) => e.isNotEmpty).last : '');
-    return Material(
-      color: selected ? p.accentSoft : p.surface,
+
+    final cardContent = Material(
+      color: widget.selected ? p.accentSoft : p.surface,
       borderRadius: BorderRadius.circular(12),
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
-        onTap: onTap,
-        onLongPress: () => _showSessionActionSheet(context, s, p, onRename, onDelete),
+        onTap: () {
+          if (_dragOffset < 0) {
+            _closeSwipe();
+          } else {
+            widget.onTap();
+          }
+        },
+        onLongPress: () => _showSessionActionSheet(context, s, p, widget.onRename, widget.onDelete),
         child: Container(
-          padding: const EdgeInsets.fromLTRB(12, 11, 6, 11),
+          padding: const EdgeInsets.fromLTRB(12, 11, 14, 11),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
-              color: selected
+              color: widget.selected
                   ? p.accent
                   : (s.unreadCount > 0 ? p.accent.withValues(alpha: 0.45) : p.border),
             ),
@@ -1836,39 +1856,15 @@ class _SessionCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            s.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: s.unreadCount > 0 ? FontWeight.w600 : FontWeight.w500,
-                              color: p.text,
-                            ),
-                          ),
-                        ),
-                        if (s.unreadCount > 0) ...[
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                            decoration: BoxDecoration(
-                              color: p.accent,
-                              borderRadius: BorderRadius.circular(99),
-                            ),
-                            child: Text(
-                              '${s.unreadCount}',
-                              style: const TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w700,
-                                color: Colors.white,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
+                    Text(
+                      s.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: s.unreadCount > 0 ? FontWeight.w600 : FontWeight.w500,
+                        color: p.text,
+                      ),
                     ),
                     if (s.lastPreview.isNotEmpty) ...[
                       const SizedBox(height: 3),
@@ -1912,30 +1908,117 @@ class _SessionCard extends StatelessWidget {
                   ],
                 ),
               ),
-              PopupMenuButton<String>(
-                padding: EdgeInsets.zero,
-                iconSize: 18,
-                icon: Icon(Icons.more_vert_rounded, color: p.text3, size: 18),
-                color: p.sheetBg,
-                onSelected: (v) {
-                  if (v == 'rename') onRename();
-                  if (v == 'delete') onDelete();
-                },
-                itemBuilder: (_) => [
-                  PopupMenuItem(
-                    value: 'rename',
-                    child: Text('重命名', style: TextStyle(color: p.text, fontSize: 14)),
-                  ),
-                  PopupMenuItem(
-                    value: 'delete',
-                    child: Text('删除会话', style: TextStyle(color: p.danger, fontSize: 14)),
-                  ),
-                ],
-              ),
             ],
           ),
         ),
       ),
+    );
+
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(12),
+          child: Stack(
+            children: [
+              // Left-swipe revealed actions (重命名 / 删除)
+              Positioned.fill(
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    GestureDetector(
+                      onTap: () {
+                        _closeSwipe();
+                        widget.onRename();
+                      },
+                      child: Container(
+                        width: _kActionsWidth / 2,
+                        color: p.surface2,
+                        alignment: Alignment.center,
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(Icons.edit_outlined, size: 17, color: p.text),
+                            const SizedBox(height: 3),
+                            Text('重命名', style: TextStyle(fontSize: 11, color: p.text)),
+                          ],
+                        ),
+                      ),
+                    ),
+                    GestureDetector(
+                      onTap: () {
+                        _closeSwipe();
+                        widget.onDelete();
+                      },
+                      child: Container(
+                        width: _kActionsWidth / 2,
+                        color: p.danger,
+                        alignment: Alignment.center,
+                        child: const Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(Icons.delete_outline_rounded, size: 17, color: Colors.white),
+                            SizedBox(height: 3),
+                            Text('删除', style: TextStyle(fontSize: 11, color: Colors.white, fontWeight: FontWeight.w600)),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              GestureDetector(
+                onHorizontalDragUpdate: (d) {
+                  setState(() {
+                    _dragOffset = (_dragOffset + d.delta.dx).clamp(-_kActionsWidth, 0.0);
+                  });
+                },
+                onHorizontalDragEnd: (d) {
+                  final v = d.primaryVelocity ?? 0;
+                  setState(() {
+                    if (v < -220 || _dragOffset < -_kActionsWidth * 0.45) {
+                      _dragOffset = -_kActionsWidth;
+                    } else {
+                      _dragOffset = 0;
+                    }
+                  });
+                },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  curve: Curves.easeOut,
+                  transform: Matrix4.translationValues(_dragOffset, 0, 0),
+                  child: cardContent,
+                ),
+              ),
+            ],
+          ),
+        ),
+        // Unread badge pinned to top-right corner of the session card
+        if (s.unreadCount > 0 && _dragOffset == 0)
+          Positioned(
+            top: -6,
+            right: -4,
+            child: Container(
+              constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: p.danger,
+                borderRadius: BorderRadius.circular(99),
+                border: Border.all(color: p.bg, width: 2),
+              ),
+              alignment: Alignment.center,
+              child: Text(
+                s.unreadCount > 99 ? '99+' : '${s.unreadCount}',
+                style: const TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                  height: 1.1,
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
