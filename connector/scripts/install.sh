@@ -5,9 +5,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONNECTOR_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 BIN_SRC="${CONNECTOR_DIR}/build/agent-pocket"
 DSH_BRIDGE_DIR="${CONNECTOR_DIR}/plugins/dsh-bridge"
+AGY_BRIDGE_DIR="${CONNECTOR_DIR}/plugins/antigravity-bridge"
 DSH_BIN="/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"
 INSTALL_DIR="${HOME}/.local/bin"
 BIN_DST="${INSTALL_DIR}/agent-pocket"
+RUN_UP=0
+if [[ "${1:-}" == "--up" ]]; then
+  RUN_UP=1
+fi
 
 if [[ ! -x "${BIN_SRC}" ]]; then
   echo "未找到已编译的 agent-pocket，正在构建..."
@@ -19,6 +24,16 @@ mkdir -p "${INSTALL_DIR}"
 cp "${BIN_SRC}" "${BIN_DST}"
 chmod 755 "${BIN_DST}"
 echo "✓ 已安装 agent-pocket 到 ${BIN_DST}"
+
+# Auto-install Antigravity Bridge Hooks plugin
+if [[ -d "${AGY_BRIDGE_DIR}" && -d "${HOME}/.gemini/config" ]]; then
+  AGY_DST="${HOME}/.gemini/config/plugins/agent-pocket-bridge"
+  mkdir -p "${HOME}/.gemini/config/plugins"
+  rm -rf "${AGY_DST}"
+  cp -R "${AGY_BRIDGE_DIR}" "${AGY_DST}"
+  chmod +x "${AGY_DST}/hooks/"*.py
+  echo "✓ 已安装 Antigravity Bridge 插件到 ${AGY_DST}"
+fi
 
 # Auto-install DSH desktop bridge plugin if DeepSeek Harness is installed and not yet linked
 if [[ -x "${DSH_BIN}" && -d "${DSH_BRIDGE_DIR}" ]]; then
@@ -40,4 +55,8 @@ if [[ ":${PATH}:" != *":${INSTALL_DIR}:"* ]]; then
 fi
 
 echo ""
-exec "${BIN_DST}" setup
+if [[ "${RUN_UP}" -eq 1 ]]; then
+  exec "${BIN_DST}" up
+else
+  exec "${BIN_DST}" setup
+fi

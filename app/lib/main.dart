@@ -12,9 +12,9 @@ void main() {
 }
 
 const String _kInstallAgentPrompt =
-    '帮我安装 https://github.com/AstroTalk2026/astro-agent-connector.git 并启动连接手机';
+    '帮我安装 https://github.com/Jarven89/Agent-Pocket.git 的 connector（运行 connector/scripts/install.sh --up），并把配对码发给我';
 const String _kInstallCliFallback =
-    'npx github:AstroTalk2026/astro-agent-connector#v0.1.0 up';
+    'bash /Users/dylan/workspace/Agent-Pocket/connector/scripts/install.sh --up';
 
 class _PocketPalette {
   final Color bg;
