@@ -69,6 +69,8 @@ class ConnectorDispatcher {
   std::unordered_map<std::string, std::string> watch_last_reply_;
   std::unordered_map<std::string, std::string> watch_last_question_;
   std::unordered_map<std::string, int64_t> phone_recent_sec_;
+  std::string watch_tools_sig_;
+  int watch_poll_count_ = 0;
 };
 
 }  // namespace agent_pocket

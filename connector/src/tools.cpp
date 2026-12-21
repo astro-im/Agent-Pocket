@@ -324,8 +324,8 @@ ToolCheckResult CheckCursor() {
   }
 
   r.state = ToolState::kNeedsSetup;
-  r.detail = "cursor-agent CLI 已安装，尚未登录（历史记录已可读）";
-  r.fix_hint = "终端执行一次: agent login（或设置 CURSOR_API_KEY）";
+  r.detail = "Cursor 命令行尚未授权登录（直接复用你的 Cursor 账号，免配 API Key）";
+  r.fix_hint = "终端执行一次: agent login（在弹出的浏览器点授权即可）";
   return r;
 }
 

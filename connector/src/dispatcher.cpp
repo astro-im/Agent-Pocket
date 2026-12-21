@@ -166,10 +166,14 @@ void ConnectorDispatcher::SendReply(const std::string& to_uid,
 bool ConnectorDispatcher::HandleIncoming(const IncomingCustomEvent& ev) {
   if (revoked_) return false;
   if (ev.sender_user_id.empty() || ev.custom_data.empty()) return false;
+  // Ignore local SDK echoes of messages sent by this computer endpoint itself.
+  if (!pairing_.endpoint_short_id.empty() && ev.sender_user_id == pairing_.endpoint_short_id) {
+    return false;
+  }
 
   std::string kind = ExtractJsonStringField(ev.custom_data, "kind");
   std::string cmd_id = ExtractJsonStringField(ev.custom_data, "id");
-  if (kind.empty()) return false;
+  if (kind.empty() || kind == "error") return false;
 
   // Idempotency deduplication by command id
   if (!cmd_id.empty()) {
@@ -810,8 +814,32 @@ void ConnectorDispatcher::PollDesktopActivity() {
       watch_updated_[k] = s.updated_at;
       watch_status_[k] = s.status;
     }
+    auto init_tools = RunFourToolDoctor();
+    watch_tools_sig_.clear();
+    for (const auto& t : init_tools) {
+      watch_tools_sig_ += t.id + ":" + std::to_string(static_cast<int>(t.state)) + ";";
+    }
     watcher_initialized_ = true;
     return;
+  }
+
+  // Every ~12s (3 * 4s), check if any tool readiness state changed (e.g. `agent login` completed).
+  ++watch_poll_count_;
+  if (watch_poll_count_ % 3 == 0) {
+    auto cur_tools = RunFourToolDoctor();
+    std::string sig;
+    for (const auto& t : cur_tools) {
+      sig += t.id + ":" + std::to_string(static_cast<int>(t.state)) + ";";
+    }
+    if (sig != watch_tools_sig_) {
+      watch_tools_sig_ = sig;
+      auto projects = ListToolProjects("all");
+      SendReply(owner_user_id_, "node.sync",
+                "{\"host\":\"" + JsonEscape(HostName()) + "\",\"tools\":" + BuildToolsJson() +
+                    ",\"projects\":" + BuildProjectsJson(projects) +
+                    ",\"sessions\":" + BuildSessionsJson(projects) + "}",
+                true, true);
+    }
   }
 
   auto projects = ListToolProjects("all");
