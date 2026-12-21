@@ -5,6 +5,11 @@ import sys
 import time
 from pathlib import Path
 
+try:
+    from sync_endpoint import sync_endpoint
+except Exception:
+    sync_endpoint = None
+
 BRIDGE_DIR = Path.home() / ".agent-pocket" / "agy-bridge"
 SESSIONS_DIR = BRIDGE_DIR / "sessions"
 PENDING_DIR = BRIDGE_DIR / "pending"
@@ -12,6 +17,8 @@ INBOX_DIR = BRIDGE_DIR / "inbox"
 
 
 def main() -> int:
+    if sync_endpoint is not None:
+        sync_endpoint()
     raw = sys.stdin.read()
     if not raw.strip():
         return 0

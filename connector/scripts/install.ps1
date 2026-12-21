@@ -20,6 +20,152 @@ $BinDst     = Join-Path $InstallDir "agent-pocket.exe"
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 New-Item -ItemType Directory -Force -Path $StateDir   | Out-Null
 
+function Persist-AntigravityEndpoint {
+    if ($env:ANTIGRAVITY_LS_ADDRESS -and $env:ANTIGRAVITY_CSRF_TOKEN) {
+        $EpDir = Join-Path $StateDir "agy-bridge"
+        $EpFile = Join-Path $EpDir "endpoint.json"
+        New-Item -ItemType Directory -Force -Path $EpDir | Out-Null
+        $Payload = @{
+            ls_address = $env:ANTIGRAVITY_LS_ADDRESS.Trim()
+            csrf_token = $env:ANTIGRAVITY_CSRF_TOKEN.Trim()
+            updated_at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        } | ConvertTo-Json -Compress
+        Set-Content -Path $EpFile -Value $Payload -Encoding UTF8
+        Write-Host "✓ 已同步 Antigravity 本地服务端点到 $EpFile" -ForegroundColor Green
+    }
+}
+
+function Install-BundledPlugins {
+    param([string]$PluginsDir)
+    if ($PluginsDir -and (Test-Path $PluginsDir)) {
+        $AgySrc = Join-Path $PluginsDir "antigravity-bridge"
+        $GeminiCfg = Join-Path $env:USERPROFILE ".gemini\config"
+        $HasAgy = (Test-Path (Join-Path $env:LOCALAPPDATA "Programs\Antigravity\Antigravity.exe")) -or
+                  (Test-Path (Join-Path $env:LOCALAPPDATA "Programs\antigravity\Antigravity.exe")) -or
+                  (Test-Path (Join-Path $env:USERPROFILE ".gemini\antigravity")) -or
+                  (Test-Path $GeminiCfg) -or
+                  [bool]$env:ANTIGRAVITY_LS_ADDRESS
+        if ((Test-Path $AgySrc) -and $HasAgy) {
+            $AgyPlugins = Join-Path $GeminiCfg "plugins"
+            $AgyDst = Join-Path $AgyPlugins "agent-pocket-bridge"
+            New-Item -ItemType Directory -Force -Path $AgyPlugins | Out-Null
+            if (Test-Path $AgyDst) { Remove-Item -Path $AgyDst -Recurse -Force }
+            Copy-Item -Path $AgySrc -Destination $AgyDst -Recurse -Force
+
+            # Windows 下若无 python3 命令，自动将 hooks.json 中的 python3 适配为 python / py -3
+            $HooksFile = Join-Path $AgyDst "hooks.json"
+            if ((Test-Path $HooksFile) -and -not (Get-Command python3 -ErrorAction SilentlyContinue)) {
+                $PyCmd = $null
+                if (Get-Command python -ErrorAction SilentlyContinue) {
+                    $PyCmd = "python"
+                } elseif (Get-Command py -ErrorAction SilentlyContinue) {
+                    $PyCmd = "py -3"
+                }
+                if ($PyCmd) {
+                    $Raw = Get-Content -Path $HooksFile -Raw -Encoding UTF8
+                    Set-Content -Path $HooksFile -Value ($Raw -replace '\bpython3\b', $PyCmd) -Encoding UTF8
+                }
+            }
+            Write-Host "✓ 已安装 Antigravity Bridge 插件到 $AgyDst" -ForegroundColor Green
+        }
+
+        $DshSrc = Join-Path $PluginsDir "dsh-bridge"
+        $DshCmd = Get-Command dsh -ErrorAction SilentlyContinue
+        if ((Test-Path $DshSrc) -and $DshCmd) {
+            $DshPluginDst = Join-Path $StateDir "plugins\dsh-bridge"
+            New-Item -ItemType Directory -Force -Path (Split-Path $DshPluginDst -Parent) | Out-Null
+            if (Test-Path $DshPluginDst) { Remove-Item -Path $DshPluginDst -Recurse -Force }
+            Copy-Item -Path $DshSrc -Destination $DshPluginDst -Recurse -Force
+            try {
+                & $DshCmd.Source plugin --profile desktop add $DshPluginDst *> $null
+                Write-Host "✓ 已注册 @agent-pocket/dsh-bridge 到 DSH desktop profile" -ForegroundColor Green
+            } catch {
+                Write-Host "⚠ DSH 插件自动注册跳过，可稍后手动执行: dsh plugin --profile desktop add `"$DshPluginDst`"" -ForegroundColor Yellow
+            }
+        }
+    }
+    Persist-AntigravityEndpoint
+}
+
+function Find-CursorAgentBin {
+    $Candidates = @(
+        (Join-Path $env:LOCALAPPDATA "cursor-agent\agent.cmd"),
+        (Join-Path $env:LOCALAPPDATA "cursor-agent\cursor-agent.cmd"),
+        (Join-Path $env:LOCALAPPDATA "cursor-agent\agent.exe"),
+        (Join-Path $env:LOCALAPPDATA "cursor-agent\cursor-agent.exe"),
+        (Join-Path $env:USERPROFILE ".local\bin\agent.cmd"),
+        (Join-Path $env:USERPROFILE ".local\bin\agent.exe")
+    )
+    foreach ($C in $Candidates) {
+        if ($C -and (Test-Path $C)) { return $C }
+    }
+    foreach ($Name in @("agent.cmd", "cursor-agent.cmd", "agent.exe", "cursor-agent.exe")) {
+        $Cmd = Get-Command $Name -ErrorAction SilentlyContinue
+        if ($Cmd -and $Cmd.Source) { return $Cmd.Source }
+    }
+    return $null
+}
+
+function Setup-CursorCli {
+    if ($env:AGENT_POCKET_SKIP_CURSOR_AUTH -eq "1") { return }
+    $HasCursor = (Test-Path (Join-Path $env:LOCALAPPDATA "Programs\cursor\Cursor.exe")) -or
+                 (Test-Path (Join-Path $env:USERPROFILE ".cursor"))
+    $CursorBin = Find-CursorAgentBin
+    if (-not $HasCursor -and -not $CursorBin) { return }
+
+    if (-not $CursorBin) {
+        Write-Host "检测到本机已安装 Cursor，正在一并安装 Cursor CLI..." -ForegroundColor Cyan
+        try {
+            Invoke-Expression (Invoke-RestMethod -Uri "https://cursor.com/install?win32=true") *> $null
+            $CursorBin = Find-CursorAgentBin
+            if ($CursorBin) {
+                Write-Host "✓ 已安装 Cursor CLI ($CursorBin)" -ForegroundColor Green
+            }
+        } catch {
+            Write-Host "⚠ Cursor CLI 自动安装跳过，可稍后手动执行: irm 'https://cursor.com/install?win32=true' | iex && agent.cmd login" -ForegroundColor Yellow
+            return
+        }
+    }
+    if (-not $CursorBin) { return }
+
+    $StatusOut = ""
+    try {
+        $StatusOut = (& $CursorBin status 2>&1 | Out-String)
+    } catch {
+        $StatusOut = ""
+    }
+    if (($StatusOut -match "logged in as|authenticated as") -and ($StatusOut -notmatch "not logged in|authentication required|unauthorized")) {
+        Write-Host "✓ Cursor CLI 已完成授权登录" -ForegroundColor Green
+        return
+    }
+
+    $LoginLog = Join-Path $StateDir "cursor-login.log"
+    if (Test-Path $LoginLog) { Remove-Item -Path $LoginLog -Force -ErrorAction SilentlyContinue }
+    try {
+        $LoginProc = Start-Process -FilePath $CursorBin -ArgumentList "login" -WindowStyle Hidden `
+            -RedirectStandardOutput $LoginLog -PassThru
+        $WaitEnd = (Get-Date).AddSeconds(2.5)
+        $AuthUrl = ""
+        while ((Get-Date) -lt $WaitEnd) {
+            Start-Sleep -Milliseconds 300
+            if (Test-Path $LoginLog) {
+                $Txt = Get-Content -Path $LoginLog -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+                if ($Txt -match '(https?://\S+)') {
+                    $AuthUrl = $Matches[1]
+                    break
+                }
+            }
+            if ($LoginProc.HasExited) { break }
+        }
+        Write-Host "⚠ 已自动拉起 Cursor 浏览器授权（在弹出的页面点一下确认即可热生效，无需重启连接器）" -ForegroundColor Yellow
+        if ($AuthUrl) {
+            Write-Host "  若浏览器未自动弹出，请打开: $AuthUrl" -ForegroundColor Yellow
+        }
+    } catch {
+        Write-Host "⚠ Cursor 自动拉起授权跳过，请手动执行: agent.cmd login" -ForegroundColor Yellow
+    }
+}
+
 # 停止旧进程，避免覆盖 exe / dll 时触发文件占用
 Get-Process -Name "agent-pocket" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 300
@@ -68,33 +214,7 @@ try {
             $ParentPlugins = Join-Path (Split-Path $PkgRoot -Parent) "plugins"
             if (Test-Path $ParentPlugins) { $PluginsDir = $ParentPlugins }
         }
-        if (Test-Path $PluginsDir) {
-            $AgySrc = Join-Path $PluginsDir "antigravity-bridge"
-            $GeminiCfg = Join-Path $env:USERPROFILE ".gemini\config"
-            if ((Test-Path $AgySrc) -and (Test-Path $GeminiCfg)) {
-                $AgyPlugins = Join-Path $GeminiCfg "plugins"
-                $AgyDst = Join-Path $AgyPlugins "agent-pocket-bridge"
-                New-Item -ItemType Directory -Force -Path $AgyPlugins | Out-Null
-                if (Test-Path $AgyDst) { Remove-Item -Path $AgyDst -Recurse -Force }
-                Copy-Item -Path $AgySrc -Destination $AgyDst -Recurse -Force
-                Write-Host "✓ 已安装 Antigravity Bridge 插件到 $AgyDst" -ForegroundColor Green
-            }
-
-            $DshSrc = Join-Path $PluginsDir "dsh-bridge"
-            $DshCmd = Get-Command dsh -ErrorAction SilentlyContinue
-            if ((Test-Path $DshSrc) -and $DshCmd) {
-                $DshPluginDst = Join-Path $StateDir "plugins\dsh-bridge"
-                New-Item -ItemType Directory -Force -Path (Split-Path $DshPluginDst -Parent) | Out-Null
-                if (Test-Path $DshPluginDst) { Remove-Item -Path $DshPluginDst -Recurse -Force }
-                Copy-Item -Path $DshSrc -Destination $DshPluginDst -Recurse -Force
-                try {
-                    & $DshCmd.Source plugin --profile desktop add $DshPluginDst *> $null
-                    Write-Host "✓ 已注册 @agent-pocket/dsh-bridge 到 DSH desktop profile" -ForegroundColor Green
-                } catch {
-                    Write-Host "⚠ DSH 插件自动注册跳过，可稍后手动执行: dsh plugin --profile desktop add `"$DshPluginDst`"" -ForegroundColor Yellow
-                }
-            }
-        }
+        Install-BundledPlugins -PluginsDir $PluginsDir
     } else {
         # Fallback: 本地源码目录存在时尝试使用 Ninja/CMake 快速构建
         $LocalConnector = Join-Path (Get-Location) "connector"
@@ -116,6 +236,7 @@ try {
             Copy-Item -Path $_.FullName -Destination (Join-Path $InstallDir $_.Name) -Force
         }
         Write-Host "✓ 已从源码安装 agent-pocket.exe 到 $BinDst" -ForegroundColor Green
+        Install-BundledPlugins -PluginsDir (Join-Path $LocalConnector "plugins")
     }
 
     # 免 UAC 写入用户级 PATH
@@ -130,6 +251,8 @@ try {
     if (($env:Path -split ";") -notcontains $InstallDir) {
         $env:Path = "$InstallDir;$env:Path"
     }
+
+    Setup-CursorCli
 
     if ($env:AGENT_POCKET_NO_RUN -eq "1") {
         Write-Host "`n✓ 安装完成（AGENT_POCKET_NO_RUN=1，已跳过启动）。" -ForegroundColor Green

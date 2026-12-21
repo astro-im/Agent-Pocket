@@ -56,12 +56,49 @@ fi
 
 mkdir -p "${INSTALL_DIR}" "${STATE_DIR}"
 
+persist_antigravity_endpoint() {
+  if [[ -n "${ANTIGRAVITY_LS_ADDRESS:-}" && -n "${ANTIGRAVITY_CSRF_TOKEN:-}" ]]; then
+    local ep_dir="${STATE_DIR}/agy-bridge"
+    local ep_file="${ep_dir}/endpoint.json"
+    mkdir -p "${ep_dir}"
+    if command -v python3 >/dev/null 2>&1; then
+      python3 - "${ep_file}" <<'PY'
+import json, os, sys, time
+ep_file = sys.argv[1]
+payload = {
+    "ls_address": os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip(),
+    "csrf_token": os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip(),
+    "updated_at": int(time.time() * 1000),
+}
+tmp = ep_file + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(payload, f, ensure_ascii=False)
+try:
+    os.chmod(tmp, 0o600)
+except Exception:
+    pass
+os.replace(tmp, ep_file)
+PY
+    else
+      printf '{"ls_address":"%s","csrf_token":"%s"}\n' \
+        "${ANTIGRAVITY_LS_ADDRESS}" "${ANTIGRAVITY_CSRF_TOKEN}" > "${ep_file}"
+      chmod 600 "${ep_file}" 2>/dev/null || true
+    fi
+    echo "✓ 已同步 Antigravity 本地服务端点到 ${ep_file}"
+  fi
+}
+
 install_plugins() {
   local plugins_root="$1"
   local agy_src="${plugins_root}/antigravity-bridge"
   local dsh_src="${plugins_root}/dsh-bridge"
 
-  if [[ -d "${agy_src}" && -d "${HOME}/.gemini/config" ]]; then
+  if [[ -d "${agy_src}" ]] && {
+      [[ -d "/Applications/Antigravity.app" ]] ||
+      [[ -d "${HOME}/.gemini/antigravity" ]] ||
+      [[ -d "${HOME}/.gemini/config" ]] ||
+      [[ -n "${ANTIGRAVITY_LS_ADDRESS:-}" ]];
+    }; then
     local agy_dst="${HOME}/.gemini/config/plugins/agent-pocket-bridge"
     mkdir -p "${HOME}/.gemini/config/plugins"
     rm -rf "${agy_dst}"
@@ -69,6 +106,7 @@ install_plugins() {
     chmod +x "${agy_dst}/hooks/"*.py 2>/dev/null || true
     echo "✓ 已安装 Antigravity Bridge 插件到 ${agy_dst}"
   fi
+  persist_antigravity_endpoint
 
   if [[ -x "${DSH_BIN}" && -d "${dsh_src}" ]]; then
     local dsh_dst="${STATE_DIR}/plugins/dsh-bridge"
@@ -88,6 +126,78 @@ install_plugins() {
   fi
 }
 
+find_cursor_bin() {
+  for cand in "${HOME}/.local/bin/agent" "${HOME}/.local/bin/cursor-agent"; do
+    if [[ -x "${cand}" ]]; then
+      echo "${cand}"
+      return 0
+    fi
+  done
+  command -v agent 2>/dev/null || command -v cursor-agent 2>/dev/null || true
+}
+
+setup_cursor_cli() {
+  if [[ "${AGENT_POCKET_SKIP_CURSOR_AUTH:-0}" == "1" ]]; then
+    return 0
+  fi
+  local has_cursor=0
+  if [[ -d "/Applications/Cursor.app" || -d "${HOME}/.cursor" ]] || command -v cursor >/dev/null 2>&1; then
+    has_cursor=1
+  fi
+  local cursor_bin
+  cursor_bin="$(find_cursor_bin)"
+  if [[ "${has_cursor}" -eq 0 && -z "${cursor_bin}" ]]; then
+    return 0
+  fi
+
+  if [[ -z "${cursor_bin}" ]]; then
+    echo "检测到本机已安装 Cursor，正在一并安装 Cursor CLI..."
+    if curl -fsS https://cursor.com/install | bash >/dev/null 2>&1; then
+      cursor_bin="$(find_cursor_bin)"
+      if [[ -n "${cursor_bin}" ]]; then
+        echo "✓ 已安装 Cursor CLI (${cursor_bin})"
+      fi
+    else
+      echo "⚠ Cursor CLI 自动安装跳过，可稍后手动执行: curl -fsS https://cursor.com/install | bash && agent login"
+      return 0
+    fi
+  fi
+
+  if [[ -z "${cursor_bin}" ]]; then
+    return 0
+  fi
+
+  local st_out=""
+  st_out="$("${cursor_bin}" status 2>&1 || true)"
+  if echo "${st_out}" | grep -qiE "logged in as|authenticated as" && \
+     ! echo "${st_out}" | grep -qiE "not logged in|authentication required|unauthorized"; then
+    echo "✓ Cursor CLI 已完成授权登录"
+    return 0
+  fi
+
+  local login_log="${STATE_DIR}/cursor-login.log"
+  rm -f "${login_log}"
+  nohup "${cursor_bin}" login > "${login_log}" 2>&1 < /dev/null &
+  local login_pid=$!
+  for _ in $(seq 1 8); do
+    if [[ -f "${login_log}" ]] && grep -qE "https?://" "${login_log}" 2>/dev/null; then
+      break
+    fi
+    if ! kill -0 "${login_pid}" 2>/dev/null; then
+      break
+    fi
+    sleep 0.3
+  done
+  local auth_url=""
+  if [[ -f "${login_log}" ]]; then
+    auth_url="$(grep -Eo 'https?://[^[:space:]]+' "${login_log}" | head -n 1 || true)"
+  fi
+  echo "⚠ 已自动拉起 Cursor 浏览器授权（在弹出的页面点一下确认即可热生效，无需重启连接器）"
+  if [[ -n "${auth_url}" ]]; then
+    echo "  若浏览器未自动弹出，请打开: ${auth_url}"
+  fi
+}
+
 INSTALLED=0
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agent-pocket-install.XXXXXX")"
 trap 'rm -rf "${TMP_DIR}"' EXIT
@@ -104,6 +214,7 @@ if [[ -n "${CONNECTOR_DIR}" && ( "${FROM_SOURCE}" -eq 1 || -x "${CONNECTOR_DIR}/
     cmake "${CMAKE_GEN[@]}" -S "${CONNECTOR_DIR}" -B "${CONNECTOR_DIR}/build" -DCMAKE_BUILD_TYPE=Release
     cmake --build "${CONNECTOR_DIR}/build" --target agent-pocket -j
   fi
+  rm -f "${BIN_DST}"
   cp "${BIN_SRC}" "${BIN_DST}"
   chmod 755 "${BIN_DST}"
   for libfile in "${CONNECTOR_DIR}/build/libim_net_sdk.dylib" \
@@ -111,6 +222,7 @@ if [[ -n "${CONNECTOR_DIR}" && ( "${FROM_SOURCE}" -eq 1 || -x "${CONNECTOR_DIR}/
                  "${CONNECTOR_DIR}/build/libim_net_sdk.so" \
                  "${CONNECTOR_DIR}/build/lib/release/libim_net_sdk.so"; do
     if [[ -f "${libfile}" ]]; then
+      rm -f "${INSTALL_DIR}/$(basename "${libfile}")"
       cp "${libfile}" "${INSTALL_DIR}/"
       break
     fi
@@ -132,11 +244,13 @@ if [[ "${INSTALLED}" -eq 0 ]]; then
       exit 1
     fi
     PKG_DIR="$(dirname "${EXTRACTED_BIN}")"
+    rm -f "${BIN_DST}"
     cp "${EXTRACTED_BIN}" "${BIN_DST}"
     chmod 755 "${BIN_DST}"
     for ext in dylib so; do
       for libfile in "${PKG_DIR}"/*.${ext}; do
         if [[ -f "${libfile}" ]]; then
+          rm -f "${INSTALL_DIR}/$(basename "${libfile}")"
           cp "${libfile}" "${INSTALL_DIR}/"
         fi
       done
@@ -161,10 +275,11 @@ if [[ "${INSTALLED}" -eq 0 ]]; then
       fi
       cmake "${CMAKE_GEN[@]}" -S "${CONNECTOR_DIR}" -B "${CONNECTOR_DIR}/build" -DCMAKE_BUILD_TYPE=Release
       cmake --build "${CONNECTOR_DIR}/build" --target agent-pocket -j
+      rm -f "${BIN_DST}"
       cp "${CONNECTOR_DIR}/build/agent-pocket" "${BIN_DST}"
       chmod 755 "${BIN_DST}"
       for libfile in "${CONNECTOR_DIR}/build/libim_net_sdk.dylib" "${CONNECTOR_DIR}/build/lib/release/libim_net_sdk.dylib"; do
-        [[ -f "${libfile}" ]] && cp "${libfile}" "${INSTALL_DIR}/" && break
+        [[ -f "${libfile}" ]] && rm -f "${INSTALL_DIR}/$(basename "${libfile}")" && cp "${libfile}" "${INSTALL_DIR}/" && break
       done
       install_plugins "${CONNECTOR_DIR}/plugins"
       INSTALLED=1
@@ -178,6 +293,8 @@ fi
 if [[ ":${PATH}:" != *":${INSTALL_DIR}:"* ]]; then
   echo "⚠ 建议将 ${INSTALL_DIR} 加入 PATH（例如写入 ~/.zshrc: export PATH=\"\$HOME/.local/bin:\$PATH\"）"
 fi
+
+setup_cursor_cli
 
 if [[ "${MODE}" == "none" ]]; then
   exit 0

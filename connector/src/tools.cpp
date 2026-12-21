@@ -23,6 +23,51 @@ struct DshBridgeEndpoint {
   std::string token;
 };
 
+struct AntigravityEndpoint {
+  std::string ls_addr;
+  std::string csrf;
+  bool from_env = false;
+};
+
+std::string AntigravityEndpointFile() {
+  return HomeDir() + "/.agent-pocket/agy-bridge/endpoint.json";
+}
+
+void PersistAntigravityEndpoint(const std::string& ls_addr, const std::string& csrf) {
+  if (ls_addr.empty() || csrf.empty()) return;
+  std::string path = AntigravityEndpointFile();
+  std::error_code ec;
+  fs::create_directories(fs::path(path).parent_path(), ec);
+  std::string tmp = path + ".tmp";
+  {
+    std::ofstream out(tmp);
+    if (!out.is_open()) return;
+    out << "{\"ls_address\":\"" << JsonEscape(ls_addr)
+        << "\",\"csrf_token\":\"" << JsonEscape(csrf) << "\"}\n";
+  }
+  RestrictPermissions(tmp, false);
+  fs::rename(tmp, path, ec);
+}
+
+AntigravityEndpoint ResolveAntigravityEndpoint() {
+  AntigravityEndpoint ep;
+  ep.ls_addr = GetEnvString("ANTIGRAVITY_LS_ADDRESS");
+  ep.csrf = GetEnvString("ANTIGRAVITY_CSRF_TOKEN");
+  if (!ep.ls_addr.empty() && !ep.csrf.empty()) {
+    ep.from_env = true;
+    PersistAntigravityEndpoint(ep.ls_addr, ep.csrf);
+    return ep;
+  }
+  std::ifstream in(AntigravityEndpointFile());
+  if (!in.is_open()) return ep;
+  std::stringstream buf;
+  buf << in.rdbuf();
+  std::string json = buf.str();
+  ep.ls_addr = ExtractJsonStringField(json, "ls_address");
+  ep.csrf = ExtractJsonStringField(json, "csrf_token");
+  return ep;
+}
+
 DshBridgeEndpoint ProbeDshDesktopBridge() {
   DshBridgeEndpoint ep;
   std::string state_path = HomeDir() + "/.agent-pocket/dsh-bridge.json";
@@ -221,24 +266,33 @@ ToolCheckResult CheckAntigravity() {
   r.display_name = "Antigravity";
   r.mode = "desktop_live";
 
+#ifdef _WIN32
+  std::string local_app = GetEnvString("LOCALAPPDATA");
+  bool app_installed =
+      !local_app.empty() &&
+      (PathExists(local_app + "\\Programs\\Antigravity\\Antigravity.exe") ||
+       PathExists(local_app + "\\Programs\\antigravity\\Antigravity.exe"));
+#else
   bool app_installed = PathExists("/Applications/Antigravity.app");
-  std::string ls_addr = GetEnvString("ANTIGRAVITY_LS_ADDRESS");
-  std::string csrf = GetEnvString("ANTIGRAVITY_CSRF_TOKEN");
+#endif
+  auto ep = ResolveAntigravityEndpoint();
   std::string brain_dir = HomeDir() + "/.gemini/antigravity/brain";
+  bool plugin_installed =
+      PathExists(HomeDir() + "/.gemini/config/plugins/agent-pocket-bridge/hooks.json");
 
-  if (!app_installed && ls_addr.empty() && !PathExists(brain_dir)) {
+  if (!app_installed && ep.ls_addr.empty() && !PathExists(brain_dir)) {
     r.state = ToolState::kNotInstalled;
-    r.detail = "未检测到 Antigravity.app";
+    r.detail = "未检测到 Antigravity 桌面端";
     r.fix_hint = "安装 Antigravity 桌面端后重新运行 agent-pocket doctor";
     return r;
   }
 
-  if (!ls_addr.empty() && !csrf.empty()) {
+  if (!ep.ls_addr.empty() && !ep.csrf.empty()) {
     std::string cmd =
         "curl -sS --max-time 3 -X POST " +
-        ShellQuote("http://" + ls_addr + "/product.v1.ConversationService/ListConversations") +
+        ShellQuote("http://" + ep.ls_addr + "/product.v1.ConversationService/ListConversations") +
         " -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1'" +
-        " -H " + ShellQuote("x-antigravity-csrf-token: " + csrf) +
+        " -H " + ShellQuote("x-antigravity-csrf-token: " + ep.csrf) +
         " -d '{\"pageSize\": 100}'";
     auto out = RunCommand(cmd, "", 4000);
     if (out.exit_code == 0 && out.stdout_text.find("\"conversations\"") != std::string::npos) {
@@ -250,7 +304,9 @@ ToolCheckResult CheckAntigravity() {
       }
       r.session_count = count;
       r.state = ToolState::kReady;
-      r.detail = "ConversationService 在线（桌面侧边栏实时联动）";
+      r.detail = ep.from_env
+                     ? "ConversationService 在线（桌面侧边栏实时联动）"
+                     : "ConversationService 在线（已通过 Bridge 自动发现，桌面侧边栏实时联动）";
       return r;
     }
   }
@@ -263,8 +319,15 @@ ToolCheckResult CheckAntigravity() {
     }
   }
   r.state = ToolState::kNeedsSetup;
-  r.detail = "已安装桌面端，当前 shell 未注入 ANTIGRAVITY_LS_ADDRESS";
-  r.fix_hint = "在 Antigravity 会话内运行 `agent-pocket up`，或启动 Antigravity 桌面端后复检";
+  if (plugin_installed) {
+    r.detail = ep.ls_addr.empty()
+                   ? "已安装桥接插件，等待 Antigravity 桌面端上线同步端点"
+                   : "Antigravity 桌面端当前未运行或已重启，待自动同步新端点";
+    r.fix_hint = "打开 Antigravity 桌面端并进入任意会话即可自动热生效（无需重跑安装）";
+  } else {
+    r.detail = "已安装桌面端，尚未安装 Antigravity Bridge 桥接插件";
+    r.fix_hint = "重新运行一键安装脚本即可自动装入桥接插件并绑定本地服务";
+  }
   return r;
 }
 
@@ -454,10 +517,21 @@ std::vector<ProjectSummary> ListToolProjects(const std::string& tool_filter) {
 
   // 1. Antigravity projects (projectId + name + path via ListConversations + db-events-cache)
   if (want("antigravity")) {
-    const char* py = R"(
+    auto ep = ResolveAntigravityEndpoint();
+    if (!ep.ls_addr.empty() && !ep.csrf.empty()) {
+      const char* py = R"(
 import json, os, urllib.request
 addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "")
 csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "")
+if not addr or not csrf:
+    ep_path = os.path.expanduser("~/.agent-pocket/agy-bridge/endpoint.json")
+    if os.path.exists(ep_path):
+        try:
+            ep = json.load(open(ep_path))
+            addr = ep.get("ls_address", "")
+            csrf = ep.get("csrf_token", "")
+        except Exception:
+            pass
 if not addr or not csrf:
     raise SystemExit(0)
 req = urllib.request.Request(
@@ -496,8 +570,9 @@ for pid, fallback in pids.items():
     path = (path or "").replace("\t", " ").replace("\n", " ")
     print(f"{pid}\t{name}\t{path}")
 )";
-    auto r = RunCommand(std::string("python3 -c ") + ShellQuote(py), "", 5000);
-    if (r.exit_code == 0) parse_tsv_lines("antigravity", r.stdout_text);
+      auto r = RunCommand(std::string("python3 -c ") + ShellQuote(py), "", 5000);
+      if (r.exit_code == 0) parse_tsv_lines("antigravity", r.stdout_text);
+    }
   }
 
   // 2. DSH registered workspaces from ~/.dsh/storages/workspace.json
@@ -596,14 +671,13 @@ std::vector<SessionSummary> ListToolSessions(const std::string& tool_filter, int
 
   // 1. Antigravity via ConversationService
   if (want("antigravity")) {
-    std::string ls_addr = GetEnvString("ANTIGRAVITY_LS_ADDRESS");
-    std::string csrf = GetEnvString("ANTIGRAVITY_CSRF_TOKEN");
-    if (!ls_addr.empty() && !csrf.empty()) {
+    auto ep = ResolveAntigravityEndpoint();
+    if (!ep.ls_addr.empty() && !ep.csrf.empty()) {
       std::string cmd =
           "curl -sS --max-time 4 -X POST " +
-          ShellQuote("http://" + ls_addr + "/product.v1.ConversationService/ListConversations") +
+          ShellQuote("http://" + ep.ls_addr + "/product.v1.ConversationService/ListConversations") +
           " -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1'" +
-          " -H " + ShellQuote("x-antigravity-csrf-token: " + csrf) +
+          " -H " + ShellQuote("x-antigravity-csrf-token: " + ep.csrf) +
           " -d '{\"pageSize\": " + std::to_string(limit_per_tool) + "}'";
       auto r = RunCommand(cmd, "", 5000);
       if (r.exit_code == 0) {
@@ -887,12 +961,11 @@ ActionResult CreateToolSession(const std::string& tool_id,
 
   if (tool_id == "antigravity") {
     res.mode = "desktop_live";
-    std::string ls_addr = GetEnvString("ANTIGRAVITY_LS_ADDRESS");
-    std::string csrf = GetEnvString("ANTIGRAVITY_CSRF_TOKEN");
-    if (ls_addr.empty() || csrf.empty()) {
+    auto ep = ResolveAntigravityEndpoint();
+    if (ep.ls_addr.empty() || ep.csrf.empty()) {
       res.error_code = "TOOL_NOT_READY";
-      res.error_message = "未检测到 ANTIGRAVITY_LS_ADDRESS / CSRF token";
-      res.fix_hint = "在 Antigravity 环境内运行或启动 Antigravity 桌面端";
+      res.error_message = "未检测到 Antigravity 本地服务端点";
+      res.fix_hint = "请打开 Antigravity 桌面端并进入任意会话，连接器会自动同步端点";
       return res;
     }
     std::string resolved_pid = project_id;
@@ -922,9 +995,9 @@ ActionResult CreateToolSession(const std::string& tool_id,
                        JsonEscape(prompt) + "\"}]}";
     std::string cmd =
         "curl -sS --max-time 10 -X POST " +
-        ShellQuote("http://" + ls_addr + "/product.v1.ConversationService/CreateConversation") +
+        ShellQuote("http://" + ep.ls_addr + "/product.v1.ConversationService/CreateConversation") +
         " -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1'" +
-        " -H " + ShellQuote("x-antigravity-csrf-token: " + csrf) +
+        " -H " + ShellQuote("x-antigravity-csrf-token: " + ep.csrf) +
         " -d " + ShellQuote(body);
     auto r = RunCommand(cmd, cwd, 12000);
     if (r.exit_code == 0) {
@@ -1281,14 +1354,13 @@ ActionResult SendToolMessage(const std::string& tool_id,
 
     // 3. Fallback for historical/expired IDLE sessions: handoff in the exact same projectId.
     std::string orig_project_id;
-    std::string ls_addr = GetEnvString("ANTIGRAVITY_LS_ADDRESS");
-    std::string csrf = GetEnvString("ANTIGRAVITY_CSRF_TOKEN");
-    if (!session_id.empty() && !ls_addr.empty() && !csrf.empty()) {
+    auto ep = ResolveAntigravityEndpoint();
+    if (!session_id.empty() && !ep.ls_addr.empty() && !ep.csrf.empty()) {
       std::string q =
           "curl -sS --max-time 3 -X POST " +
-          ShellQuote("http://" + ls_addr + "/product.v1.ConversationService/GetConversation") +
+          ShellQuote("http://" + ep.ls_addr + "/product.v1.ConversationService/GetConversation") +
           " -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1'" +
-          " -H " + ShellQuote("x-antigravity-csrf-token: " + csrf) +
+          " -H " + ShellQuote("x-antigravity-csrf-token: " + ep.csrf) +
           " -d " + ShellQuote("{\"conversationId\":\"" + JsonEscape(session_id) + "\"}");
       auto gr = RunCommand(q, "", 4000);
       orig_project_id = ExtractJsonStringField(gr.stdout_text, "projectId");
@@ -1407,9 +1479,8 @@ ActionResult UpdateToolSession(const std::string& tool_id,
   }
 
   if (tool_id == "antigravity") {
-    std::string ls_addr = GetEnvString("ANTIGRAVITY_LS_ADDRESS");
-    std::string csrf = GetEnvString("ANTIGRAVITY_CSRF_TOKEN");
-    if (!ls_addr.empty() && !csrf.empty()) {
+    auto ep = ResolveAntigravityEndpoint();
+    if (!ep.ls_addr.empty() && !ep.csrf.empty()) {
       std::ostringstream ann;
       ann << "{";
       bool first = true;
@@ -1426,9 +1497,9 @@ ActionResult UpdateToolSession(const std::string& tool_id,
                          "\",\"annotations\":" + ann.str() + "}";
       std::string cmd =
           "curl -sS --max-time 6 -X POST " +
-          ShellQuote("http://" + ls_addr + "/product.v1.ConversationService/UpdateConversation") +
+          ShellQuote("http://" + ep.ls_addr + "/product.v1.ConversationService/UpdateConversation") +
           " -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1'" +
-          " -H " + ShellQuote("x-antigravity-csrf-token: " + csrf) +
+          " -H " + ShellQuote("x-antigravity-csrf-token: " + ep.csrf) +
           " -d " + ShellQuote(body);
       auto r = RunCommand(cmd, "", 7000);
       if (r.exit_code == 0 && r.stdout_text.find("\"code\":") == std::string::npos) {
@@ -1468,9 +1539,8 @@ ActionResult DeleteToolSession(const std::string& tool_id,
   fs::remove(HomeDir() + "/.agent-pocket/agy-bridge/pending/" + session_id + ".question.json", ec);
 
   if (tool_id == "antigravity") {
-    std::string ls_addr = GetEnvString("ANTIGRAVITY_LS_ADDRESS");
-    std::string csrf = GetEnvString("ANTIGRAVITY_CSRF_TOKEN");
-    if (ls_addr.empty() || csrf.empty()) {
+    auto ep = ResolveAntigravityEndpoint();
+    if (ep.ls_addr.empty() || ep.csrf.empty()) {
       res.error_code = "TOOL_NOT_READY";
       res.error_message = "未检测到 Antigravity 服务连接";
       return res;
@@ -1478,9 +1548,9 @@ ActionResult DeleteToolSession(const std::string& tool_id,
     std::string body = "{\"conversationId\":\"" + JsonEscape(session_id) + "\"}";
     std::string cmd =
         "curl -sS --max-time 6 -X POST " +
-        ShellQuote("http://" + ls_addr + "/product.v1.ConversationService/DeleteConversation") +
+        ShellQuote("http://" + ep.ls_addr + "/product.v1.ConversationService/DeleteConversation") +
         " -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1'" +
-        " -H " + ShellQuote("x-antigravity-csrf-token: " + csrf) +
+        " -H " + ShellQuote("x-antigravity-csrf-token: " + ep.csrf) +
         " -d " + ShellQuote(body);
     auto r = RunCommand(cmd, "", 7000);
     if (r.exit_code == 0 && r.stdout_text.find("\"code\":") == std::string::npos) {
