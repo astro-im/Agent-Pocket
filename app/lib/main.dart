@@ -2078,11 +2078,37 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
   final _inputCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
   bool _commandMode = false;
+  String _lastSessionId = '';
+  int _lastMsgCount = 0;
+  int _lastTailLen = 0;
 
   @override
   void initState() {
     super.initState();
     widget.ctrl.isViewingDetail = true;
+  }
+
+  void _scrollToBottom({required bool immediate}) {
+    void doScroll() {
+      if (!mounted || !_scrollCtrl.hasClients) return;
+      final max = _scrollCtrl.position.maxScrollExtent;
+      if (max <= 0) return;
+      if (immediate) {
+        _scrollCtrl.jumpTo(max);
+      } else {
+        _scrollCtrl.animateTo(
+          max,
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+        );
+      }
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      doScroll();
+      // Second pass after Markdown/code blocks finish layout
+      Future<void>.delayed(const Duration(milliseconds: 90), doScroll);
+    });
   }
 
   @override
@@ -2202,6 +2228,19 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
         final s = widget.ctrl.activeSession;
         final p = _PocketPalette.of(widget.ctrl.isDarkMode);
         if (s == null) return Scaffold(backgroundColor: p.bg);
+
+        final tailLen = s.messages.isEmpty ? 0 : s.messages.last.text.length;
+        final sessionChanged = _lastSessionId != s.localId;
+        final initialLoad = _lastMsgCount == 0 && s.messages.isNotEmpty;
+        final grew = s.messages.length != _lastMsgCount || tailLen != _lastTailLen;
+        if (sessionChanged || grew) {
+          _lastSessionId = s.localId;
+          _lastMsgCount = s.messages.length;
+          _lastTailLen = tailLen;
+          if (s.messages.isNotEmpty) {
+            _scrollToBottom(immediate: sessionChanged || initialLoad);
+          }
+        }
 
         final statusText = s.hasUnansweredQuestion
             ? '等待选择'
