@@ -308,29 +308,154 @@ if [[ "${FOREGROUND}" -eq 1 ]]; then
   exec "${BIN_DST}" up
 fi
 
-# 后台常驻启动，等待输出配对码后立即退出（确保 Agent 一句话安装仅需一次授权）
-pkill -f "${BIN_DST} up" 2>/dev/null || pkill -f "agent-pocket up" 2>/dev/null || true
-sleep 0.3
-
+# 后台常驻启动（优先注册系统级用户常驻服务：macOS launchd / Linux systemd --user，失败回退 nohup）
 LOG_FILE="${STATE_DIR}/connector.log"
-rm -f "${LOG_FILE}"
-nohup "${BIN_DST}" up > "${LOG_FILE}" 2>&1 < /dev/null &
-DAEMON_PID=$!
+DAEMON_MODE="nohup"
+DAEMON_PID=""
 
-for _ in $(seq 1 30); do
-  if [[ -f "${LOG_FILE}" ]] && grep -qE "配对码|已绑定主人账号|尚未配置|失败" "${LOG_FILE}" 2>/dev/null; then
-    break
+wait_and_print_log() {
+  for _ in $(seq 1 35); do
+    if [[ -f "${LOG_FILE}" ]] && grep -qE "配对码|已绑定主人账号|尚未配置|失败" "${LOG_FILE}" 2>/dev/null; then
+      break
+    fi
+    if [[ -n "${DAEMON_PID}" ]] && ! kill -0 "${DAEMON_PID}" 2>/dev/null; then
+      break
+    fi
+    sleep 0.35
+  done
+  if [[ -f "${LOG_FILE}" ]]; then
+    cat "${LOG_FILE}"
   fi
-  if ! kill -0 "${DAEMON_PID}" 2>/dev/null; then
-    break
-  fi
-  sleep 0.35
-done
+}
 
-if [[ -f "${LOG_FILE}" ]]; then
-  cat "${LOG_FILE}"
+install_and_start_macos_service() {
+  local agents_dir="${HOME}/Library/LaunchAgents"
+  local plist_path="${agents_dir}/com.agentpocket.connector.plist"
+  local uid_num
+  uid_num="$(id -u)"
+  local merged_path="${INSTALL_DIR}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH}"
+
+  mkdir -p "${agents_dir}"
+  launchctl bootout "gui/${uid_num}/com.agentpocket.connector" >/dev/null 2>&1 || \
+    launchctl unload "${plist_path}" >/dev/null 2>&1 || true
+  pkill -f "${BIN_DST} up" 2>/dev/null || pkill -f "agent-pocket up" 2>/dev/null || true
+  sleep 0.3
+  rm -f "${LOG_FILE}"
+
+  cat > "${plist_path}" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.agentpocket.connector</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${BIN_DST}</string>
+    <string>up</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>${merged_path}</string>
+    <key>HOME</key>
+    <string>${HOME}</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+  <key>StandardOutPath</key>
+  <string>${LOG_FILE}</string>
+  <key>StandardErrorPath</key>
+  <string>${LOG_FILE}</string>
+</dict>
+</plist>
+EOF
+
+  if launchctl bootstrap "gui/${uid_num}" "${plist_path}" >/dev/null 2>&1 || \
+     launchctl load -w "${plist_path}" >/dev/null 2>&1; then
+    DAEMON_MODE="launchd"
+    return 0
+  fi
+  return 1
+}
+
+install_and_start_linux_service() {
+  if ! command -v systemctl >/dev/null 2>&1; then
+    return 1
+  fi
+  if ! systemctl --user show-environment >/dev/null 2>&1; then
+    return 1
+  fi
+  local unit_dir="${HOME}/.config/systemd/user"
+  local unit_path="${unit_dir}/agent-pocket.service"
+  local merged_path="${INSTALL_DIR}:/usr/local/bin:/usr/bin:/bin:${PATH}"
+
+  mkdir -p "${unit_dir}"
+  systemctl --user stop agent-pocket.service >/dev/null 2>&1 || true
+  pkill -f "${BIN_DST} up" 2>/dev/null || pkill -f "agent-pocket up" 2>/dev/null || true
+  sleep 0.3
+  rm -f "${LOG_FILE}"
+
+  cat > "${unit_path}" <<EOF
+[Unit]
+Description=Agent-Pocket Connector
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=${BIN_DST} up
+Restart=on-failure
+RestartSec=5
+Environment=PATH=${merged_path}
+StandardOutput=append:${LOG_FILE}
+StandardError=append:${LOG_FILE}
+
+[Install]
+WantedBy=default.target
+EOF
+
+  if systemctl --user daemon-reload >/dev/null 2>&1 && \
+     systemctl --user enable agent-pocket.service >/dev/null 2>&1 && \
+     systemctl --user restart agent-pocket.service >/dev/null 2>&1; then
+    DAEMON_MODE="systemd"
+    return 0
+  fi
+  return 1
+}
+
+SERVICE_STARTED=0
+if [[ "${OS_NAME}" == "macos" ]]; then
+  if install_and_start_macos_service; then
+    SERVICE_STARTED=1
+  fi
+elif [[ "${OS_NAME}" == "linux" ]]; then
+  if install_and_start_linux_service; then
+    SERVICE_STARTED=1
+  fi
 fi
-if kill -0 "${DAEMON_PID}" 2>/dev/null; then
-  echo ""
+
+if [[ "${SERVICE_STARTED}" -eq 0 ]]; then
+  pkill -f "${BIN_DST} up" 2>/dev/null || pkill -f "agent-pocket up" 2>/dev/null || true
+  sleep 0.3
+  rm -f "${LOG_FILE}"
+  nohup "${BIN_DST}" up > "${LOG_FILE}" 2>&1 < /dev/null &
+  DAEMON_PID=$!
+fi
+
+wait_and_print_log
+
+echo ""
+if [[ "${DAEMON_MODE}" == "launchd" ]]; then
+  echo "✓ 已注册 macOS 开机自启与崩溃自动拉起常驻服务 (~/Library/LaunchAgents/com.agentpocket.connector.plist)，日志: ${LOG_FILE}"
+elif [[ "${DAEMON_MODE}" == "systemd" ]]; then
+  echo "✓ 已注册 Linux systemd --user 开机自启与崩溃自动拉起常驻服务 (agent-pocket.service)，日志: ${LOG_FILE}"
+elif [[ -n "${DAEMON_PID}" ]] && kill -0 "${DAEMON_PID}" 2>/dev/null; then
   echo "✓ Agent-Pocket 已在后台运行 (PID ${DAEMON_PID})，日志: ${LOG_FILE}"
 fi

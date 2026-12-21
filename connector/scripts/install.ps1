@@ -254,6 +254,20 @@ try {
 
     Setup-CursorCli
 
+    # 免 UAC 注册 Windows 当前用户开机自启（登录时静默后台拉起，无黑框）
+    try {
+        $StartupDir = [Environment]::GetFolderPath("Startup")
+        if ($StartupDir -and (Test-Path $StartupDir)) {
+            $VbsPath = Join-Path $StartupDir "Agent-Pocket.vbs"
+            $EscapedBin = $BinDst -replace '"', '""'
+            $VbsContent = "Set WshShell = CreateObject(`"WScript.Shell`")`r`nWshShell.Run `"`"`"$EscapedBin`"`" up`", 0, False`r`n"
+            Set-Content -Path $VbsPath -Value $VbsContent -Encoding ASCII
+            Write-Host "✓ 已注册 Windows 开机自启 ($VbsPath)" -ForegroundColor Green
+        }
+    } catch {
+        Write-Host "⚠ 开机自启注册跳过，不影响当前后台运行" -ForegroundColor Yellow
+    }
+
     if ($env:AGENT_POCKET_NO_RUN -eq "1") {
         Write-Host "`n✓ 安装完成（AGENT_POCKET_NO_RUN=1，已跳过启动）。" -ForegroundColor Green
         exit 0

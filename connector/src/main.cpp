@@ -111,6 +111,24 @@ std::string ArgValue(int argc, char** argv, const std::string& flag, const std::
   return def;
 }
 
+void RemoveAutoStartRegistration() {
+  std::error_code ec;
+#ifdef __APPLE__
+  fs::remove(HomeDir() + "/Library/LaunchAgents/com.agentpocket.connector.plist", ec);
+#elif defined(_WIN32)
+  std::string appdata = GetEnvString("APPDATA");
+  if (!appdata.empty()) {
+    fs::remove(appdata + "\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\Agent-Pocket.vbs", ec);
+  }
+#else
+  std::string svc = HomeDir() + "/.config/systemd/user/agent-pocket.service";
+  if (PathExists(svc)) {
+    RunCommand("systemctl --user disable agent-pocket.service >/dev/null 2>&1 || true", "", 3000);
+    fs::remove(svc, ec);
+  }
+#endif
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -203,7 +221,10 @@ int main(int argc, char** argv) {
             << "    <string>up</string>\n"
             << "  </array>\n"
             << "  <key>RunAtLoad</key><true/>\n"
-            << "  <key>KeepAlive</key><true/>\n"
+            << "  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n"
+            << "  <key>ThrottleInterval</key><integer>5</integer>\n"
+            << "  <key>StandardOutPath</key><string>" << data_dir << "/connector.log</string>\n"
+            << "  <key>StandardErrorPath</key><string>" << data_dir << "/connector.log</string>\n"
             << "</dict></plist>\n";
     }
     std::cout << "\n  [步骤 3/4] 后台常驻与开机自启模板\n";
@@ -335,7 +356,8 @@ int main(int argc, char** argv) {
           return relay.SendCustom(out.to_uid, out.json, out.need_persist, out.need_push, &send_err);
         },
         [&]() {
-          std::cout << "\n  ✓ 收到主人 pair.revoke 指令：已清空绑定并停止工作。\n";
+          RemoveAutoStartRegistration();
+          std::cout << "\n  ✓ 收到主人 pair.revoke 指令：已清空绑定、移除开机自启并停止工作。\n";
           g_stop_requested.store(true);
         });
     active_dispatcher = &dispatcher;
