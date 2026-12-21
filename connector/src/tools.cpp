@@ -356,7 +356,6 @@ std::vector<ToolCheckResult> RunFourToolDoctor() {
       CheckCodex(),
       CheckDsh(),
       CheckCursor(),
-      CheckPocketManaged(),
   };
 }
 
@@ -659,7 +658,7 @@ std::vector<SessionSummary> ListToolSessions(const std::string& tool_filter, int
     }
   }
 
-  if (want("pocket")) {
+  if (tool_filter == "pocket") {
     std::string managed_dir = HomeDir() + "/.agent-pocket/managed";
     if (PathExists(managed_dir)) {
       struct Item {

@@ -1128,7 +1128,29 @@ class _HomeShellState extends State<_HomeShell> {
           ? initialProjects.first.path
           : '/Users/dylan/workspace/promotion',
     );
+    bool useNewDir = initialProjects.isEmpty;
     final promptCtrl = TextEditingController();
+
+    Future<void> pickWorkspace(
+      BuildContext sheetCtx,
+      List<ProjectItem> projects,
+      void Function(void Function()) setSheet,
+    ) async {
+      final picked = await _showWorkspacePickerSheet(
+        sheetCtx,
+        projects: projects,
+        currentProjectId: selectedProjectId,
+        toolName: _toolDisplayName(selectedTool),
+        p: p,
+      );
+      if (picked != null) {
+        setSheet(() {
+          useNewDir = false;
+          selectedProjectId = picked.id;
+          cwdCtrl.text = picked.path;
+        });
+      }
+    }
 
     showModalBottomSheet(
       context: context,
@@ -1255,7 +1277,7 @@ class _HomeShellState extends State<_HomeShell> {
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
-                    children: ['antigravity', 'dsh', 'codex', 'pocket', 'cursor'].map((id) {
+                    children: ['antigravity', 'dsh', 'codex', 'cursor'].map((id) {
                       final match = c.tools.where((t) => t.id == id);
                       final ready = match.isNotEmpty && match.first.state == 'ready';
                       final selected = selectedTool == id;
@@ -1265,9 +1287,11 @@ class _HomeShellState extends State<_HomeShell> {
                             selectedTool = id;
                             final nextProjects = c.projectsForTool(id);
                             if (nextProjects.isNotEmpty) {
+                              useNewDir = false;
                               selectedProjectId = nextProjects.first.id;
                               cwdCtrl.text = nextProjects.first.path;
                             } else {
+                              useNewDir = true;
                               selectedProjectId = '';
                             }
                           });
@@ -1314,67 +1338,158 @@ class _HomeShellState extends State<_HomeShell> {
                     ),
                   ],
                   const SizedBox(height: 16),
-                  Text(
-                    '3. 选择工区（${toolProjects.length}）',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: p.text2),
-                  ),
-                  const SizedBox(height: 8),
-                  if (toolProjects.isNotEmpty)
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: toolProjects.map((proj) {
-                        final isSel = selectedProjectId == proj.id;
-                        return GestureDetector(
-                          onTap: () {
-                            setSheet(() {
-                              selectedProjectId = proj.id;
-                              cwdCtrl.text = proj.path;
-                            });
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-                            decoration: BoxDecoration(
-                              color: isSel ? p.accentSoft : p.surface2,
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(color: isSel ? p.accent : p.border),
-                            ),
-                            child: Text(
-                              proj.name,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: isSel ? FontWeight.w600 : FontWeight.w400,
-                                color: isSel ? p.accent : p.text,
+                  Row(
+                    children: [
+                      Text(
+                        '3. 工区与工作目录',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: p.text2),
+                      ),
+                      const Spacer(),
+                      Container(
+                        padding: const EdgeInsets.all(2),
+                        decoration: BoxDecoration(
+                          color: p.surface2,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: p.border),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            GestureDetector(
+                              onTap: toolProjects.isEmpty
+                                  ? null
+                                  : () => setSheet(() {
+                                        useNewDir = false;
+                                        if (selectedProjectId.isEmpty && toolProjects.isNotEmpty) {
+                                          selectedProjectId = toolProjects.first.id;
+                                          cwdCtrl.text = toolProjects.first.path;
+                                        }
+                                      }),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: !useNewDir ? p.surface : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  '复用工区 (${toolProjects.length})',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: !useNewDir ? FontWeight.w600 : FontWeight.w400,
+                                    color: !useNewDir
+                                        ? p.text
+                                        : (toolProjects.isEmpty ? p.text3 : p.text2),
+                                  ),
+                                ),
                               ),
                             ),
-                          ),
-                        );
-                      }).toList(),
-                    )
-                  else
-                    Text(
-                      '未拉取到该工具工区，请先刷新或手动填写路径',
-                      style: TextStyle(fontSize: 12, color: p.warning),
-                    ),
-                  const SizedBox(height: 14),
-                  TextField(
-                    controller: cwdCtrl,
-                    style: TextStyle(fontSize: 13, fontFamily: 'Menlo', color: p.text),
-                    decoration: InputDecoration(
-                      labelText: '项目目录',
-                      labelStyle: TextStyle(color: p.text2, fontSize: 13),
-                      filled: true,
-                      fillColor: p.surface2,
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        borderSide: BorderSide(color: p.border),
+                            GestureDetector(
+                              onTap: () => setSheet(() {
+                                useNewDir = true;
+                                selectedProjectId = '';
+                              }),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: useNewDir ? p.surface : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  '新建目录',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: useNewDir ? FontWeight.w600 : FontWeight.w400,
+                                    color: useNewDir ? p.text : p.text2,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        borderSide: BorderSide(color: p.accent),
-                      ),
-                    ),
+                    ],
                   ),
+                  const SizedBox(height: 8),
+                  if (!useNewDir && toolProjects.isNotEmpty) ...[
+                    Builder(builder: (_) {
+                      final cur = toolProjects.firstWhere(
+                        (e) => e.id == selectedProjectId,
+                        orElse: () => toolProjects.first,
+                      );
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(11),
+                        onTap: () => pickWorkspace(ctx, toolProjects, setSheet),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                          decoration: BoxDecoration(
+                            color: p.surface2,
+                            borderRadius: BorderRadius.circular(11),
+                            border: Border.all(color: p.border),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.folder_outlined, size: 18, color: p.accent),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      cur.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: p.text,
+                                      ),
+                                    ),
+                                    if (cur.path.isNotEmpty) ...[
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        cur.path,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontFamily: 'Menlo',
+                                          color: p.text3,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text('切换', style: TextStyle(fontSize: 12, color: p.accent)),
+                              Icon(Icons.chevron_right_rounded, size: 18, color: p.accent),
+                            ],
+                          ),
+                        ),
+                      );
+                    }),
+                  ] else ...[
+                    TextField(
+                      controller: cwdCtrl,
+                      style: TextStyle(fontSize: 13, fontFamily: 'Menlo', color: p.text),
+                      decoration: InputDecoration(
+                        labelText: '工作目录路径（将在此目录新建工区）',
+                        hintText: '/Users/dylan/workspace/my-project',
+                        labelStyle: TextStyle(color: p.text2, fontSize: 12.5),
+                        hintStyle: TextStyle(color: p.text3, fontSize: 12.5),
+                        filled: true,
+                        fillColor: p.surface2,
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide(color: p.border),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide(color: p.accent),
+                        ),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   TextField(
                     controller: promptCtrl,
@@ -1433,6 +1548,152 @@ class _HomeShellState extends State<_HomeShell> {
       ),
     );
   }
+}
+
+Future<ProjectItem?> _showWorkspacePickerSheet(
+  BuildContext context, {
+  required List<ProjectItem> projects,
+  required String currentProjectId,
+  required String toolName,
+  required _PocketPalette p,
+}) {
+  final searchCtrl = TextEditingController();
+  return showModalBottomSheet<ProjectItem>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: p.sheetBg,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+    ),
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setPicker) {
+        final q = searchCtrl.text.trim().toLowerCase();
+        final list = q.isEmpty
+            ? projects
+            : projects
+                .where((item) =>
+                    item.name.toLowerCase().contains(q) ||
+                    item.path.toLowerCase().contains(q))
+                .toList();
+        return DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.62,
+          minChildSize: 0.4,
+          maxChildSize: 0.88,
+          builder: (_, scrollCtrl) => Padding(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              12,
+              16,
+              MediaQuery.of(ctx).viewInsets.bottom + 16,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: p.border,
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  '选择 $toolName 已有工区（${projects.length}）',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: p.text),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: searchCtrl,
+                  onChanged: (_) => setPicker(() {}),
+                  style: TextStyle(fontSize: 13.5, color: p.text),
+                  decoration: InputDecoration(
+                    prefixIcon: Icon(Icons.search_rounded, size: 18, color: p.text3),
+                    hintText: '搜索工区名或路径…',
+                    hintStyle: TextStyle(fontSize: 13, color: p.text3),
+                    isDense: true,
+                    filled: true,
+                    fillColor: p.surface2,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide(color: p.border),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide(color: p.accent),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Expanded(
+                  child: list.isEmpty
+                      ? Center(
+                          child: Text(
+                            '没有匹配的工区',
+                            style: TextStyle(fontSize: 13, color: p.text3),
+                          ),
+                        )
+                      : ListView.separated(
+                          controller: scrollCtrl,
+                          itemCount: list.length,
+                          separatorBuilder: (_, __) => const SizedBox(height: 6),
+                          itemBuilder: (_, i) {
+                            final item = list[i];
+                            final sel = item.id == currentProjectId;
+                            return ListTile(
+                              dense: true,
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+                              tileColor: sel ? p.accentSoft : p.surface,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                side: BorderSide(color: sel ? p.accent : p.border),
+                              ),
+                              leading: Icon(
+                                Icons.folder_outlined,
+                                size: 18,
+                                color: sel ? p.accent : p.text2,
+                              ),
+                              title: Text(
+                                item.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: sel ? FontWeight.w600 : FontWeight.w500,
+                                  color: sel ? p.accent : p.text,
+                                ),
+                              ),
+                              subtitle: item.path.isNotEmpty
+                                  ? Text(
+                                      item.path,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontFamily: 'Menlo',
+                                        color: p.text3,
+                                      ),
+                                    )
+                                  : null,
+                              trailing: sel
+                                  ? Icon(Icons.check_rounded, size: 18, color: p.accent)
+                                  : null,
+                              onTap: () => Navigator.pop(ctx, item),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    ),
+  );
 }
 
 class _BottomTabButton extends StatelessWidget {
