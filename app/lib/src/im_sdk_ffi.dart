@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:ffi/ffi.dart';
@@ -111,6 +112,7 @@ class CustomMessageEvent {
 
 class ImSdkFfi {
   final DynamicLibrary _lib;
+  final DynamicLibrary _bridgeLib;
   Pointer<Void> _client = nullptr;
   Pointer<Void> _listenHandle = nullptr;
   NativeCallable<_CustomMsgCbNative>? _customCallable;
@@ -191,7 +193,13 @@ class ImSdkFfi {
     Pointer<Void>,
   ) _sendCustom;
 
-  ImSdkFfi() : _lib = DynamicLibrary.process() {
+  ImSdkFfi()
+      : _lib = Platform.isAndroid
+            ? DynamicLibrary.open('libim_net_sdk.so')
+            : DynamicLibrary.process(),
+        _bridgeLib = Platform.isAndroid
+            ? DynamicLibrary.open('libagent_pocket_bridge.so')
+            : DynamicLibrary.process() {
     _clientVersion = _lib.lookupFunction<
         Int32 Function(Pointer<Utf8>, Uint32),
         int Function(Pointer<Utf8>, int)>('im_sdk_client_version');
@@ -309,7 +317,7 @@ class ImSdkFfi {
           Pointer<NativeFunction<_SettingsCbNative>>,
           Pointer<Void>,
         )>('im_sdk_user_update_settings');
-    _listenCustom = _lib.lookupFunction<
+    _listenCustom = _bridgeLib.lookupFunction<
         Int32 Function(
           Pointer<Void>,
           Pointer<NativeFunction<_CustomMsgCbNative>>,
@@ -320,7 +328,7 @@ class ImSdkFfi {
           Pointer<NativeFunction<_CustomMsgCbNative>>,
           Pointer<Pointer<Void>>,
         )>('agent_pocket_listen_custom_messages');
-    _freeCustomEvent = _lib.lookupFunction<
+    _freeCustomEvent = _bridgeLib.lookupFunction<
         Void Function(Pointer<ImSdkCustomMessageEvent>),
         void Function(Pointer<ImSdkCustomMessageEvent>)>('agent_pocket_free_custom_event');
     _sendCustom = _lib.lookupFunction<

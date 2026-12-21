@@ -1,0 +1,2 @@
+-keep class com.astro.im.sdk.DeviceVaultKey { static byte[] load(java.lang.String,java.lang.String); }
+-keep class com.astro.im.sdk.DeviceVaultBootstrap { *; }
