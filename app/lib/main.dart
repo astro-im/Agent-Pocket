@@ -1469,25 +1469,61 @@ class _HomeShellState extends State<_HomeShell> {
                       );
                     }),
                   ] else ...[
-                    TextField(
-                      controller: cwdCtrl,
-                      style: TextStyle(fontSize: 13, fontFamily: 'Menlo', color: p.text),
-                      decoration: InputDecoration(
-                        labelText: '工作目录路径（将在此目录新建工区）',
-                        hintText: '/Users/dylan/workspace/my-project',
-                        labelStyle: TextStyle(color: p.text2, fontSize: 12.5),
-                        hintStyle: TextStyle(color: p.text3, fontSize: 12.5),
-                        filled: true,
-                        fillColor: p.surface2,
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(10),
-                          borderSide: BorderSide(color: p.border),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: cwdCtrl,
+                            style: TextStyle(fontSize: 12.5, fontFamily: 'Menlo', color: p.text),
+                            decoration: InputDecoration(
+                              labelText: '工作目录路径（支持 Mac / Windows）',
+                              hintText: '/Users/... 或 C:\\Users\\...',
+                              labelStyle: TextStyle(color: p.text2, fontSize: 12),
+                              hintStyle: TextStyle(color: p.text3, fontSize: 12),
+                              filled: true,
+                              fillColor: p.surface2,
+                              isDense: true,
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                borderSide: BorderSide(color: p.border),
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                borderSide: BorderSide(color: p.accent),
+                              ),
+                            ),
+                          ),
                         ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(10),
-                          borderSide: BorderSide(color: p.accent),
+                        const SizedBox(width: 8),
+                        SizedBox(
+                          height: 44,
+                          child: OutlinedButton.icon(
+                            onPressed: () async {
+                              final pickedPath = await _showRemoteDirectoryPicker(
+                                ctx,
+                                ctrl: c,
+                                machineUid: selectedMachineUid,
+                                initialPath: cwdCtrl.text.trim(),
+                                p: p,
+                              );
+                              if (pickedPath != null && pickedPath.isNotEmpty) {
+                                setSheet(() {
+                                  cwdCtrl.text = pickedPath;
+                                });
+                              }
+                            },
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: p.accent,
+                              side: BorderSide(color: p.accent.withValues(alpha: 0.5)),
+                              padding: const EdgeInsets.symmetric(horizontal: 11),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            icon: const Icon(Icons.folder_open_rounded, size: 16),
+                            label: const Text('浏览', style: TextStyle(fontSize: 12.5)),
+                          ),
                         ),
-                      ),
+                      ],
                     ),
                   ],
                   const SizedBox(height: 12),
@@ -1694,6 +1730,288 @@ Future<ProjectItem?> _showWorkspacePickerSheet(
       },
     ),
   );
+}
+
+Future<String?> _showRemoteDirectoryPicker(
+  BuildContext context, {
+  required PocketController ctrl,
+  required String machineUid,
+  required String initialPath,
+  required _PocketPalette p,
+}) {
+  return showModalBottomSheet<String>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: p.sheetBg,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+    ),
+    builder: (ctx) => _RemoteDirBrowserSheet(
+      ctrl: ctrl,
+      machineUid: machineUid,
+      initialPath: initialPath,
+      p: p,
+    ),
+  );
+}
+
+class _RemoteDirBrowserSheet extends StatefulWidget {
+  final PocketController ctrl;
+  final String machineUid;
+  final String initialPath;
+  final _PocketPalette p;
+
+  const _RemoteDirBrowserSheet({
+    required this.ctrl,
+    required this.machineUid,
+    required this.initialPath,
+    required this.p,
+  });
+
+  @override
+  State<_RemoteDirBrowserSheet> createState() => _RemoteDirBrowserSheetState();
+}
+
+class _RemoteDirBrowserSheetState extends State<_RemoteDirBrowserSheet> {
+  RemoteDirListing? _listing;
+  bool _loading = true;
+  String _error = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _load(widget.initialPath);
+  }
+
+  Future<void> _load(String path, {bool createDir = false}) async {
+    setState(() {
+      _loading = true;
+      _error = '';
+    });
+    try {
+      final res = await widget.ctrl.listRemoteDir(
+        path: path,
+        machineUid: widget.machineUid,
+        createDir: createDir,
+      );
+      if (!mounted) return;
+      setState(() {
+        _listing = res;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = '读取电脑目录失败（请确认电脑已重启最新版 agent-pocket up）：$e';
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _promptNewFolder() async {
+    final cur = _listing;
+    if (cur == null || cur.path.isEmpty || cur.path == '__roots__') return;
+    final p = widget.p;
+    final nameCtrl = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: p.sheetBg,
+        title: Text('在此新建文件夹', style: TextStyle(color: p.text, fontSize: 16)),
+        content: TextField(
+          controller: nameCtrl,
+          autofocus: true,
+          style: TextStyle(color: p.text),
+          decoration: InputDecoration(
+            hintText: '输入文件夹名称，如 my-app',
+            hintStyle: TextStyle(color: p.text3),
+            filled: true,
+            fillColor: p.surface2,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, nameCtrl.text.trim()),
+            style: FilledButton.styleFrom(backgroundColor: p.accent),
+            child: const Text('创建'),
+          ),
+        ],
+      ),
+    );
+    if (name != null && name.isNotEmpty) {
+      final sep = cur.sep.isEmpty ? '/' : cur.sep;
+      final joined = cur.path.endsWith(sep) ? '${cur.path}$name' : '${cur.path}$sep$name';
+      await _load(joined, createDir: true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.p;
+    final cur = _listing;
+    final osLabel = cur == null
+        ? '电脑目录'
+        : (cur.os == 'windows' ? 'Windows 目录' : (cur.os == 'macos' ? 'Mac 目录' : 'Linux 目录'));
+    final canSelect = cur != null && cur.path.isNotEmpty && cur.path != '__roots__';
+
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.72,
+      minChildSize: 0.45,
+      maxChildSize: 0.92,
+      builder: (_, scrollCtrl) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(color: p.border, borderRadius: BorderRadius.circular(99)),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Text('浏览$osLabel', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: p.text)),
+                const Spacer(),
+                if (cur != null && cur.home.isNotEmpty)
+                  TextButton(
+                    onPressed: _loading ? null : () => _load(cur.home),
+                    child: Text('主目录', style: TextStyle(fontSize: 12.5, color: p.text2)),
+                  ),
+                if (canSelect)
+                  TextButton.icon(
+                    onPressed: _loading ? null : _promptNewFolder,
+                    icon: Icon(Icons.create_new_folder_outlined, size: 15, color: p.accent),
+                    label: Text('新建文件夹', style: TextStyle(fontSize: 12.5, color: p.accent)),
+                  ),
+              ],
+            ),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: p.codeBg,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: p.border),
+              ),
+              child: Row(
+                children: [
+                  if (cur != null && cur.parent.isNotEmpty) ...[
+                    GestureDetector(
+                      onTap: _loading ? null : () => _load(cur.parent),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: p.surface2,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.arrow_upward_rounded, size: 13, color: p.text),
+                            const SizedBox(width: 2),
+                            Text('上级', style: TextStyle(fontSize: 11, color: p.text)),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  Expanded(
+                    child: Text(
+                      cur == null
+                          ? '正在读取…'
+                          : (cur.path == '__roots__' ? '选择磁盘' : cur.path),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, fontFamily: 'Menlo', color: p.text2),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            Expanded(
+              child: _loading
+                  ? Center(child: CircularProgressIndicator(color: p.accent))
+                  : _error.isNotEmpty
+                      ? Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                _error,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(fontSize: 12.5, color: p.danger),
+                              ),
+                              const SizedBox(height: 10),
+                              OutlinedButton(
+                                onPressed: () => _load(widget.initialPath),
+                                child: const Text('重试'),
+                              ),
+                            ],
+                          ),
+                        )
+                      : (cur == null || cur.dirs.isEmpty)
+                          ? Center(
+                              child: Text(
+                                '此目录下暂无子文件夹，可直接选中当前目录或新建文件夹',
+                                style: TextStyle(fontSize: 12.5, color: p.text3),
+                              ),
+                            )
+                          : ListView.separated(
+                              controller: scrollCtrl,
+                              itemCount: cur.dirs.length,
+                              separatorBuilder: (_, __) => const SizedBox(height: 5),
+                              itemBuilder: (_, i) {
+                                final d = cur.dirs[i];
+                                return ListTile(
+                                  dense: true,
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
+                                  tileColor: p.surface,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                    side: BorderSide(color: p.border),
+                                  ),
+                                  leading: Icon(
+                                    cur.path == '__roots__'
+                                        ? Icons.storage_rounded
+                                        : Icons.folder_rounded,
+                                    size: 19,
+                                    color: p.accent,
+                                  ),
+                                  title: Text(
+                                    d.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: 13.5, color: p.text),
+                                  ),
+                                  trailing: Icon(Icons.chevron_right_rounded, size: 18, color: p.text3),
+                                  onTap: () => _load(d.path),
+                                );
+                              },
+                            ),
+            ),
+            const SizedBox(height: 10),
+            FilledButton(
+              onPressed: canSelect ? () => Navigator.pop(context, cur.path) : null,
+              style: FilledButton.styleFrom(
+                backgroundColor: p.accent,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(vertical: 13),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+              child: const Text('选择当前目录', style: TextStyle(fontWeight: FontWeight.w600)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _BottomTabButton extends StatelessWidget {
@@ -2161,7 +2479,7 @@ class _SessionCardState extends State<_SessionCard> {
     final p = widget.p;
     final proj = s.projectName.isNotEmpty
         ? s.projectName
-        : (s.cwd.isNotEmpty ? s.cwd.split('/').where((e) => e.isNotEmpty).last : '');
+        : (s.cwd.isNotEmpty ? s.cwd.split(RegExp(r'[/\\]')).where((e) => e.isNotEmpty).last : '');
 
     final cardContent = Material(
       color: widget.selected ? p.accentSoft : p.surface,

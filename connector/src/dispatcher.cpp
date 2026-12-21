@@ -6,6 +6,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -28,6 +29,24 @@ int64_t NowMs() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(
              std::chrono::system_clock::now().time_since_epoch())
       .count();
+}
+
+std::string HostOs() {
+#ifdef _WIN32
+  return "windows";
+#elif defined(__APPLE__)
+  return "macos";
+#else
+  return "linux";
+#endif
+}
+
+std::string PathSep() {
+#ifdef _WIN32
+  return "\\";
+#else
+  return "/";
+#endif
 }
 
 std::string HostName() {
@@ -790,6 +809,101 @@ for tc in d.get("tool_calls") or []:
                   "\",\"tool\":\"" + JsonEscape(tool) +
                   "\",\"runtime_session_id\":\"" + JsonEscape(sid) + "\"}",
               true, true);
+    return true;
+  }
+
+  if (kind == "fs.list" || kind == "fs.mkdir") {
+    std::string req_id = ExtractJsonStringField(ev.custom_data, "id");
+    std::string req_path = ExtractJsonStringField(ev.custom_data, "path");
+    std::string home = HomeDir();
+    std::error_code ec;
+
+    if (kind == "fs.mkdir" && !req_path.empty()) {
+      fs::create_directories(fs::path(req_path), ec);
+    }
+
+    fs::path target;
+    bool list_win_roots = false;
+#ifdef _WIN32
+    if (req_path == "__roots__") {
+      list_win_roots = true;
+    }
+#endif
+    if (!list_win_roots) {
+      if (req_path.empty()) {
+        fs::path ws = fs::path(home) / "workspace";
+        target = fs::is_directory(ws, ec) ? ws : fs::path(home);
+      } else if (req_path == "~") {
+        target = fs::path(home);
+      } else if (req_path.rfind("~/", 0) == 0 || req_path.rfind("~\\", 0) == 0) {
+        target = fs::path(home) / req_path.substr(2);
+      } else {
+        target = fs::path(req_path);
+      }
+      if (!fs::is_directory(target, ec)) {
+        target = fs::path(home);
+      }
+      target = fs::weakly_canonical(target, ec);
+    }
+
+    struct DirItem {
+      std::string name;
+      std::string path;
+    };
+    std::vector<DirItem> dirs;
+    std::string cur_path;
+    std::string parent_path;
+
+    if (list_win_roots) {
+      cur_path = "__roots__";
+      parent_path = "";
+#ifdef _WIN32
+      for (char c = 'C'; c <= 'Z'; ++c) {
+        std::string drv = std::string(1, c) + ":\\";
+        if (fs::exists(fs::path(drv), ec)) {
+          dirs.push_back({drv, drv});
+        }
+      }
+#endif
+    } else {
+      cur_path = target.string();
+      fs::path par = target.parent_path();
+      if (!par.empty() && par != target) {
+        parent_path = par.string();
+      } else {
+#ifdef _WIN32
+        parent_path = "__roots__";
+#else
+        parent_path = "";
+#endif
+      }
+      for (const auto& entry : fs::directory_iterator(
+               target, fs::directory_options::skip_permission_denied, ec)) {
+        if (!entry.is_directory(ec)) continue;
+        std::string name = entry.path().filename().string();
+        if (name.empty() || name[0] == '.') continue;
+        dirs.push_back({name, entry.path().string()});
+      }
+      std::sort(dirs.begin(), dirs.end(),
+                [](const DirItem& a, const DirItem& b) { return a.name < b.name; });
+      if (dirs.size() > 80) dirs.resize(80);
+    }
+
+    std::ostringstream os;
+    os << "{\"req_id\":\"" << JsonEscape(req_id)
+       << "\",\"os\":\"" << HostOs()
+       << "\",\"sep\":\"" << JsonEscape(PathSep())
+       << "\",\"home\":\"" << JsonEscape(home)
+       << "\",\"path\":\"" << JsonEscape(cur_path)
+       << "\",\"parent\":\"" << JsonEscape(parent_path)
+       << "\",\"dirs\":[";
+    for (size_t i = 0; i < dirs.size(); ++i) {
+      if (i > 0) os << ",";
+      os << "{\"name\":\"" << JsonEscape(dirs[i].name)
+         << "\",\"path\":\"" << JsonEscape(dirs[i].path) << "\"}";
+    }
+    os << "]}";
+    SendReply(owner_user_id_, "fs.entries", os.str(), false, true);
     return true;
   }
 

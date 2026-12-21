@@ -61,6 +61,30 @@ class ToolBadge {
       );
 }
 
+class RemoteDirEntry {
+  final String name;
+  final String path;
+  RemoteDirEntry({required this.name, required this.path});
+}
+
+class RemoteDirListing {
+  final String os;
+  final String sep;
+  final String home;
+  final String path;
+  final String parent;
+  final List<RemoteDirEntry> dirs;
+
+  RemoteDirListing({
+    required this.os,
+    required this.sep,
+    required this.home,
+    required this.path,
+    required this.parent,
+    required this.dirs,
+  });
+}
+
 class ProjectItem {
   final String toolId;
   final String id;
@@ -583,6 +607,37 @@ class PocketController extends ChangeNotifier {
     }
   }
 
+  final Map<String, Completer<RemoteDirListing>> _fsPending = {};
+
+  Future<RemoteDirListing> listRemoteDir({
+    String path = '',
+    String? machineUid,
+    bool createDir = false,
+  }) async {
+    final targetUid =
+        (machineUid != null && machineUid.isNotEmpty) ? machineUid : pairedNodeUid;
+    if (targetUid == null || targetUid.isEmpty) {
+      throw StateError('未连接电脑');
+    }
+    final reqId = 'fs_${DateTime.now().millisecondsSinceEpoch}';
+    final completer = Completer<RemoteDirListing>();
+    _fsPending[reqId] = completer;
+    await _sdk.sendCustom(
+      toUid: targetUid,
+      envelope: {
+        'v': 1,
+        'kind': createDir ? 'fs.mkdir' : 'fs.list',
+        'id': reqId,
+        'path': path,
+      },
+    );
+    try {
+      return await completer.future.timeout(const Duration(seconds: 10));
+    } finally {
+      _fsPending.remove(reqId);
+    }
+  }
+
   Future<void> syncNode() async {
     if (!isPaired) return;
     syncing = true;
@@ -651,7 +706,9 @@ class PocketController extends ChangeNotifier {
     if (targetNodeUid != pairedNodeUid) {
       await selectMachine(targetNodeUid);
     }
-    final projName = cwd.isNotEmpty ? cwd.split('/').where((e) => e.isNotEmpty).last : toolId;
+    final projName = cwd.isNotEmpty
+        ? cwd.split(RegExp(r'[/\\]')).where((e) => e.isNotEmpty).last
+        : toolId;
     final hostLabel = machines
         .where((m) => m.nodeUid == targetNodeUid)
         .map((m) => m.hostName)
@@ -1156,6 +1213,40 @@ class PocketController extends ChangeNotifier {
       if (target != null && newTitle.isNotEmpty) {
         target.title = newTitle;
         notifyListeners();
+      }
+      return;
+    }
+
+    if (kind == 'fs.entries') {
+      final reqId = (payload['req_id'] ?? '').toString();
+      final dirsRaw = payload['dirs'];
+      final dirs = <RemoteDirEntry>[];
+      if (dirsRaw is List) {
+        for (final item in dirsRaw) {
+          if (item is Map<String, dynamic>) {
+            final name = (item['name'] ?? '').toString();
+            final path = (item['path'] ?? '').toString();
+            if (name.isNotEmpty && path.isNotEmpty) {
+              dirs.add(RemoteDirEntry(name: name, path: path));
+            }
+          }
+        }
+      }
+      final listing = RemoteDirListing(
+        os: (payload['os'] ?? 'macos').toString(),
+        sep: (payload['sep'] ?? '/').toString(),
+        home: (payload['home'] ?? '').toString(),
+        path: (payload['path'] ?? '').toString(),
+        parent: (payload['parent'] ?? '').toString(),
+        dirs: dirs,
+      );
+      final waiter = _fsPending.remove(reqId);
+      if (waiter != null && !waiter.isCompleted) {
+        waiter.complete(listing);
+      } else if (_fsPending.isNotEmpty) {
+        final firstKey = _fsPending.keys.first;
+        final w = _fsPending.remove(firstKey);
+        if (w != null && !w.isCompleted) w.complete(listing);
       }
       return;
     }

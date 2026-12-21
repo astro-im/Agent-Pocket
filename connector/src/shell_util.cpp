@@ -15,6 +15,13 @@
 namespace agent_pocket {
 
 std::string HomeDir() {
+#ifdef _WIN32
+  const char* profile = std::getenv("USERPROFILE");
+  if (profile && profile[0] != '\0') return std::string(profile);
+  const char* drive = std::getenv("HOMEDRIVE");
+  const char* hpath = std::getenv("HOMEPATH");
+  if (drive && hpath) return std::string(drive) + std::string(hpath);
+#endif
   const char* home = std::getenv("HOME");
   return home ? std::string(home) : std::string();
 }
