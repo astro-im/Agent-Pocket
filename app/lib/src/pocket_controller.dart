@@ -220,6 +220,7 @@ class PocketController extends ChangeNotifier {
   String sdkVersion = '';
   String phoneUid = '';
   String accountName = '';
+  bool initializing = true;
   bool sdkInitialized = false;
   bool relayReady = false;
   bool busy = false;
@@ -476,15 +477,33 @@ class PocketController extends ChangeNotifier {
 
   Future<void> bootstrap() async {
     busy = true;
+    initializing = true;
     notifyListeners();
     try {
       sdkVersion = _sdk.sdkVersion();
       if (_clientSecret.isEmpty) {
         statusBanner = '缺少 IM_CLIENT_SECRET（请通过 --dart-define 传入）';
+        initializing = false;
         busy = false;
         notifyListeners();
         return;
       }
+
+      // Fast path: check saved account first so already-signed-in users never see the Login screen.
+      final prefs = await SharedPreferences.getInstance();
+      final account = prefs.getString('phone_account') ?? '';
+      final password = prefs.getString('phone_password') ?? '';
+      final savedUid = prefs.getString('phone_uid') ?? '';
+      if (account.isNotEmpty && password.isNotEmpty && savedUid.isNotEmpty) {
+        accountName = account;
+        phoneUid = savedUid;
+        await _loadMachinesFromPrefs(prefs);
+        initializing = false;
+        syncing = isPaired;
+        statusBanner = '正在重连 Astro IM…';
+        notifyListeners();
+      }
+
       final docs = await getApplicationDocumentsDirectory();
       final storageDir = '${docs.path}/agent_pocket_sdk';
       await Directory(storageDir).create(recursive: true);
@@ -498,9 +517,6 @@ class PocketController extends ChangeNotifier {
       sdkInitialized = true;
       _sub = _sdk.customMessages.listen(_onIncomingCustom);
 
-      final prefs = await SharedPreferences.getInstance();
-      final account = prefs.getString('phone_account') ?? '';
-      final password = prefs.getString('phone_password') ?? '';
       if (account.isNotEmpty && password.isNotEmpty) {
         await _completeSignIn(account, password, createIfMissing: true);
       } else {
@@ -510,6 +526,7 @@ class PocketController extends ChangeNotifier {
     } catch (e) {
       statusBanner = '中转连接失败: $e';
     } finally {
+      initializing = false;
       busy = false;
       notifyListeners();
     }
@@ -535,6 +552,7 @@ class PocketController extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('phone_account', account);
     await prefs.setString('phone_password', password);
+    await prefs.setString('phone_uid', phoneUid);
     await _loadMachinesFromPrefs(prefs);
     relayReady = true;
     statusBanner = isPaired
@@ -595,6 +613,7 @@ class PocketController extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('phone_account');
     await prefs.remove('phone_password');
+    await prefs.remove('phone_uid');
     phoneUid = '';
     accountName = '';
     relayReady = false;

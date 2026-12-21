@@ -167,7 +167,34 @@ class _AgentPocketAppState extends State<AgentPocketApp> {
       builder: (context, _) {
         final p = _PocketPalette.of(_ctrl.isDarkMode);
         Widget home;
-        if (!_ctrl.isSignedIn) {
+        if (_ctrl.initializing) {
+          home = Scaffold(
+            backgroundColor: p.bg,
+            body: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 52,
+                    height: 52,
+                    decoration: BoxDecoration(
+                      color: p.surface,
+                      borderRadius: BorderRadius.circular(15),
+                      border: Border.all(color: p.border),
+                    ),
+                    child: Icon(Icons.laptop_mac_rounded, color: p.accent, size: 26),
+                  ),
+                  const SizedBox(height: 14),
+                  SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: p.accent),
+                  ),
+                ],
+              ),
+            ),
+          );
+        } else if (!_ctrl.isSignedIn) {
           home = _AuthPage(ctrl: _ctrl, p: p);
         } else if (!_ctrl.isPaired) {
           home = _ConnectPage(ctrl: _ctrl, p: p);
