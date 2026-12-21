@@ -170,7 +170,7 @@ jobs:
               -DCMAKE_WINDOWS_EXPORT_ALL_SYMBOLS=ON \
               -DCMAKE_CXX_FLAGS="-include system_error -include algorithm -include cstring -include cstdint -DNOMINMAX -DWIN32_LEAN_AND_MEAN" \
               -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--export-all-symbols" \
-              -DCMAKE_CXX_STANDARD_LIBRARIES="-lws2_32 -lcrypt32 -lbcrypt"
+              -DCMAKE_CXX_STANDARD_LIBRARIES="-lws2_32 -lcrypt32 -lbcrypt -lole32"
             cmake --build "${TMP_U}/im_net_sdk_build" --target im_net_sdk -j
 
             mkdir -p "${PREBUILT}/lib"
