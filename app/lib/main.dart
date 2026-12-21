@@ -850,32 +850,67 @@ class _HomeShellState extends State<_HomeShell> {
             ),
             if (_tab == 0) ...[
               const SizedBox(width: 10),
-              GestureDetector(
-                onTap: () => c.syncNode(),
+              Flexible(
+                child: GestureDetector(
+                  onTap: () => _openMachineFilterSheet(context, c, p),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: p.surface,
+                      borderRadius: BorderRadius.circular(99),
+                      border: Border.all(
+                        color: c.selectedMachineFilter != 'all' && c.machines.length > 1
+                            ? p.accent.withValues(alpha: 0.55)
+                            : p.border,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(
+                            color: c.syncing ? p.warning : p.success,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            c.machineFilterLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12, color: p.text2),
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        Icon(Icons.keyboard_arrow_down_rounded, size: 15, color: p.text3),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              InkWell(
+                borderRadius: BorderRadius.circular(99),
+                onTap: c.syncing ? null : () => c.syncVisibleMachines(),
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                  width: 28,
+                  height: 28,
                   decoration: BoxDecoration(
                     color: p.surface,
-                    borderRadius: BorderRadius.circular(99),
+                    shape: BoxShape.circle,
                     border: Border.all(color: p.border),
                   ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                          color: c.syncing ? p.warning : p.success,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        c.pairedHostName ?? 'Mac',
-                        style: TextStyle(fontSize: 12, color: p.text2),
-                      ),
-                    ],
+                  child: Center(
+                    child: c.syncing
+                        ? SizedBox(
+                            width: 12,
+                            height: 12,
+                            child: CircularProgressIndicator(strokeWidth: 1.8, color: p.accent),
+                          )
+                        : Icon(Icons.refresh_rounded, size: 15, color: p.text2),
                   ),
                 ),
               ),
@@ -958,6 +993,117 @@ class _HomeShellState extends State<_HomeShell> {
                 ),
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openMachineFilterSheet(BuildContext context, PocketController c, _PocketPalette p) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: p.sheetBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: p.border,
+                    borderRadius: BorderRadius.circular(99),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Text('按电脑筛选', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: p.text)),
+                  const Spacer(),
+                  TextButton.icon(
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _showAddMachineDialog(context, c, p);
+                    },
+                    icon: Icon(Icons.add_rounded, size: 16, color: p.accent),
+                    label: Text('添加电脑', style: TextStyle(fontSize: 13, color: p.accent)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                tileColor: c.selectedMachineFilter == 'all' ? p.accentSoft : Colors.transparent,
+                leading: Icon(
+                  Icons.devices_rounded,
+                  size: 20,
+                  color: c.selectedMachineFilter == 'all' ? p.accent : p.text2,
+                ),
+                title: Text(
+                  '全部电脑（${c.machines.length}）',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: c.selectedMachineFilter == 'all' ? FontWeight.w600 : FontWeight.w400,
+                    color: c.selectedMachineFilter == 'all' ? p.accent : p.text,
+                  ),
+                ),
+                trailing: c.selectedMachineFilter == 'all'
+                    ? Icon(Icons.check_rounded, size: 18, color: p.accent)
+                    : null,
+                onTap: () {
+                  Navigator.pop(ctx);
+                  c.setMachineFilter('all');
+                },
+              ),
+              for (final m in c.machines) ...[
+                const SizedBox(height: 4),
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  tileColor: c.selectedMachineFilter == m.nodeUid ? p.accentSoft : Colors.transparent,
+                  leading: Icon(
+                    Icons.laptop_mac_rounded,
+                    size: 20,
+                    color: c.selectedMachineFilter == m.nodeUid ? p.accent : p.text2,
+                  ),
+                  title: Text(
+                    m.hostName,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: c.selectedMachineFilter == m.nodeUid ? FontWeight.w600 : FontWeight.w400,
+                      color: c.selectedMachineFilter == m.nodeUid ? p.accent : p.text,
+                    ),
+                  ),
+                  subtitle: Text(
+                    '端点 ${m.nodeUid}',
+                    style: TextStyle(fontSize: 11.5, color: p.text3),
+                  ),
+                  trailing: c.selectedMachineFilter == m.nodeUid
+                      ? Icon(Icons.check_rounded, size: 18, color: p.accent)
+                      : Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            color: m.online ? p.success : p.text3,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    c.setMachineFilter(m.nodeUid);
+                  },
+                ),
+              ],
+            ],
           ),
         ),
       ),
@@ -1388,9 +1534,10 @@ class _SessionsTabState extends State<_SessionsTab> {
   Widget build(BuildContext context) {
     final ctrl = widget.ctrl;
     final p = widget.p;
+    final machineSessions = ctrl.sessionsForSelectedMachine;
     final filtered = _selectedTool == 'all'
-        ? ctrl.sessions
-        : ctrl.sessions.where((s) => s.toolId == _selectedTool).toList();
+        ? machineSessions
+        : machineSessions.where((s) => s.toolId == _selectedTool).toList();
 
     final needList = filtered.where((s) => s.hasUnansweredQuestion).toList();
     final runningList = filtered.where((s) => !s.hasUnansweredQuestion && s.running).toList();
@@ -1398,40 +1545,6 @@ class _SessionsTabState extends State<_SessionsTab> {
 
     return Column(
       children: [
-        // Demo SyncBar
-        InkWell(
-          onTap: ctrl.syncing ? null : () => ctrl.syncNode(),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
-            decoration: BoxDecoration(
-              color: p.surface.withValues(alpha: 0.6),
-              border: Border(
-                top: BorderSide(color: p.border),
-                bottom: BorderSide(color: p.border),
-              ),
-            ),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.sync_rounded,
-                  size: 14,
-                  color: ctrl.syncing ? p.accent : p.text3,
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  ctrl.syncing ? '正在同步电脑会话…' : '已同步 · ${ctrl.lastSyncLabel}',
-                  style: TextStyle(fontSize: 12, color: p.text2),
-                ),
-                const Spacer(),
-                Text(
-                  '刷新',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: p.accent),
-                ),
-              ],
-            ),
-          ),
-        ),
-
         // Tool filter pills
         SizedBox(
           height: 44,
@@ -1441,14 +1554,14 @@ class _SessionsTabState extends State<_SessionsTab> {
             children: [
               _FilterPill(
                 label: '全部',
-                count: ctrl.sessions.length,
+                count: machineSessions.length,
                 selected: _selectedTool == 'all',
                 p: p,
                 onTap: () => setState(() => _selectedTool = 'all'),
               ),
               ...ctrl.tools.map((t) {
                 final ok = t.state == 'ready';
-                final count = ctrl.sessions.where((s) => s.toolId == t.id).length;
+                final count = machineSessions.where((s) => s.toolId == t.id).length;
                 return Padding(
                   padding: const EdgeInsets.only(left: 8),
                   child: _FilterPill(

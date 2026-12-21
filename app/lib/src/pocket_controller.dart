@@ -127,6 +127,8 @@ class PocketNotice {
 class PocketSession {
   final String localId;
   String runtimeSessionId;
+  final String machineUid;
+  final String machineName;
   final String toolId;
   final String projectName;
   final String cwd;
@@ -142,6 +144,8 @@ class PocketSession {
   PocketSession({
     required this.localId,
     this.runtimeSessionId = '',
+    this.machineUid = '',
+    this.machineName = '',
     required this.toolId,
     this.projectName = '',
     required this.cwd,
@@ -228,14 +232,64 @@ class PocketController extends ChangeNotifier {
     notifyListeners();
   }
 
-  // Paired computer nodes (supports multi-machine selection)
+  // Paired computer nodes (supports multi-machine selection & filtering)
   final List<PairedMachine> machines = [];
   String? pairedNodeUid;
   String? pairedHostName;
+  String selectedMachineFilter = 'all'; // 'all' or specific nodeUid
   List<ToolBadge> tools = [];
   List<ProjectItem> projects = [];
   final List<PocketSession> sessions = [];
   PocketSession? activeSession;
+
+  String get machineFilterLabel {
+    if (selectedMachineFilter == 'all') {
+      if (machines.length > 1) return '全部电脑 (${machines.length})';
+      return pairedHostName ?? '我的电脑';
+    }
+    for (final m in machines) {
+      if (m.nodeUid == selectedMachineFilter) return m.hostName;
+    }
+    return pairedHostName ?? '我的电脑';
+  }
+
+  List<PocketSession> get sessionsForSelectedMachine {
+    if (selectedMachineFilter == 'all') return sessions;
+    return sessions
+        .where((s) => s.machineUid.isEmpty || s.machineUid == selectedMachineFilter)
+        .toList();
+  }
+
+  Future<void> setMachineFilter(String value) async {
+    selectedMachineFilter = value;
+    if (value != 'all' && value != pairedNodeUid) {
+      await selectMachine(value);
+      return;
+    }
+    notifyListeners();
+    if (value == 'all') {
+      await syncVisibleMachines();
+    }
+  }
+
+  Future<void> syncVisibleMachines() async {
+    if (selectedMachineFilter == 'all' && machines.length > 1) {
+      syncing = true;
+      notifyListeners();
+      for (final m in machines) {
+        await _sdk.sendCustom(
+          toUid: m.nodeUid,
+          envelope: {
+            'v': 1,
+            'kind': 'node.sync',
+            'id': 'sync_${m.nodeUid}_${DateTime.now().millisecondsSinceEpoch}',
+          },
+        );
+      }
+      return;
+    }
+    await syncNode();
+  }
 
   PairedMachine? get activeMachine {
     if (machines.isEmpty) return null;
@@ -598,8 +652,14 @@ class PocketController extends ChangeNotifier {
       await selectMachine(targetNodeUid);
     }
     final projName = cwd.isNotEmpty ? cwd.split('/').where((e) => e.isNotEmpty).last : toolId;
+    final hostLabel = machines
+        .where((m) => m.nodeUid == targetNodeUid)
+        .map((m) => m.hostName)
+        .firstOrNull ?? (pairedHostName ?? targetNodeUid);
     final sess = PocketSession(
       localId: 's_${DateTime.now().millisecondsSinceEpoch}',
+      machineUid: targetNodeUid,
+      machineName: hostLabel,
       toolId: toolId,
       projectName: projName,
       cwd: cwd,
@@ -827,7 +887,7 @@ class PocketController extends ChangeNotifier {
       pairedHostName = host;
       _parseTools(payload['tools']);
       _parseProjects(payload['projects']);
-      _mergeRemoteSessions(payload['sessions']);
+      _mergeRemoteSessions(payload['sessions'], ev.senderUserId, host);
       await _saveMachinesToPrefs();
       busy = false;
       syncing = false;
@@ -837,14 +897,25 @@ class PocketController extends ChangeNotifier {
       return;
     }
 
-    if (kind == 'node.sync' && ev.senderUserId == pairedNodeUid) {
-      pairedHostName = (payload['host'] ?? pairedHostName).toString();
-      _parseTools(payload['tools']);
-      _parseProjects(payload['projects']);
-      _mergeRemoteSessions(payload['sessions']);
+    if (kind == 'node.sync' &&
+        (ev.senderUserId == pairedNodeUid ||
+            machines.any((m) => m.nodeUid == ev.senderUserId))) {
+      final host = (payload['host'] ?? pairedHostName ?? ev.senderUserId).toString();
+      for (final m in machines) {
+        if (m.nodeUid == ev.senderUserId) {
+          m.hostName = host;
+          m.online = true;
+        }
+      }
+      if (ev.senderUserId == pairedNodeUid) {
+        pairedHostName = host;
+        _parseTools(payload['tools']);
+        _parseProjects(payload['projects']);
+      }
+      _mergeRemoteSessions(payload['sessions'], ev.senderUserId, host);
       syncing = false;
       lastSyncLabel = '刚同步';
-      statusBanner = '已在线 · $pairedHostName';
+      statusBanner = '已在线 · $host';
       notifyListeners();
       return;
     }
@@ -1157,18 +1228,20 @@ class PocketController extends ChangeNotifier {
     }
   }
 
-  void _mergeRemoteSessions(dynamic raw) {
+  void _mergeRemoteSessions(dynamic raw, [String machineUid = '', String machineName = '']) {
     if (raw is! List) return;
     final existingRuntimeIds = sessions
         .where((s) => s.runtimeSessionId.isNotEmpty)
-        .map((s) => '${s.toolId}:${s.runtimeSessionId}')
+        .map((s) => '${s.machineUid}:${s.toolId}:${s.runtimeSessionId}')
         .toSet();
+    final effUid = machineUid.isNotEmpty ? machineUid : (pairedNodeUid ?? '');
+    final effName = machineName.isNotEmpty ? machineName : (pairedHostName ?? effUid);
     for (final item in raw) {
       if (item is! Map<String, dynamic>) continue;
       final tool = (item['tool_id'] ?? '').toString();
       final rsid = (item['runtime_session_id'] ?? '').toString();
       if (tool.isEmpty || rsid.isEmpty) continue;
-      final key = '$tool:$rsid';
+      final key = '$effUid:$tool:$rsid';
       if (existingRuntimeIds.contains(key)) continue;
       existingRuntimeIds.add(key);
       final title = (item['title'] ?? rsid).toString();
@@ -1179,6 +1252,8 @@ class PocketController extends ChangeNotifier {
       sessions.add(PocketSession(
         localId: 'r_${tool}_$rsid',
         runtimeSessionId: rsid,
+        machineUid: effUid,
+        machineName: effName,
         toolId: tool,
         projectName: pName.isNotEmpty ? pName : tool,
         cwd: pPath,
