@@ -13,11 +13,25 @@ class PairedMachine {
   final String nodeUid;
   String hostName;
   bool online;
+  String os;
+  String connectorVersion;
+  String connectorCommit;
+  String latestCommit;
+  bool updateAvailable;
+  bool updating;
+  String updateStatus;
 
   PairedMachine({
     required this.nodeUid,
     required this.hostName,
     this.online = true,
+    this.os = '',
+    this.connectorVersion = '',
+    this.connectorCommit = '',
+    this.latestCommit = '',
+    this.updateAvailable = false,
+    this.updating = false,
+    this.updateStatus = '',
   });
 
   Map<String, dynamic> toJson() => {
@@ -220,6 +234,46 @@ class PocketController extends ChangeNotifier {
   bool get isSignedIn => phoneUid.isNotEmpty;
 
   int get totalUnread => sessions.fold(0, (sum, s) => sum + s.unreadCount);
+  bool get anyMachineUpdateAvailable => machines.any((m) => m.updateAvailable);
+
+  Future<void> triggerConnectorUpdate(String nodeUid) async {
+    for (final m in machines) {
+      if (m.nodeUid == nodeUid) {
+        m.updating = true;
+        m.updateStatus = '已下发更新指令，正在拉取并重编桌面端 Connector…';
+      }
+    }
+    notifyListeners();
+    await _sdk.sendCustom(
+      toUid: nodeUid,
+      envelope: {
+        'v': 1,
+        'kind': 'connector.update',
+        'id': 'up_${DateTime.now().millisecondsSinceEpoch}',
+      },
+    );
+  }
+
+  void _applyMachineMeta(String nodeUid, Map<String, dynamic> payload) {
+    final host = (payload['host'] ?? '').toString();
+    final os = (payload['os'] ?? '').toString();
+    final ver = (payload['connector_version'] ?? '').toString();
+    final commit = (payload['connector_commit'] ?? '').toString();
+    final latest = (payload['latest_commit'] ?? '').toString();
+    // If an older connector didn't report connector_version at all, mark update available!
+    final hasUpdate = ver.isEmpty ? true : (payload['update_available'] == true);
+    for (final m in machines) {
+      if (m.nodeUid == nodeUid) {
+        if (host.isNotEmpty) m.hostName = host;
+        if (os.isNotEmpty) m.os = os;
+        m.connectorVersion = ver;
+        m.connectorCommit = commit;
+        m.latestCommit = latest;
+        m.updateAvailable = hasUpdate;
+        m.online = true;
+      }
+    }
+  }
 
   void _notifyNewReply(PocketSession target, String preview, {bool isQuestion = false}) {
     final clean = preview.replaceAll(RegExp(r'\s+'), ' ').trim();
@@ -940,6 +994,7 @@ class PocketController extends ChangeNotifier {
       } else {
         machines.add(PairedMachine(nodeUid: ev.senderUserId, hostName: host, online: true));
       }
+      _applyMachineMeta(ev.senderUserId, payload);
       pairedNodeUid = ev.senderUserId;
       pairedHostName = host;
       _parseTools(payload['tools']);
@@ -958,12 +1013,7 @@ class PocketController extends ChangeNotifier {
         (ev.senderUserId == pairedNodeUid ||
             machines.any((m) => m.nodeUid == ev.senderUserId))) {
       final host = (payload['host'] ?? pairedHostName ?? ev.senderUserId).toString();
-      for (final m in machines) {
-        if (m.nodeUid == ev.senderUserId) {
-          m.hostName = host;
-          m.online = true;
-        }
-      }
+      _applyMachineMeta(ev.senderUserId, payload);
       if (ev.senderUserId == pairedNodeUid) {
         pairedHostName = host;
         _parseTools(payload['tools']);
@@ -1214,6 +1264,21 @@ class PocketController extends ChangeNotifier {
         target.title = newTitle;
         notifyListeners();
       }
+      return;
+    }
+
+    if (kind == 'connector.updated') {
+      final ok = payload['ok'] == true;
+      final msg = (payload['message'] ?? (ok ? '更新完成' : '更新失败')).toString();
+      for (final m in machines) {
+        if (m.nodeUid == ev.senderUserId) {
+          m.updating = false;
+          m.updateStatus = msg;
+          if (ok) m.updateAvailable = false;
+        }
+      }
+      statusBanner = msg;
+      notifyListeners();
       return;
     }
 

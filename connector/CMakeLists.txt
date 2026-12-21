@@ -32,6 +32,23 @@ target_include_directories(agent-pocket PRIVATE
 
 target_link_libraries(agent-pocket PRIVATE im_net_sdk)
 
+execute_process(
+  COMMAND git rev-parse --short HEAD
+  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.."
+  OUTPUT_VARIABLE AGENT_POCKET_GIT_SHA
+  OUTPUT_STRIP_TRAILING_WHITESPACE
+  ERROR_QUIET
+)
+if(NOT AGENT_POCKET_GIT_SHA)
+  set(AGENT_POCKET_GIT_SHA "dev")
+endif()
+get_filename_component(AGENT_POCKET_REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+target_compile_definitions(agent-pocket PRIVATE
+  AGENT_POCKET_VERSION="0.2.0"
+  AGENT_POCKET_GIT_SHA="${AGENT_POCKET_GIT_SHA}"
+  AGENT_POCKET_REPO_DIR="${AGENT_POCKET_REPO_DIR}"
+)
+
 if(APPLE)
   target_compile_options(agent-pocket PRIVATE -Wall -Wextra -Wno-unused-parameter)
 endif()

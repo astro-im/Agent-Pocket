@@ -57,6 +57,47 @@ std::string HostName() {
   return "Mac";
 }
 
+#ifndef AGENT_POCKET_VERSION
+#define AGENT_POCKET_VERSION "0.2.0"
+#endif
+#ifndef AGENT_POCKET_GIT_SHA
+#define AGENT_POCKET_GIT_SHA "dev"
+#endif
+#ifndef AGENT_POCKET_REPO_DIR
+#define AGENT_POCKET_REPO_DIR ""
+#endif
+
+std::string BuildVersionFieldsJson() {
+  static std::mutex mu;
+  static int64_t last_check_sec = 0;
+  static std::string cached_latest;
+
+  std::string local_sha = AGENT_POCKET_GIT_SHA;
+  std::string latest_sha;
+  {
+    std::lock_guard<std::mutex> lk(mu);
+    int64_t now = NowSec();
+    if (now - last_check_sec > 600 || cached_latest.empty()) {
+      last_check_sec = now;
+      auto r = RunCommand(
+          "git ls-remote https://github.com/astro-im/Agent-Pocket.git HEAD 2>/dev/null",
+          "", 4000);
+      std::string out = Trim(r.stdout_text);
+      if (out.size() >= 7) {
+        cached_latest = out.substr(0, 7);
+      }
+    }
+    latest_sha = cached_latest;
+  }
+
+  bool has_update = (!latest_sha.empty() && local_sha != "dev" && latest_sha != local_sha);
+  return "\"os\":\"" + HostOs() +
+         "\",\"connector_version\":\"" + std::string(AGENT_POCKET_VERSION) +
+         "\",\"connector_commit\":\"" + JsonEscape(local_sha) +
+         "\",\"latest_commit\":\"" + JsonEscape(latest_sha) +
+         "\",\"update_available\":" + (has_update ? "true" : "false");
+}
+
 std::string BuildToolsJson() {
   auto results = RunFourToolDoctor();
   std::ostringstream os;
@@ -243,7 +284,8 @@ bool ConnectorDispatcher::HandleIncoming(const IncomingCustomEvent& ev) {
     SaveOwnerState();
     auto projects = ListToolProjects("all");
     SendReply(owner_user_id_, "pair.ack",
-              "{\"host\":\"" + JsonEscape(HostName()) + "\",\"tools\":" + BuildToolsJson() +
+              "{\"host\":\"" + JsonEscape(HostName()) + "\"," + BuildVersionFieldsJson() +
+                  ",\"tools\":" + BuildToolsJson() +
                   ",\"projects\":" + BuildProjectsJson(projects) +
                   ",\"sessions\":" + BuildSessionsJson(projects) + "}",
               true, false);
@@ -273,7 +315,8 @@ bool ConnectorDispatcher::HandleIncoming(const IncomingCustomEvent& ev) {
   if (kind == "node.sync") {
     auto projects = ListToolProjects("all");
     SendReply(owner_user_id_, "node.sync",
-              "{\"host\":\"" + JsonEscape(HostName()) + "\",\"tools\":" + BuildToolsJson() +
+              "{\"host\":\"" + JsonEscape(HostName()) + "\"," + BuildVersionFieldsJson() +
+                  ",\"tools\":" + BuildToolsJson() +
                   ",\"projects\":" + BuildProjectsJson(projects) +
                   ",\"sessions\":" + BuildSessionsJson(projects) + "}",
               true, false);
@@ -907,6 +950,31 @@ for tc in d.get("tool_calls") or []:
     return true;
   }
 
+  if (kind == "connector.update") {
+    std::string to_uid = owner_user_id_;
+    auto send_fn = send_fn_;
+    std::thread([to_uid, send_fn]() {
+      std::string repo_dir = AGENT_POCKET_REPO_DIR;
+      if (repo_dir.empty() || !PathExists(repo_dir)) {
+        repo_dir = HomeDir() + "/workspace/Agent-Pocket";
+      }
+      auto r = RunCommand(
+          "git pull --ff-only && bash connector/scripts/install.sh",
+          repo_dir, 90000);
+      std::string msg = r.exit_code == 0
+                            ? "桌面端 Connector 与插件已更新完成，请重启终端中的 agent-pocket up 生效"
+                            : ("更新失败：" + Trim(r.stderr_text.empty() ? r.stdout_text : r.stderr_text));
+      if (send_fn) {
+        std::ostringstream os;
+        os << "{\"v\":1,\"kind\":\"connector.updated\",\"ts\":" << NowMs()
+           << ",\"payload\":{\"ok\":" << (r.exit_code == 0 ? "true" : "false")
+           << ",\"message\":\"" << JsonEscape(msg) << "\"}}";
+        send_fn({to_uid, os.str(), true, true});
+      }
+    }).detach();
+    return true;
+  }
+
   return false;
 }
 
@@ -949,7 +1017,8 @@ void ConnectorDispatcher::PollDesktopActivity() {
       watch_tools_sig_ = sig;
       auto projects = ListToolProjects("all");
       SendReply(owner_user_id_, "node.sync",
-                "{\"host\":\"" + JsonEscape(HostName()) + "\",\"tools\":" + BuildToolsJson() +
+                "{\"host\":\"" + JsonEscape(HostName()) + "\"," + BuildVersionFieldsJson() +
+                    ",\"tools\":" + BuildToolsJson() +
                     ",\"projects\":" + BuildProjectsJson(projects) +
                     ",\"sessions\":" + BuildSessionsJson(projects) + "}",
                 true, true);

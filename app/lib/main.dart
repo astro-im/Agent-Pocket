@@ -988,6 +988,7 @@ class _HomeShellState extends State<_HomeShell> {
                   icon: _tab == 1 ? Icons.tune_rounded : Icons.tune_outlined,
                   label: '设置',
                   selected: _tab == 1,
+                  badgeCount: c.anyMachineUpdateAvailable ? 1 : 0,
                   p: p,
                   onTap: () => setState(() => _tab = 1),
                 ),
@@ -3637,35 +3638,158 @@ class _SettingsTab extends StatelessWidget {
             children: [
               for (int i = 0; i < ctrl.machines.length; i++) ...[
                 if (i > 0) Divider(height: 1, color: p.border),
-                ListTile(
-                  onTap: () => ctrl.selectMachine(ctrl.machines[i].nodeUid),
-                  leading: Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      color: ctrl.machines[i].nodeUid == ctrl.pairedNodeUid
-                          ? p.accentSoft
-                          : p.surface2,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Icon(
-                      Icons.laptop_mac_rounded,
-                      color: ctrl.machines[i].nodeUid == ctrl.pairedNodeUid ? p.accent : p.text2,
-                      size: 20,
-                    ),
-                  ),
-                  title: Text(
-                    ctrl.machines[i].hostName,
-                    style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: p.text),
-                  ),
-                  subtitle: Text(
-                    '端点 ${ctrl.machines[i].nodeUid} · SDK ${ctrl.sdkVersion}',
-                    style: TextStyle(fontSize: 12, color: p.text3),
-                  ),
-                  trailing: ctrl.machines[i].nodeUid == ctrl.pairedNodeUid
-                      ? Icon(Icons.check_circle_rounded, size: 18, color: p.accent)
-                      : Text('切换', style: TextStyle(fontSize: 12, color: p.text2)),
-                ),
+                Builder(builder: (_) {
+                  final m = ctrl.machines[i];
+                  final isCurrent = m.nodeUid == ctrl.pairedNodeUid;
+                  final verText = m.connectorVersion.isEmpty
+                      ? '旧版 Connector'
+                      : 'v${m.connectorVersion}${m.connectorCommit.isNotEmpty ? " · ${m.connectorCommit}" : ""}';
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      ListTile(
+                        onTap: () => ctrl.selectMachine(m.nodeUid),
+                        leading: Container(
+                          width: 38,
+                          height: 38,
+                          decoration: BoxDecoration(
+                            color: isCurrent ? p.accentSoft : p.surface2,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Icon(
+                            Icons.laptop_mac_rounded,
+                            color: isCurrent ? p.accent : p.text2,
+                            size: 20,
+                          ),
+                        ),
+                        title: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                m.hostName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: p.text,
+                                ),
+                              ),
+                            ),
+                            if (m.updateAvailable) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: p.warningSoft,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  '有更新',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: p.warning,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        subtitle: Text(
+                          '${m.os.isNotEmpty ? "${m.os} · " : ""}$verText · 端点 ${m.nodeUid}',
+                          style: TextStyle(fontSize: 11.5, color: p.text3),
+                        ),
+                        trailing: isCurrent
+                            ? Icon(Icons.check_circle_rounded, size: 18, color: p.accent)
+                            : Text('切换', style: TextStyle(fontSize: 12, color: p.text2)),
+                      ),
+                      if (m.updateAvailable || m.updateStatus.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                          child: Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: m.updateAvailable ? p.warningSoft : p.surface2,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: m.updateAvailable
+                                    ? p.warning.withValues(alpha: 0.45)
+                                    : p.border,
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  m.updateStatus.isNotEmpty
+                                      ? m.updateStatus
+                                      : (m.latestCommit.isNotEmpty
+                                          ? '桌面端 Agent 有新版本（最新提交 ${m.latestCommit}），更新后可体验最新功能。'
+                                          : '当前桌面端 Connector 版本较旧，建议更新到最新版。'),
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    height: 1.4,
+                                    color: m.updateAvailable ? p.warning : p.text2,
+                                  ),
+                                ),
+                                if (m.updateAvailable) ...[
+                                  const SizedBox(height: 8),
+                                  Row(
+                                    children: [
+                                      FilledButton(
+                                        onPressed: m.updating
+                                            ? null
+                                            : () => ctrl.triggerConnectorUpdate(m.nodeUid),
+                                        style: FilledButton.styleFrom(
+                                          backgroundColor: p.accent,
+                                          foregroundColor: Colors.white,
+                                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
+                                          minimumSize: const Size(0, 30),
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius: BorderRadius.circular(8),
+                                          ),
+                                        ),
+                                        child: Text(
+                                          m.updating ? '更新中…' : '一键远程更新',
+                                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      OutlinedButton(
+                                        onPressed: () {
+                                          Clipboard.setData(
+                                            const ClipboardData(text: _kInstallCliFallback),
+                                          );
+                                          ScaffoldMessenger.of(context).showSnackBar(
+                                            const SnackBar(
+                                              behavior: SnackBarBehavior.floating,
+                                              content: Text('已复制桌面端更新命令'),
+                                              duration: Duration(seconds: 2),
+                                            ),
+                                          );
+                                        },
+                                        style: OutlinedButton.styleFrom(
+                                          foregroundColor: p.text,
+                                          side: BorderSide(color: p.border),
+                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+                                          minimumSize: const Size(0, 30),
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius: BorderRadius.circular(8),
+                                          ),
+                                        ),
+                                        child: const Text('复制更新命令', style: TextStyle(fontSize: 12)),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
+                  );
+                }),
               ],
             ],
           ),
