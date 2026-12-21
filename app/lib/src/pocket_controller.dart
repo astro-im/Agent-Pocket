@@ -237,9 +237,22 @@ class PocketController extends ChangeNotifier {
     return machines.first;
   }
 
+  String get _machinesPrefKey => 'paired_machines_$phoneUid';
+  String get _activeNodePrefKey => 'paired_node_uid_$phoneUid';
+
   Future<void> _loadMachinesFromPrefs(SharedPreferences prefs) async {
     machines.clear();
-    final raw = prefs.getString('paired_machines_json') ?? '';
+    if (phoneUid.isEmpty) {
+      pairedNodeUid = null;
+      pairedHostName = null;
+      return;
+    }
+    // Clear legacy global keys so accounts never cross-contaminate.
+    await prefs.remove('paired_machines_json');
+    await prefs.remove('paired_node_uid');
+    await prefs.remove('paired_host_name');
+
+    final raw = prefs.getString(_machinesPrefKey) ?? '';
     if (raw.isNotEmpty) {
       try {
         final list = jsonDecode(raw);
@@ -253,17 +266,10 @@ class PocketController extends ChangeNotifier {
         }
       } catch (_) {}
     }
-    final legacyUid = prefs.getString('paired_node_uid') ?? '';
-    final legacyHost = prefs.getString('paired_host_name') ?? '';
-    if (legacyUid.isNotEmpty && !machines.any((m) => m.nodeUid == legacyUid)) {
-      machines.add(PairedMachine(
-        nodeUid: legacyUid,
-        hostName: legacyHost.isNotEmpty ? legacyHost : legacyUid,
-      ));
-    }
+    final activeUid = prefs.getString(_activeNodePrefKey) ?? '';
     if (machines.isNotEmpty) {
       final sel = machines.firstWhere(
-        (m) => m.nodeUid == legacyUid,
+        (m) => m.nodeUid == activeUid,
         orElse: () => machines.first,
       );
       pairedNodeUid = sel.nodeUid;
@@ -275,17 +281,16 @@ class PocketController extends ChangeNotifier {
   }
 
   Future<void> _saveMachinesToPrefs() async {
+    if (phoneUid.isEmpty) return;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
-      'paired_machines_json',
+      _machinesPrefKey,
       jsonEncode(machines.map((m) => m.toJson()).toList()),
     );
     if (pairedNodeUid != null && pairedNodeUid!.isNotEmpty) {
-      await prefs.setString('paired_node_uid', pairedNodeUid!);
-      await prefs.setString('paired_host_name', pairedHostName ?? pairedNodeUid!);
+      await prefs.setString(_activeNodePrefKey, pairedNodeUid!);
     } else {
-      await prefs.remove('paired_node_uid');
-      await prefs.remove('paired_host_name');
+      await prefs.remove(_activeNodePrefKey);
     }
   }
 
@@ -421,24 +426,6 @@ class PocketController extends ChangeNotifier {
     }
   }
 
-  Future<void> continueAsGuest() async {
-    busy = true;
-    authError = '';
-    notifyListeners();
-    try {
-      await _sdk.connect();
-      final account = 'ph_${ImSdkFfi.randomAlphaNum(10)}';
-      final password = 'Ap!${ImSdkFfi.randomAlphaNum(16)}';
-      await _sdk.createUser(account, password, 'iPhone-AgentPocket');
-      await _completeSignIn(account, password, createIfMissing: false);
-    } catch (e) {
-      authError = '快捷登录失败：$e';
-    } finally {
-      busy = false;
-      notifyListeners();
-    }
-  }
-
   Future<void> signOut() async {
     try {
       await _sdk.logout();
@@ -450,6 +437,9 @@ class PocketController extends ChangeNotifier {
     phoneUid = '';
     accountName = '';
     relayReady = false;
+    machines.clear();
+    pairedNodeUid = null;
+    pairedHostName = null;
     tools = [];
     projects = [];
     sessions.clear();
@@ -1056,12 +1046,18 @@ class PocketController extends ChangeNotifier {
 
     if (kind == 'error') {
       final target = _findSession(payload);
+      final code = (payload['code'] ?? '').toString();
       final msg = (payload['message'] ?? payload['code'] ?? '未知错误').toString();
       final hint = (payload['fix_hint'] ?? '').toString();
       busy = false;
+      syncing = false;
       statusBanner = hint.isEmpty ? '错误: $msg' : '错误: $msg（$hint）';
+      if (code == 'UNAUTHORIZED_OWNER') {
+        lastSyncLabel = '无权访问（需重新配对）';
+      }
       if (target != null) {
         target.running = false;
+        target.loadingHistory = false;
         target.messages.add(ChatEntry(kind: MessageKind.error, text: statusBanner));
       }
       notifyListeners();

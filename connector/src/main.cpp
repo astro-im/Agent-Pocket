@@ -64,6 +64,7 @@ void PrintUsage() {
       << "  agent-pocket selftest                                离线自测配对/防爆破/鉴权/去重/cli.exec/pair.revoke 闭环\n"
       << "  agent-pocket mock-phone --code UID-CODE [--tool dsh] [--cwd PATH] [--prompt P]\n"
       << "                                                       模拟手机端经真实 Astro IM 中转完成配对与远程派活\n"
+      << "  agent-pocket unpair                                  清空本机主人绑定（重置后运行 up 生成新配对码）\n"
       << "  agent-pocket status                                  查看 SDK 版本与本机就绪摘要\n";
 }
 
@@ -109,6 +110,18 @@ int main(int argc, char** argv) {
   std::string cmd = argv[1];
   if (cmd == "-h" || cmd == "--help" || cmd == "help") {
     PrintUsage();
+    return 0;
+  }
+
+  if (cmd == "unpair") {
+    std::string owner_path = HomeDir() + "/.agent-pocket/owner.json";
+    std::error_code ec;
+    if (fs::exists(owner_path, ec)) {
+      fs::remove(owner_path, ec);
+      std::cout << "✓ 已清空本机主人绑定（" << owner_path << "）。重新运行 `agent-pocket up` 即可生成新配对码。\n";
+    } else {
+      std::cout << "当前本机尚未绑定任何手机账号。\n";
+    }
     return 0;
   }
 

@@ -229,6 +229,12 @@ bool ConnectorDispatcher::HandleIncoming(const IncomingCustomEvent& ev) {
 
   // Strict owner gate for every operational command
   if (!IsPaired() || ev.sender_user_id != owner_user_id_) {
+    if (!ev.sender_user_id.empty()) {
+      SendReply(ev.sender_user_id, "error",
+                "{\"code\":\"UNAUTHORIZED_OWNER\",\"message\":\"当前账号未绑定此电脑\","
+                "\"fix_hint\":\"请在电脑终端执行 agent-pocket unpair && agent-pocket up 重新配对\"}",
+                true, true);
+    }
     return false;
   }
 

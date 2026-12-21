@@ -371,12 +371,7 @@ class _AuthPageState extends State<_AuthPage> {
                     style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
                   ),
                 ),
-                const SizedBox(height: 12),
-                TextButton(
-                  onPressed: (!c.sdkInitialized || c.busy) ? null : () => c.continueAsGuest(),
-                  child: Text('跳过，本机游客快捷体验', style: TextStyle(fontSize: 13, color: p.text3)),
-                ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 18),
                 Center(
                   child: Text(
                     c.sdkVersion.isNotEmpty
