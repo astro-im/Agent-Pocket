@@ -81,7 +81,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      sed -n '2,21p' "${BASH_SOURCE[0]}"
+      sed -n '2,20p' "${BASH_SOURCE[0]}"
       exit 0
       ;;
     -*)
@@ -125,8 +125,8 @@ verify_public_endpoints() {
     fi
   done
   local app_ver conn_ver
-  app_ver="$(curl -fsSL "${PUBLIC_BASE_URL}/yudou-android-latest.json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(f"v{d[\"version\"]}+{d[\"build\"]}")')"
-  conn_ver="$(curl -fsSL "${PUBLIC_BASE_URL}/connector-latest.json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(f"{d[\"tag\"]} ({d[\"commit\"]})")')"
+  app_ver="$(curl -fsSL "${PUBLIC_BASE_URL}/yudou-android-latest.json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("v%s+%s" % (d["version"], d["build"]))')"
+  conn_ver="$(curl -fsSL "${PUBLIC_BASE_URL}/connector-latest.json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("%s (%s)" % (d["tag"], d["commit"]))')"
   if [[ -z "$check_tag" ]]; then
     check_tag="${conn_ver%% *}"
   fi
@@ -175,12 +175,7 @@ if do_app:
     if not m:
         raise SystemExit("无法解析 app/pubspec.yaml 中的 version: X.Y.Z+N")
     cur_ver, cur_build = m.group(1), int(m.group(2))
-    new_build = cur_build + 1 if cur_ver != ver or True else cur_build
-    # 若已经是目标版本且本次仅重试未改构建号，仍安全递增或保持最新
-    if cur_ver == ver:
-        new_build = cur_build
-    else:
-        new_build = cur_build + 1
+    new_build = cur_build + 1
     txt = txt[:m.start()] + f"version: {ver}+{new_build}" + txt[m.end():]
     open(pub, "w", encoding="utf-8").write(txt)
     print(f"  ✓ App pubspec.yaml -> {ver}+{new_build}")
