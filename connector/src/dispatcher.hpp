@@ -2,6 +2,8 @@
 
 #include "relay_client.hpp"
 
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <mutex>
 #include <string>
