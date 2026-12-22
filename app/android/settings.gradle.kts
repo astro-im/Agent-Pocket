@@ -27,3 +27,11 @@ plugins {
 }
 
 include(":app")
+
+gradle.beforeProject {
+    buildscript.repositories.apply {
+        maven { url = uri("https://maven.aliyun.com/repository/google") }
+        maven { url = uri("https://maven.aliyun.com/repository/central") }
+        maven { url = uri("https://maven.aliyun.com/repository/public") }
+    }
+}

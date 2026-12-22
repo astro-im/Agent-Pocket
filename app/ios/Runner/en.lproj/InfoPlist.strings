@@ -1,0 +1,4 @@
+"CFBundleDisplayName" = "Agent-Pocket";
+"CFBundleName" = "Agent-Pocket";
+"NSMicrophoneUsageDescription" = "Used for push-to-talk voice input to transcribe your speech into text and send it to your desktop Agent.";
+"NSSpeechRecognitionUsageDescription" = "Used to transcribe your speech into text in the message input box.";

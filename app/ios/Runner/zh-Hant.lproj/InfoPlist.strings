@@ -1,0 +1,4 @@
+"CFBundleDisplayName" = "语兜";
+"CFBundleName" = "语兜";
+"NSMicrophoneUsageDescription" = "用於按住語音輸入，將你的口述即時轉為文字發送給電腦 Agent";
+"NSSpeechRecognitionUsageDescription" = "用於將你的語音即時識別為文字填入輸入框";

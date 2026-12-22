@@ -7,7 +7,13 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Agent Pocket App</string>
+	<string>Agent-Pocket</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>zh-Hans</string>
+		<string>zh-Hant</string>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -27,9 +33,9 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>用于按住语音输入，将你的口述实时转为文字发送给电脑 Agent</string>
+	<string>Used for push-to-talk voice input to transcribe your speech into text and send it to your desktop Agent.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>用于将你的语音实时识别为文字填入输入框</string>
+	<string>Used to transcribe your speech into text in the message input box.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
