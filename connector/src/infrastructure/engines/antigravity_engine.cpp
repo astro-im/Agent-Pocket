@@ -1,0 +1,643 @@
+#include "infrastructure/engines/antigravity_engine.hpp"
+
+#include "infrastructure/os/engine_helpers.hpp"
+#include "infrastructure/storage/jsonl_mirror_store.hpp"
+#include "shell_util.hpp"
+
+#include <cctype>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+namespace fs = std::filesystem;
+
+namespace agent_pocket {
+
+namespace {
+
+struct AntigravityEndpoint {
+  std::string ls_addr;
+  std::string csrf;
+  bool from_env = false;
+};
+
+std::string AntigravityEndpointFile() {
+  return HomeDir() + "/.agent-pocket/agy-bridge/endpoint.json";
+}
+
+void PersistAntigravityEndpoint(const std::string& ls_addr, const std::string& csrf) {
+  if (ls_addr.empty() || csrf.empty()) return;
+  std::string path = AntigravityEndpointFile();
+  std::error_code ec;
+  fs::create_directories(fs::path(path).parent_path(), ec);
+  std::string tmp = path + ".tmp";
+  {
+    std::ofstream out(tmp);
+    if (!out.is_open()) return;
+    out << "{\"ls_address\":\"" << JsonEscape(ls_addr)
+        << "\",\"csrf_token\":\"" << JsonEscape(csrf) << "\"}\n";
+  }
+  RestrictPermissions(tmp, false);
+  fs::rename(tmp, path, ec);
+}
+
+AntigravityEndpoint ResolveEndpoint() {
+  AntigravityEndpoint ep;
+  ep.ls_addr = GetEnvString("ANTIGRAVITY_LS_ADDRESS");
+  ep.csrf = GetEnvString("ANTIGRAVITY_CSRF_TOKEN");
+  if (!ep.ls_addr.empty() && !ep.csrf.empty()) {
+    ep.from_env = true;
+    PersistAntigravityEndpoint(ep.ls_addr, ep.csrf);
+    return ep;
+  }
+  std::ifstream in(AntigravityEndpointFile());
+  if (!in.is_open()) return ep;
+  std::stringstream buf;
+  buf << in.rdbuf();
+  std::string json = buf.str();
+  ep.ls_addr = ExtractJsonStringField(json, "ls_address");
+  ep.csrf = ExtractJsonStringField(json, "csrf_token");
+  return ep;
+}
+
+enum class SidecarSendStatus { kOk, kUnavailable, kFailed };
+
+SidecarSendStatus SendViaSidecar(const std::string& session_id,
+                                 const std::string& prompt,
+                                 std::string* err_out = nullptr) {
+  std::ifstream in(HomeDir() + "/.agent-pocket/agy-bridge/sidecar.json");
+  if (!in.is_open()) {
+    if (err_out) *err_out = "sidecar_not_ready";
+    return SidecarSendStatus::kUnavailable;
+  }
+  std::stringstream buf;
+  buf << in.rdbuf();
+  std::string json = buf.str();
+  std::string token = ExtractJsonStringField(json, "token");
+  int port = 0;
+  size_t ppos = json.find("\"port\"");
+  if (ppos != std::string::npos) {
+    size_t colon = json.find(':', ppos);
+    if (colon != std::string::npos) port = std::atoi(json.c_str() + colon + 1);
+  }
+  if (port <= 0 || token.empty() || session_id.empty()) {
+    if (err_out) *err_out = "sidecar_not_ready";
+    return SidecarSendStatus::kUnavailable;
+  }
+  std::string health_cmd =
+      "curl -sS --max-time 2 -H " + ShellQuote("x-agent-pocket-token: " + token) + " " +
+      ShellQuote("http://127.0.0.1:" + std::to_string(port) + "/health");
+  auto hr = RunCommand(health_cmd, "", 3000);
+  if (hr.exit_code != 0 || (hr.stdout_text.find("\"ok\": true") == std::string::npos &&
+                            hr.stdout_text.find("\"ok\":true") == std::string::npos)) {
+    if (err_out) *err_out = "sidecar_unreachable";
+    return SidecarSendStatus::kUnavailable;
+  }
+  std::string body = "{\"conversation_id\":\"" + JsonEscape(session_id) +
+                     "\",\"prompt\":\"" + JsonEscape(prompt) + "\"}";
+  std::string cmd =
+      "curl -sS --max-time 25 -X POST -H 'Content-Type: application/json' -H " +
+      ShellQuote("x-agent-pocket-token: " + token) + " -d " + ShellQuote(body) + " " +
+      ShellQuote("http://127.0.0.1:" + std::to_string(port) + "/send");
+  auto r = RunCommand(cmd, "", 27000);
+  if (r.exit_code == 0 && (r.stdout_text.find("\"ok\": true") != std::string::npos ||
+                           r.stdout_text.find("\"ok\":true") != std::string::npos)) {
+    return SidecarSendStatus::kOk;
+  }
+  if (err_out) {
+    std::string e = ExtractJsonStringField(r.stdout_text, "error");
+    *err_out = !e.empty() ? e : Trim(r.stdout_text + " " + r.stderr_text);
+  }
+  return SidecarSendStatus::kFailed;
+}
+
+std::string RpcCurl(const AntigravityEndpoint& ep,
+                    const std::string& method,
+                    const std::string& body,
+                    int max_time_sec) {
+  return "curl -sS --max-time " + std::to_string(max_time_sec) + " -X POST " +
+         ShellQuote("http://" + ep.ls_addr + "/product.v1.ConversationService/" + method) +
+         " -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1'" +
+         " -H " + ShellQuote("x-antigravity-csrf-token: " + ep.csrf) +
+         " -d " + ShellQuote(body);
+}
+
+}  // namespace
+
+bool AntigravityEngine::IsDesktopAppRunning() {
+#ifdef _WIN32
+  return HasWindowsProcess({"Antigravity.exe"});
+#elif defined(__APPLE__)
+  return PgrepMatch("Antigravity\\.app/Contents/MacOS/Antigravity");
+#else
+  return PgrepMatch("antigravity", true);
+#endif
+}
+
+ToolCheckResult AntigravityEngine::Check() {
+  ToolCheckResult r;
+  r.id = Id();
+  r.display_name = DisplayName();
+  r.mode = "desktop_live";
+
+#ifdef _WIN32
+  std::string local_app = GetEnvString("LOCALAPPDATA");
+  bool app_installed = !local_app.empty() &&
+      (PathExists(local_app + "\\Programs\\Antigravity\\Antigravity.exe") ||
+       PathExists(local_app + "\\Programs\\antigravity\\Antigravity.exe"));
+#else
+  bool app_installed = PathExists("/Applications/Antigravity.app") ||
+                       PathExists(HomeDir() + "/Applications/Antigravity.app");
+#endif
+  r.app_running = IsDesktopAppRunning();
+  auto ep = ResolveEndpoint();
+  std::string brain_dir = HomeDir() + "/.gemini/antigravity/brain";
+  bool plugin_installed =
+      PathExists(HomeDir() + "/.gemini/config/plugins/agent-pocket-bridge/hooks.json");
+
+  if (!app_installed && ep.ls_addr.empty() && !r.app_running) {
+    r.state = ToolState::kNotInstalled;
+    r.detail = "未检测到 Antigravity 桌面端";
+    r.fix_hint = "安装 Antigravity 桌面端后重新运行 agent-pocket doctor";
+    return r;
+  }
+  if (!ep.ls_addr.empty() && !ep.csrf.empty()) {
+    auto out = RunCommand(RpcCurl(ep, "ListConversations", "{\"pageSize\": 100}", 3), "", 4000);
+    if (out.exit_code == 0 && out.stdout_text.find("\"conversations\"") != std::string::npos) {
+      int count = 0;
+      size_t pos = 0;
+      while ((pos = out.stdout_text.find("\"rootConversationId\"", pos)) != std::string::npos) {
+        ++count;
+        pos += 20;
+      }
+      r.session_count = count;
+      r.state = ToolState::kReady;
+      r.app_running = true;
+      r.detail = ep.from_env
+                     ? "ConversationService 在线（桌面侧边栏实时联动）"
+                     : "ConversationService 在线（已通过 Bridge 自动发现，桌面侧边栏实时联动）";
+      return r;
+    }
+  }
+  if (PathExists(brain_dir)) {
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(brain_dir, ec)) {
+      if (entry.is_directory(ec)) ++r.session_count;
+    }
+  }
+  if (plugin_installed) {
+    if (!r.app_running) {
+      r.state = ToolState::kNotRunning;
+      r.detail = "Antigravity 桌面端未启动（已装桥接插件，打开即可实时联动）";
+      r.fix_hint = "在电脑上打开 Antigravity 桌面端，或直接点击一键启动";
+    } else {
+      r.state = ToolState::kNeedsSetup;
+      r.detail = "Antigravity 桌面端已运行，等待自动同步本地端点";
+      r.fix_hint = "在 Antigravity 中打开任意会话即可自动热生效（无需重跑安装）";
+    }
+  } else {
+    r.state = ToolState::kNeedsSetup;
+    r.detail = "已安装桌面端，尚未安装 Antigravity Bridge 桥接插件";
+    r.fix_hint = "重新运行一键安装脚本即可自动装入桥接插件并绑定本地服务";
+  }
+  return r;
+}
+
+ActionResult AntigravityEngine::LaunchDesktopApp() {
+  std::string local_app = GetEnvString("LOCALAPPDATA");
+  return LaunchDesktopByPlatform(
+      Id(), IsDesktopAppRunning(),
+      {local_app + "\\Programs\\Antigravity\\Antigravity.exe",
+       local_app + "\\Programs\\antigravity\\Antigravity.exe"},
+      {"Antigravity"}, {"antigravity"});
+}
+
+std::vector<ProjectSummary> AntigravityEngine::ListProjects() {
+  auto ep = ResolveEndpoint();
+  if (ep.ls_addr.empty() || ep.csrf.empty()) return {};
+  const char* py = R"PY(
+import json, os, sqlite3, urllib.parse, urllib.request
+addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "")
+csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "")
+if not addr or not csrf:
+    ep_path = os.path.expanduser("~/.agent-pocket/agy-bridge/endpoint.json")
+    if os.path.exists(ep_path):
+        try:
+            ep = json.load(open(ep_path))
+            addr, csrf = ep.get("ls_address", ""), ep.get("csrf_token", "")
+        except Exception:
+            pass
+if not addr or not csrf: raise SystemExit(0)
+req = urllib.request.Request(
+    f"http://{addr}/product.v1.ConversationService/ListConversations",
+    data=b'{"pageSize":100}',
+    headers={"Content-Type":"application/json","Connect-Protocol-Version":"1","x-antigravity-csrf-token":csrf},
+)
+with urllib.request.urlopen(req, timeout=4) as resp:
+    convs = json.loads(resp.read()).get("conversations", [])
+pid_info = {}
+db_path = os.path.expanduser("~/.gemini/antigravity/conversation_summaries.db")
+if os.path.exists(db_path):
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        for pid, uris_raw in con.execute(
+            "SELECT project_id, workspace_uris FROM conversation_summaries "
+            "WHERE project_id != '' AND workspace_uris != '' AND workspace_uris != '[]' ORDER BY last_modified_time DESC"
+        ):
+            if pid in pid_info: continue
+            try:
+                uris = json.loads(uris_raw)
+                if isinstance(uris, list) and uris:
+                    u = str(uris[0])
+                    p = (urllib.parse.unquote(u[7:]) if u.startswith("file://") else u).rstrip("/")
+                    if p: pid_info[pid] = (os.path.basename(p), p)
+            except Exception:
+                pass
+        con.close()
+    except Exception:
+        pass
+conv_to_proj = {}
+cache_path = os.path.expanduser("~/.gemini/antigravity/plugin_data/agy-powertools/db-events-cache.json")
+if os.path.exists(cache_path):
+    try:
+        for fobj in json.load(open(cache_path)).get("files", {}).values():
+            for ev in fobj.get("events", []):
+                cid = ev.get("conversationId")
+                if cid and ev.get("projectPath"):
+                    conv_to_proj[cid] = (ev.get("projectName", ""), ev.get("projectPath", ""))
+    except Exception:
+        pass
+pids_order, seen_pids = [], set()
+for c in convs:
+    pid = c.get("metadata", {}).get("projectId", "")
+    cid = c.get("id", "")
+    if pid and pid != "outside-of-project":
+        if pid not in seen_pids:
+            seen_pids.add(pid)
+            pids_order.append(pid)
+        if cid in conv_to_proj and pid not in pid_info: pid_info[pid] = conv_to_proj[cid]
+for pid in pids_order:
+    if pid not in pid_info: continue
+    name, path = pid_info[pid]
+    name = (name or os.path.basename(path) or pid[:8]).replace("\t", " ").replace("\n", " ")
+    path = (path or "").replace("\t", " ").replace("\n", " ")
+    print(f"{pid}\t{name}\t{path}")
+)PY";
+  auto r = RunCommand(std::string("python3 -c ") + ShellQuote(py), "", 5000);
+  return r.exit_code == 0 ? JsonlMirrorStore::ParseProjectTsv(Id(), r.stdout_text)
+                          : std::vector<ProjectSummary>{};
+}
+
+std::vector<SessionSummary> AntigravityEngine::ListSessions(int limit) {
+  std::vector<SessionSummary> out;
+  auto ep = ResolveEndpoint();
+  if (ep.ls_addr.empty() || ep.csrf.empty()) return out;
+  auto r = RunCommand(
+      RpcCurl(ep, "ListConversations", "{\"pageSize\": " + std::to_string(limit) + "}", 4),
+      "", 5000);
+  if (r.exit_code != 0) return out;
+  size_t pos = 0;
+  int added = 0;
+  while (added < limit && (pos = r.stdout_text.find("{\"id\":\"", pos)) != std::string::npos) {
+    size_t next = r.stdout_text.find("{\"id\":\"", pos + 7);
+    std::string chunk = (next == std::string::npos) ? r.stdout_text.substr(pos)
+                                                    : r.stdout_text.substr(pos, next - pos);
+    SessionSummary s;
+    s.tool_id = Id();
+    s.session_id = ExtractJsonStringField(chunk, "id");
+    s.title = ExtractJsonStringField(chunk, "title");
+    if (s.title.empty()) s.title = ExtractJsonStringField(chunk, "summary");
+    s.status = ExtractJsonStringField(chunk, "runState");
+    s.updated_at = ExtractJsonStringField(chunk, "updateTime");
+    s.project_path = ExtractJsonStringField(chunk, "projectId");
+    if (!s.session_id.empty()) {
+      out.push_back(std::move(s));
+      ++added;
+    }
+    pos += 7;
+  }
+  return out;
+}
+
+std::vector<SessionMessage> AntigravityEngine::ReadSession(const std::string& session_id,
+                                                           int max_messages) {
+  std::vector<SessionMessage> msgs;
+  auto push_trimmed = [&](const std::string& role, const std::string& text) {
+    std::string t = Trim(text);
+    if (!t.empty()) msgs.push_back({role, t});
+  };
+  std::string brain_root = HomeDir() + "/.gemini/antigravity/brain";
+  std::string path = brain_root + "/" + session_id + "/.system_generated/logs/transcript.jsonl";
+  if (!PathExists(path)) path = FindSessionFileByPrefix(brain_root, session_id, "transcript.jsonl");
+  std::ifstream in(path);
+  std::string line;
+  while (std::getline(in, line)) {
+    if (line.find("\"type\":\"USER_INPUT\"") != std::string::npos) {
+      push_trimmed("user", ExtractTagInner(ExtractJsonStringField(line, "content"), "USER_REQUEST"));
+    } else if (line.find("\"type\":\"SYSTEM_MESSAGE\"") != std::string::npos) {
+      std::string inner = ExtractTagInner(ExtractJsonStringField(line, "content"), "SYSTEM_MESSAGE");
+      const std::string marker = "用户在手机端继续追问（请直接在当前会话回复并执行）：";
+      size_t pos = inner.find(marker);
+      if (pos != std::string::npos) push_trimmed("user", inner.substr(pos + marker.size()));
+    } else if (line.find("\"type\":\"PLANNER_RESPONSE\"") != std::string::npos) {
+      push_trimmed("assistant", ExtractJsonStringField(line, "content"));
+    }
+  }
+  if (static_cast<int>(msgs.size()) > max_messages) {
+    msgs.erase(msgs.begin(), msgs.end() - max_messages);
+  }
+  return msgs;
+}
+
+ActionResult AntigravityEngine::CreateSession(const std::string& cwd,
+                                              const std::string& prompt,
+                                              const std::string& title,
+                                              const std::string& project_id,
+                                              const ToolProgressFn& /*on_progress*/) {
+  ActionResult res;
+  res.tool_id = Id();
+  res.mode = "desktop_live";
+  auto ep = ResolveEndpoint();
+  if (ep.ls_addr.empty() || ep.csrf.empty()) {
+    res.error_code = "TOOL_NOT_READY";
+    res.error_message = "未检测到 Antigravity 本地服务端点";
+    res.fix_hint = "请打开 Antigravity 桌面端并进入任意会话，连接器会自动同步端点";
+    return res;
+  }
+  std::string resolved_pid = project_id;
+  if (resolved_pid.empty() && !cwd.empty()) {
+    for (const auto& p : ListProjects()) {
+      if (p.path == cwd || p.name == cwd || p.id == cwd) {
+        resolved_pid = p.id;
+        break;
+      }
+    }
+  }
+  std::string pid_field =
+      resolved_pid.empty() ? "" : ("\"projectId\":\"" + JsonEscape(resolved_pid) + "\",");
+  std::string safe_title = title.empty() ? JsonlMirrorStore::TruncateUtf8Safe(prompt, 48) : title;
+  std::string body = "{" + pid_field + "\"title\":\"" + JsonEscape(safe_title) +
+                     "\",\"model\":\"flash\",\"tags\":[\"agent-pocket\"],\"prompt\":[{\"text\":\"" +
+                     JsonEscape(prompt) + "\"}]}";
+  auto r = RunCommand(RpcCurl(ep, "CreateConversation", body, 10), cwd, 12000);
+  if (r.exit_code == 0) {
+    res.session_id = ExtractJsonStringField(r.stdout_text, "id");
+    if (!res.session_id.empty()) {
+      std::string sess_dir = HomeDir() + "/.agent-pocket/agy-bridge/sessions";
+      std::error_code ec;
+      fs::create_directories(sess_dir, ec);
+      std::ofstream af(sess_dir + "/" + res.session_id + ".active");
+      af << "1\n";
+      res.ok = true;
+      res.reply_text = "已在 Antigravity 创建会话并启动执行（桌面侧边栏实时可见）";
+      return res;
+    }
+  }
+  res.error_code = "CREATE_FAILED";
+  res.error_message = Trim(r.stdout_text + " " + r.stderr_text);
+  return res;
+}
+
+ActionResult AntigravityEngine::SendMessage(const std::string& session_id,
+                                            const std::string& /*cwd*/,
+                                            const std::string& prompt,
+                                            const std::string& /*mode_override*/,
+                                            const ToolProgressFn& /*on_progress*/) {
+  ActionResult res;
+  res.tool_id = Id();
+  res.session_id = session_id;
+  if (session_id.empty()) {
+    res.error_code = "INVALID_SESSION";
+    res.error_message = "缺少 Antigravity 会话 ID，无法在原会话回复";
+    return res;
+  }
+
+  std::string bridge_root = HomeDir() + "/.agent-pocket/agy-bridge";
+  std::string pending_q = bridge_root + "/pending/" + session_id + ".question.json";
+  std::error_code ec;
+
+  if (PathExists(pending_q)) {
+    std::string inbox_dir = bridge_root + "/inbox";
+    fs::create_directories(inbox_dir, ec);
+    std::string tmp = inbox_dir + "/" + session_id + ".answer.json.tmp";
+    { std::ofstream out(tmp); out << "{\"answer\":\"" << JsonEscape(prompt) << "\"}"; }
+    fs::rename(tmp, inbox_dir + "/" + session_id + ".answer.json", ec);
+    res.ok = true;
+    res.mode = "hook_live_question";
+    res.reply_text = "已将你的选择直接注入原 Antigravity 会话继续执行";
+    return res;
+  }
+
+  auto cur_q = DetectPendingQuestion(session_id);
+  if (cur_q.found && !cur_q.can_reply_remotely) {
+    res.error_code = "DESKTOP_QUESTION_PENDING";
+    res.error_message = "该会话正停在电脑端 Antigravity 提问弹窗上，无法远程注入原会话";
+    res.fix_hint = "请先在电脑 Antigravity 窗口完成选择或取消该提问，再继续在本会话回复";
+    return res;
+  }
+
+  std::string sess_dir = bridge_root + "/sessions";
+  std::string active_path = sess_dir + "/" + session_id + ".active";
+  bool had_active = PathExists(active_path);
+  fs::create_directories(sess_dir, ec);
+  { std::ofstream af(active_path); af << "1\n"; }
+
+  std::string sidecar_err;
+  auto st = SendViaSidecar(session_id, prompt, &sidecar_err);
+  if (st == SidecarSendStatus::kOk) {
+    res.ok = true;
+    res.mode = "sidecar_live";
+    res.reply_text = "已将消息直接发回原 Antigravity 会话继续执行";
+    return res;
+  }
+  if (!had_active) fs::remove(active_path, ec);
+
+  if (st == SidecarSendStatus::kUnavailable) {
+    res.error_code = "SIDECAR_NOT_READY";
+    res.error_message = "Antigravity 原会话续聊服务未就绪";
+    res.fix_hint = "请确认电脑端 Antigravity 已打开并启用了 agent-pocket-bridge 插件";
+    return res;
+  }
+  res.error_code = "SIDECAR_SEND_FAILED";
+  res.error_message = sidecar_err.empty() ? "向原 Antigravity 会话发送消息失败"
+                                          : ("向原 Antigravity 会话发送失败: " + sidecar_err);
+  return res;
+}
+
+ActionResult AntigravityEngine::UpdateSession(const std::string& session_id,
+                                              const std::string& new_title,
+                                              bool archive_flag) {
+  ActionResult res;
+  res.tool_id = Id();
+  res.session_id = session_id;
+  auto ep = ResolveEndpoint();
+  if (!ep.ls_addr.empty() && !ep.csrf.empty()) {
+    std::ostringstream ann;
+    ann << "{";
+    bool first = true;
+    if (!new_title.empty()) {
+      ann << "\"title\":\"" << JsonEscape(new_title) << "\"";
+      first = false;
+    }
+    if (archive_flag) {
+      if (!first) ann << ",";
+      ann << "\"archived\":true";
+    }
+    ann << "}";
+    std::string body = "{\"conversationId\":\"" + JsonEscape(session_id) +
+                       "\",\"annotations\":" + ann.str() + "}";
+    auto r = RunCommand(RpcCurl(ep, "UpdateConversation", body, 6), "", 7000);
+    if (r.exit_code == 0 && r.stdout_text.find("\"code\":") == std::string::npos) {
+      res.ok = true;
+      res.mode = "desktop_live";
+      res.reply_text = "已同步更新 Antigravity 会话";
+      return res;
+    }
+    res.error_code = "UPDATE_FAILED";
+    res.error_message = Trim(r.stdout_text + " " + r.stderr_text);
+    return res;
+  }
+  res.ok = true;
+  res.mode = "local_meta";
+  res.reply_text = "已更新会话标题";
+  return res;
+}
+
+ActionResult AntigravityEngine::DeleteSession(const std::string& session_id) {
+  ActionResult res;
+  res.tool_id = Id();
+  res.session_id = session_id;
+  auto ep = ResolveEndpoint();
+  if (ep.ls_addr.empty() || ep.csrf.empty()) {
+    res.error_code = "TOOL_NOT_READY";
+    res.error_message = "未检测到 Antigravity 服务连接";
+    return res;
+  }
+  auto r = RunCommand(
+      RpcCurl(ep, "DeleteConversation", "{\"conversationId\":\"" + JsonEscape(session_id) + "\"}", 6),
+      "", 7000);
+  if (r.exit_code == 0 && r.stdout_text.find("\"code\":") == std::string::npos) {
+    res.ok = true;
+    res.mode = "desktop_live";
+    res.reply_text = "已删除 Antigravity 会话";
+    return res;
+  }
+  res.error_code = "DELETE_FAILED";
+  res.error_message = Trim(r.stdout_text + " " + r.stderr_text);
+  return res;
+}
+
+bool AntigravityEngine::IsSessionRunning(const std::string& session_id) {
+  if (session_id.empty()) return false;
+  auto ep = ResolveEndpoint();
+  if (ep.ls_addr.empty() || ep.csrf.empty()) return false;
+  auto st = RunCommand(
+      RpcCurl(ep, "GetConversation", "{\"conversationId\":\"" + JsonEscape(session_id) + "\"}", 3),
+      "", 4000);
+  return st.stdout_text.find("RUN_STATE_RUNNING") != std::string::npos;
+}
+
+PendingInteraction AntigravityEngine::DetectPendingQuestion(const std::string& session_id) {
+  PendingInteraction out;
+  if (session_id.empty()) return out;
+  std::string hook_q =
+      HomeDir() + "/.agent-pocket/agy-bridge/pending/" + session_id + ".question.json";
+  if (PathExists(hook_q)) {
+    std::ifstream qf(hook_q);
+    std::ostringstream qss;
+    qss << qf.rdbuf();
+    std::string qjson = Trim(qss.str());
+    if (!qjson.empty()) {
+      out.found = true;
+      out.can_reply_remotely = true;
+      out.data_json = qjson;
+      return out;
+    }
+  }
+  std::string tr_path = HomeDir() + "/.gemini/antigravity/brain/" + session_id +
+                        "/.system_generated/logs/transcript.jsonl";
+  if (!PathExists(tr_path)) return out;
+  const char* py_q = R"PY(
+import json, sys
+lines = [l.strip() for l in open(sys.argv[1], encoding="utf-8", errors="ignore") if l.strip()]
+tail_records = []
+for raw in reversed(lines[-20:]):
+    try: d = json.loads(raw)
+    except Exception: continue
+    t = d.get("type") or ""
+    if t == "USER_INPUT": break
+    if t == "PLANNER_RESPONSE":
+        for tc in d.get("tool_calls") or []:
+            if tc.get("name") == "ask_question":
+                answered = any(
+                    (r.get("type") == "GENERIC" and "User answered" in str(r.get("content") or ""))
+                    or (r.get("type") == "SYSTEM_MESSAGE" and "用户在手机端" in str(r.get("content") or ""))
+                    for r in tail_records
+                )
+                if not answered:
+                    raw_qs = (tc.get("args") or {}).get("questions", "[]")
+                    qs = json.loads(raw_qs) if isinstance(raw_qs, str) else raw_qs
+                    if qs: print(json.dumps({"step": d.get("step_index", 0), "questions": qs}, ensure_ascii=False))
+                break
+        break
+    tail_records.append(d)
+)PY";
+  auto qr = RunCommand(std::string("python3 -c ") + ShellQuote(py_q) + " " + ShellQuote(tr_path), "", 3000);
+  std::string qjson = Trim(qr.stdout_text);
+  if (!qjson.empty()) {
+    out.found = true;
+    out.can_reply_remotely = false;
+    out.data_json = qjson;
+  }
+  return out;
+}
+
+PendingInteraction AntigravityEngine::DetectPendingApproval(const std::string& session_id) {
+  PendingInteraction out;
+  if (session_id.empty()) return out;
+  std::string hook_a =
+      HomeDir() + "/.agent-pocket/agy-bridge/pending/" + session_id + ".approval.json";
+  if (!PathExists(hook_a)) return out;
+  std::ifstream af(hook_a);
+  std::ostringstream ass;
+  ass << af.rdbuf();
+  std::string ajson = Trim(ass.str());
+  if (!ajson.empty()) {
+    out.found = true;
+    out.can_reply_remotely = true;
+    out.data_json = ajson;
+  }
+  return out;
+}
+
+ActionResult AntigravityEngine::SubmitApprovalDecision(const std::string& session_id,
+                                                       const std::string& approval_id,
+                                                       const std::string& decision,
+                                                       const std::string& reason) {
+  ActionResult res;
+  res.tool_id = Id();
+  res.session_id = session_id;
+  std::string bridge_root = HomeDir() + "/.agent-pocket/agy-bridge";
+  std::string inbox_dir = bridge_root + "/inbox";
+  std::error_code ec;
+  fs::create_directories(inbox_dir, ec);
+  std::string tmp = inbox_dir + "/" + session_id + ".approval." + approval_id + ".json.tmp";
+  {
+    std::ofstream out(tmp);
+    out << "{\"approval_id\":\"" << JsonEscape(approval_id)
+        << "\",\"decision\":\"" << JsonEscape(decision)
+        << "\",\"reason\":\"" << JsonEscape(reason) << "\"}";
+  }
+  fs::rename(tmp, inbox_dir + "/" + session_id + ".approval." + approval_id + ".json", ec);
+  if (decision == "abort") {
+    fs::remove(bridge_root + "/sessions/" + session_id + ".active", ec);
+    fs::remove(bridge_root + "/sessions/" + session_id + ".allow_session", ec);
+  }
+  res.ok = true;
+  res.mode = "hook_live_approval";
+  res.reply_text = "已将审批决定送达电脑端会话";
+  return res;
+}
+
+}  // namespace agent_pocket

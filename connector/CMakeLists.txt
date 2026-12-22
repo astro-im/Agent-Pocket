@@ -76,6 +76,21 @@ add_executable(agent-pocket
   src/tools.cpp
   src/relay_client.cpp
   src/dispatcher.cpp
+  src/application/dispatcher_payloads.cpp
+  src/application/dispatcher_turns.cpp
+  src/application/dispatcher_commands.cpp
+  src/application/dispatcher_lifecycle.cpp
+  src/application/engine_registry.cpp
+  src/infrastructure/os/engine_helpers.cpp
+  src/infrastructure/storage/jsonl_mirror_store.cpp
+  src/infrastructure/engines/stream_cli_engine_base.cpp
+  src/infrastructure/engines/antigravity_engine.cpp
+  src/infrastructure/engines/codex_engine.cpp
+  src/infrastructure/engines/dsh_engine.cpp
+  src/infrastructure/engines/cursor_engine.cpp
+  src/infrastructure/engines/workbuddy_engine.cpp
+  src/infrastructure/engines/qwen_engine.cpp
+  src/infrastructure/engines/pocket_engine.cpp
 )
 
 target_include_directories(agent-pocket PRIVATE
@@ -105,7 +120,7 @@ execute_process(
 if(_ap_git_tag)
   string(REGEX REPLACE "^v" "" AGENT_POCKET_VERSION "${_ap_git_tag}")
 else()
-  set(AGENT_POCKET_VERSION "0.2.3")
+  set(AGENT_POCKET_VERSION "0.3.0")
 endif()
 get_filename_component(AGENT_POCKET_REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 

@@ -1,0 +1,507 @@
+#include "dispatcher.hpp"
+
+#include "application/dispatcher_payloads.hpp"
+#include "infrastructure/os/engine_helpers.hpp"
+#include "shell_util.hpp"
+#include "tools.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <sstream>
+#include <thread>
+
+namespace fs = std::filesystem;
+
+namespace agent_pocket {
+
+using namespace dispatcher_detail;
+
+bool ConnectorDispatcher::HandleLifecycleCommand(const std::string& kind,
+                                                 const IncomingCustomEvent& ev) {
+  if (kind == "connector.update") {
+    static std::atomic<bool> update_in_progress{false};
+    bool expected = false;
+    if (!update_in_progress.compare_exchange_strong(expected, true)) {
+      SendReply(owner_user_id_, "connector.updated",
+                "{\"ok\":false,\"message\":\"桌面端正在执行更新，请稍候…\"}", true, false);
+      return true;
+    }
+    std::string to_uid = owner_user_id_;
+    auto send_fn = send_fn_;
+    auto on_restart = on_restart_requested_;
+    std::thread([to_uid, send_fn, on_restart]() {
+      auto notify_phone = [&](bool ok, const std::string& msg) {
+        if (!send_fn) return;
+        std::ostringstream os;
+        os << "{\"v\":1,\"kind\":\"connector.updated\",\"ts\":" << NowMs()
+           << ",\"payload\":{\"ok\":" << (ok ? "true" : "false")
+           << ",\"message\":\"" << JsonEscape(msg) << "\"}}";
+        send_fn({to_uid, os.str(), true, true});
+      };
+
+#ifdef _WIN32
+      // Windows locks the running agent-pocket.exe; spawn a detached updater that waits
+      // for this process to exit, installs the latest release, and restarts agent-pocket up.
+      notify_phone(true, "已触发远程更新，Windows 桌面端正在后台下载安装并自动重启（约 10~15 秒）…");
+      std::this_thread::sleep_for(std::chrono::milliseconds(500));
+      std::string ps_cmd =
+          "Start-Sleep -Seconds 2; "
+          "Get-Process -Name agent-pocket -ErrorAction SilentlyContinue | "
+          "Stop-Process -Force -ErrorAction SilentlyContinue; "
+          "Start-Sleep -Milliseconds 500; "
+          "try { irm 'https://agent-pocket-9h6wm4-public-bj.oss-cn-beijing.aliyuncs.com/releases/install.ps1' -TimeoutSec 15 | iex } "
+          "catch { irm 'https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.ps1' | iex }";
+      std::string detached =
+          "start \"\" /b powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"" +
+          ps_cmd + "\"";
+      std::system(detached.c_str());
+      if (on_restart) {
+        on_restart();
+      } else {
+        update_in_progress.store(false);
+      }
+      return;
+#else
+      std::string repo_dir = AGENT_POCKET_REPO_DIR;
+      if (repo_dir.empty() || !PathExists(repo_dir + "/.git")) {
+        repo_dir = HomeDir() + "/workspace/Agent-Pocket";
+      }
+      ExecResult r;
+      if (PathExists(repo_dir + "/.git") && PathExists(repo_dir + "/connector/build")) {
+        r = RunCommand(
+            "git pull --ff-only && "
+            "cmake -S connector -B connector/build && "
+            "cmake --build connector/build --target agent-pocket -j && "
+            "bash connector/scripts/install.sh --no-run",
+            repo_dir, 90000);
+      } else {
+        r = RunCommand(
+            "(curl -fsSL --retry 2 --connect-timeout 8 "
+            "'https://agent-pocket-9h6wm4-public-bj.oss-cn-beijing.aliyuncs.com/releases/install.sh' "
+            "|| curl -fsSL --retry 2 --connect-timeout 10 "
+            "'https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.sh') "
+            "| bash -s -- --no-run",
+            "", 90000);
+      }
+
+      if (r.exit_code != 0) {
+        std::string err_detail = Trim(r.stderr_text.empty() ? r.stdout_text : r.stderr_text);
+        if (err_detail.size() > 300) {
+          err_detail = err_detail.substr(err_detail.size() - 300);
+        }
+        notify_phone(false, "更新失败：" + err_detail);
+        update_in_progress.store(false);
+        return;
+      }
+
+      notify_phone(true, "桌面端 Connector 与插件已更新完成，正在自动重启生效（约 3 秒）…");
+      std::this_thread::sleep_for(std::chrono::milliseconds(500));
+
+      bool managed_by_service = false;
+#ifdef __APPLE__
+      {
+        const char* xpc = std::getenv("XPC_SERVICE_NAME");
+        if (xpc && std::string(xpc) == "com.agentpocket.connector") {
+          managed_by_service = true;
+        }
+      }
+#else
+      {
+        const char* inv = std::getenv("INVOCATION_ID");
+        if (inv && *inv != '\0') {
+          managed_by_service = true;
+        }
+      }
+#endif
+
+      if (!managed_by_service) {
+        std::string bin_path = HomeDir() + "/.local/bin/agent-pocket";
+        std::string log_path = HomeDir() + "/.agent-pocket/connector.log";
+        std::string restart_script;
+#ifdef __APPLE__
+        std::string plist = HomeDir() + "/Library/LaunchAgents/com.agentpocket.connector.plist";
+        if (PathExists(plist)) {
+          restart_script =
+              "sleep 1; "
+              "pkill -f 'agent-pocket up' >/dev/null 2>&1 || true; "
+              "sleep 0.3; "
+              "uid=$(id -u); "
+              "launchctl kickstart -k \"gui/${uid}/com.agentpocket.connector\" >/dev/null 2>&1 || "
+              "(launchctl bootout \"gui/${uid}\" " + ShellQuote(plist) + " >/dev/null 2>&1 || true; "
+              "launchctl bootstrap \"gui/${uid}\" " + ShellQuote(plist) + " >/dev/null 2>&1 || "
+              "launchctl load -w " + ShellQuote(plist) + " >/dev/null 2>&1 || "
+              "nohup " + ShellQuote(bin_path) + " up >> " + ShellQuote(log_path) + " 2>&1 < /dev/null &)";
+        } else {
+          restart_script =
+              "sleep 1; "
+              "pkill -f 'agent-pocket up' >/dev/null 2>&1 || true; "
+              "sleep 0.3; "
+              "nohup " + ShellQuote(bin_path) + " up >> " + ShellQuote(log_path) + " 2>&1 < /dev/null &";
+        }
+#else
+        std::string svc = HomeDir() + "/.config/systemd/user/agent-pocket.service";
+        if (PathExists(svc)) {
+          restart_script =
+              "sleep 1; "
+              "pkill -f 'agent-pocket up' >/dev/null 2>&1 || true; "
+              "sleep 0.3; "
+              "systemctl --user restart agent-pocket.service >/dev/null 2>&1 || "
+              "nohup " + ShellQuote(bin_path) + " up >> " + ShellQuote(log_path) + " 2>&1 < /dev/null &";
+        } else {
+          restart_script =
+              "sleep 1; "
+              "pkill -f 'agent-pocket up' >/dev/null 2>&1 || true; "
+              "sleep 0.3; "
+              "nohup " + ShellQuote(bin_path) + " up >> " + ShellQuote(log_path) + " 2>&1 < /dev/null &";
+        }
+#endif
+        std::string detached = "nohup /bin/sh -c " + ShellQuote(restart_script) + " >/dev/null 2>&1 < /dev/null &";
+        std::system(detached.c_str());
+      }
+
+      if (on_restart) {
+        on_restart();
+      } else {
+        update_in_progress.store(false);
+      }
+#endif
+    }).detach();
+    return true;
+  }
+
+  if (kind == "tool.launch") {
+    std::string tool = ExtractJsonStringField(ev.custom_data, "tool");
+    std::string to_uid = owner_user_id_;
+    auto send_fn = send_fn_;
+    std::thread([this, tool, to_uid, send_fn]() {
+      auto res = LaunchDesktopTool(tool);
+      if (send_fn) {
+        std::ostringstream os;
+        os << "{\"v\":1,\"kind\":\"tool.launched\",\"ts\":" << NowMs()
+           << ",\"payload\":{\"ok\":" << (res.ok ? "true" : "false")
+           << ",\"tool\":\"" << JsonEscape(tool) << "\""
+           << ",\"message\":\"" << JsonEscape(res.ok ? res.reply_text : res.error_message) << "\""
+           << ",\"code\":\"" << JsonEscape(res.error_code) << "\"}}";
+        send_fn({to_uid, os.str(), true, true});
+      }
+      if (!res.ok) return;
+      // Poll shortly after launch so the phone UI updates to ready as soon as the app comes up.
+      for (int wait_sec : {3, 4}) {
+        std::this_thread::sleep_for(std::chrono::seconds(wait_sec));
+        if (revoked_) return;
+        auto cur_tools = RunFourToolDoctor();
+        std::string sig = BuildToolsSig(cur_tools);
+        bool changed = false;
+        {
+          std::lock_guard<std::mutex> lk(watch_mu_);
+          if (sig != watch_tools_sig_) {
+            watch_tools_sig_ = sig;
+            changed = true;
+          }
+        }
+        if (changed) {
+          auto projects = ListToolProjects("all");
+          SendReply(to_uid, "node.sync",
+                    "{\"host\":\"" + JsonEscape(HostName()) + "\"," + BuildVersionFieldsJson() +
+                        ",\"tools\":" + BuildToolsJsonFrom(cur_tools) +
+                        ",\"projects\":" + BuildProjectsJson(projects) +
+                        ",\"sessions\":" + BuildSessionsJson(projects) + "}",
+                    true, true);
+        }
+      }
+    }).detach();
+    return true;
+  }
+
+  if (kind == "tool.login") {
+    std::string tool = ExtractJsonStringField(ev.custom_data, "tool");
+    std::string to_uid = owner_user_id_;
+    auto send_fn = send_fn_;
+    uint64_t gen = 0;
+    {
+      std::lock_guard<std::mutex> lk(watch_mu_);
+      gen = ++login_watch_gen_[tool];
+    }
+    std::thread([this, tool, to_uid, send_fn, gen]() {
+      auto res = TriggerToolLogin(tool);
+      if (send_fn) {
+        std::ostringstream os;
+        os << "{\"v\":1,\"kind\":\"tool.login_started\",\"ts\":" << NowMs()
+           << ",\"payload\":{\"ok\":" << (res.ok ? "true" : "false")
+           << ",\"tool\":\"" << JsonEscape(tool) << "\""
+           << ",\"message\":\"" << JsonEscape(res.ok ? res.reply_text : res.error_message) << "\""
+           << ",\"code\":\"" << JsonEscape(res.error_code) << "\"}}";
+        send_fn({to_uid, os.str(), true, true});
+      }
+      if (!res.ok) return;
+      // Poll up to ~120s (every 4s) so the phone UI automatically flips to ready
+      // right after the user clicks Authorize in the desktop browser.
+      for (int i = 0; i < 30; ++i) {
+        std::this_thread::sleep_for(std::chrono::seconds(i == 0 ? 3 : 4));
+        if (revoked_) return;
+        {
+          std::lock_guard<std::mutex> lk(watch_mu_);
+          if (login_watch_gen_[tool] != gen) return;
+        }
+        auto cur_tools = RunFourToolDoctor();
+        bool tool_ready = false;
+        for (const auto& t : cur_tools) {
+          if (t.id == tool && t.state == ToolState::kReady) {
+            tool_ready = true;
+            break;
+          }
+        }
+        std::string sig = BuildToolsSig(cur_tools);
+        bool changed = false;
+        {
+          std::lock_guard<std::mutex> lk(watch_mu_);
+          if (sig != watch_tools_sig_) {
+            watch_tools_sig_ = sig;
+            changed = true;
+          }
+        }
+        if (changed || tool_ready) {
+          auto projects = ListToolProjects("all");
+          SendReply(to_uid, "node.sync",
+                    "{\"host\":\"" + JsonEscape(HostName()) + "\"," + BuildVersionFieldsJson() +
+                        ",\"tools\":" + BuildToolsJsonFrom(cur_tools) +
+                        ",\"projects\":" + BuildProjectsJson(projects) +
+                        ",\"sessions\":" + BuildSessionsJson(projects) + "}",
+                    true, true);
+          if (tool_ready) return;
+        }
+      }
+    }).detach();
+    return true;
+  }
+
+  return false;
+
+}
+
+void ConnectorDispatcher::MarkPhoneActivity(const std::string& tool, const std::string& sid) {
+  if (tool.empty() || sid.empty()) return;
+  std::lock_guard<std::mutex> lk(watch_mu_);
+  phone_recent_sec_[tool + ":" + sid] = NowSec();
+}
+
+void ConnectorDispatcher::PollDesktopActivity() {
+  if (!IsPaired() || revoked_) return;
+
+  auto sessions = ListToolSessions("all", 10);
+
+  std::lock_guard<std::mutex> lk(watch_mu_);
+  if (!watcher_initialized_) {
+    for (const auto& s : sessions) {
+      std::string k = s.tool_id + ":" + s.session_id;
+      watch_updated_[k] = s.updated_at;
+      watch_status_[k] = s.status;
+    }
+    auto init_tools = RunFourToolDoctor();
+    watch_tools_sig_ = BuildToolsSig(init_tools);
+    watcher_initialized_ = true;
+    // Push an initial node.sync on connector startup so the phone immediately
+    // reconciles any tool/session state changes that occurred while offline.
+    auto init_projects = ListToolProjects("all");
+    SendReply(owner_user_id_, "node.sync",
+              "{\"host\":\"" + JsonEscape(HostName()) + "\"," + BuildVersionFieldsJson() +
+                  ",\"tools\":" + BuildToolsJsonFrom(init_tools) +
+                  ",\"projects\":" + BuildProjectsJson(init_projects) +
+                  ",\"sessions\":" + BuildSessionsJson(init_projects) + "}",
+              false, true);
+    return;
+  }
+
+  // Every ~16s (4 * 4s), check if any tool readiness or app running state changed.
+  ++watch_poll_count_;
+  if (watch_poll_count_ % 150 == 0) {
+    RotateLogFileIfNeeded(HomeDir() + "/.agent-pocket/connector.log");
+  }
+  if (watch_poll_count_ % 4 == 0) {
+    auto cur_tools = RunFourToolDoctor();
+    std::string sig = BuildToolsSig(cur_tools);
+    if (sig != watch_tools_sig_) {
+      watch_tools_sig_ = sig;
+      auto projects = ListToolProjects("all");
+      SendReply(owner_user_id_, "node.sync",
+                "{\"host\":\"" + JsonEscape(HostName()) + "\"," + BuildVersionFieldsJson() +
+                    ",\"tools\":" + BuildToolsJsonFrom(cur_tools) +
+                    ",\"projects\":" + BuildProjectsJson(projects) +
+                    ",\"sessions\":" + BuildSessionsJson(projects) + "}",
+                false, true);
+    }
+  }
+
+  // Lazy-load projects only if a session actually changed and needs notification.
+  bool projects_loaded = false;
+  std::vector<ProjectSummary> projects;
+  auto resolve_project = [&](const SessionSummary& s, std::string* out_name, std::string* out_path) {
+    if (!projects_loaded) {
+      projects = ListToolProjects("all");
+      projects_loaded = true;
+    }
+    *out_name = s.project_path;
+    *out_path = s.project_path;
+    for (const auto& p : projects) {
+      if (p.tool_id == s.tool_id &&
+          (p.id == s.project_path || p.path == s.project_path ||
+           (!p.name.empty() && s.project_path.find(p.name) != std::string::npos))) {
+        *out_name = p.name;
+        if (!p.path.empty()) *out_path = p.path;
+        break;
+      }
+    }
+    if (*out_name == "outside-of-project") *out_name = "未归属项目";
+  };
+
+  std::unordered_set<std::string> current_keys;
+  current_keys.reserve(sessions.size());
+  for (const auto& s : sessions) {
+    current_keys.insert(s.tool_id + ":" + s.session_id);
+  }
+  for (auto it = watch_pending_new_.begin(); it != watch_pending_new_.end();) {
+    if (current_keys.find(*it) == current_keys.end()) {
+      it = watch_pending_new_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  auto prune_map = [&](std::unordered_map<std::string, std::string>& m) {
+    if (m.size() <= 256) return;
+    for (auto it = m.begin(); it != m.end();) {
+      if (current_keys.find(it->first) == current_keys.end()) {
+        it = m.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  };
+  prune_map(watch_updated_);
+  prune_map(watch_status_);
+  prune_map(watch_last_reply_);
+  prune_map(watch_last_approval_);
+  prune_map(watch_last_question_);
+
+  int64_t now = NowSec();
+  if (phone_recent_sec_.size() > 64) {
+    for (auto it = phone_recent_sec_.begin(); it != phone_recent_sec_.end();) {
+      if (now - it->second > 120) {
+        it = phone_recent_sec_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+  for (const auto& s : sessions) {
+    std::string k = s.tool_id + ":" + s.session_id;
+    auto pit = phone_recent_sec_.find(k);
+    bool phone_active = (pit != phone_recent_sec_.end() && (now - pit->second) < 20);
+
+    bool is_new = (watch_updated_.find(k) == watch_updated_.end());
+    bool was_pending = (watch_pending_new_.find(k) != watch_pending_new_.end());
+    bool updated_changed = (!is_new && watch_updated_[k] != s.updated_at);
+    bool finished_running = (!is_new && watch_status_[k] == "RUN_STATE_RUNNING" &&
+                             s.status != "RUN_STATE_RUNNING");
+
+    watch_updated_[k] = s.updated_at;
+    watch_status_[k] = s.status;
+
+    if (phone_active) {
+      watch_pending_new_.erase(k);
+      continue;
+    }
+
+    std::string custom_title = GetCustomSessionTitle(s.tool_id, s.session_id);
+    std::string eff_title = custom_title.empty() ? s.title : custom_title;
+    if (IsTemporarySessionTitle(eff_title)) {
+      watch_pending_new_.erase(k);
+      continue;
+    }
+
+    if (is_new) {
+      // Debounce brand-new desktop sessions by one poll cycle (~4s) so short-lived
+      // smoke-test / temporary sessions deleted right away are never pushed to the phone.
+      watch_pending_new_.insert(k);
+      continue;
+    }
+
+    if (!was_pending && !updated_changed && !finished_running) continue;
+    watch_pending_new_.erase(k);
+
+    std::string proj_name, proj_path;
+    resolve_project(s, &proj_name, &proj_path);
+    std::string client_sid = "r_" + s.tool_id + "_" + s.session_id;
+
+    // 1. Check if a session paused on an approval request or user choice prompt
+    if (s.tool_id == "antigravity" || s.tool_id == "codex") {
+      auto pending_a = DetectPendingToolApproval(s.tool_id, s.session_id);
+      if (pending_a.found && pending_a.data_json != watch_last_approval_[k]) {
+        watch_last_approval_[k] = pending_a.data_json;
+        SendReply(owner_user_id_, "approval.request",
+                  "{\"session_id\":\"" + JsonEscape(client_sid) +
+                      "\",\"tool\":\"" + JsonEscape(s.tool_id) +
+                      "\",\"runtime_session_id\":\"" + JsonEscape(s.session_id) +
+                      "\",\"title\":\"" + JsonEscape(eff_title) +
+                      "\",\"project_name\":\"" + JsonEscape(proj_name) +
+                      "\",\"project_path\":\"" + JsonEscape(proj_path) +
+                      "\",\"can_reply_remotely\":" +
+                      (pending_a.can_reply_remotely ? "true" : "false") +
+                      ",\"data\":" + pending_a.data_json + "}",
+                  true, true);
+        continue;
+      }
+
+      auto pending_q = DetectPendingToolQuestion(s.tool_id, s.session_id);
+      if (pending_q.found && pending_q.data_json != watch_last_question_[k]) {
+        watch_last_question_[k] = pending_q.data_json;
+        SendReply(owner_user_id_, "question.request",
+                  "{\"session_id\":\"" + JsonEscape(client_sid) +
+                      "\",\"tool\":\"" + JsonEscape(s.tool_id) +
+                      "\",\"runtime_session_id\":\"" + JsonEscape(s.session_id) +
+                      "\",\"title\":\"" + JsonEscape(eff_title) +
+                      "\",\"project_name\":\"" + JsonEscape(proj_name) +
+                      "\",\"project_path\":\"" + JsonEscape(proj_path) +
+                      "\",\"can_reply_remotely\":" +
+                      (pending_q.can_reply_remotely ? "true" : "false") +
+                      ",\"data\":" + pending_q.data_json + "}",
+                  true, true);
+        continue;
+      }
+    }
+
+    // 2. Check for new assistant reply on desktop
+    auto msgs = ReadToolSession(s.tool_id, s.session_id, 4);
+    std::string latest_assistant;
+    for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) {
+      if (it->role == "assistant" && !it->text.empty()) {
+        latest_assistant = it->text;
+        break;
+      }
+    }
+    if (!latest_assistant.empty()) {
+      std::string reply_sig =
+          std::to_string(std::hash<std::string>{}(latest_assistant)) + ":" +
+          std::to_string(latest_assistant.size());
+      if (reply_sig != watch_last_reply_[k]) {
+        watch_last_reply_[k] = reply_sig;
+        SendReply(owner_user_id_, "session.notify",
+                  "{\"session_id\":\"" + JsonEscape(client_sid) +
+                      "\",\"tool_id\":\"" + JsonEscape(s.tool_id) +
+                      "\",\"runtime_session_id\":\"" + JsonEscape(s.session_id) +
+                      "\",\"title\":\"" + JsonEscape(eff_title) +
+                      "\",\"project_name\":\"" + JsonEscape(proj_name) +
+                      "\",\"project_path\":\"" + JsonEscape(proj_path) +
+                      "\",\"updated_at\":\"" + JsonEscape(s.updated_at) +
+                      "\",\"markdown\":\"" + JsonEscape(latest_assistant) + "\"}",
+                  true, true);
+      }
+    }
+  }
+}
+
+}  // namespace agent_pocket

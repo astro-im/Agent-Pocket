@@ -165,17 +165,41 @@ std::string ShellQuote(const std::string& s) {
 #endif
 }
 
-std::string ExtractJsonStringField(const std::string& json, const std::string& key) {
+namespace {
+size_t FindJsonKeyValueStart(const std::string& json, const std::string& key) {
   std::string needle = "\"" + key + "\"";
-  size_t pos = json.find(needle);
-  if (pos == std::string::npos) return "";
-  pos = json.find(':', pos + needle.size());
-  if (pos == std::string::npos) return "";
-  ++pos;
-  while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\n' || json[pos] == '\r')) {
-    ++pos;
+  size_t search_from = 0;
+  while (search_from < json.size()) {
+    size_t pos = json.find(needle, search_from);
+    if (pos == std::string::npos) return std::string::npos;
+    size_t bs = 0;
+    for (size_t k = pos; k > 0 && json[k - 1] == '\\'; --k) ++bs;
+    if ((bs % 2) != 0) {
+      search_from = pos + 1;
+      continue;
+    }
+    size_t after = pos + needle.size();
+    while (after < json.size() &&
+           (json[after] == ' ' || json[after] == '\t' || json[after] == '\n' || json[after] == '\r')) {
+      ++after;
+    }
+    if (after < json.size() && json[after] == ':') {
+      ++after;
+      while (after < json.size() &&
+             (json[after] == ' ' || json[after] == '\t' || json[after] == '\n' || json[after] == '\r')) {
+        ++after;
+      }
+      return after;
+    }
+    search_from = pos + needle.size();
   }
-  if (pos >= json.size() || json[pos] != '"') return "";
+  return std::string::npos;
+}
+}  // namespace
+
+std::string ExtractJsonStringField(const std::string& json, const std::string& key) {
+  size_t pos = FindJsonKeyValueStart(json, key);
+  if (pos == std::string::npos || pos >= json.size() || json[pos] != '"') return "";
   ++pos;
   std::string value;
   while (pos < json.size()) {
@@ -200,15 +224,8 @@ std::string ExtractJsonStringField(const std::string& json, const std::string& k
 }
 
 bool ExtractJsonBoolField(const std::string& json, const std::string& key, bool default_val) {
-  std::string needle = "\"" + key + "\"";
-  size_t pos = json.find(needle);
-  if (pos == std::string::npos) return default_val;
-  pos = json.find(':', pos + needle.size());
-  if (pos == std::string::npos) return default_val;
-  ++pos;
-  while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\n' || json[pos] == '\r')) {
-    ++pos;
-  }
+  size_t pos = FindJsonKeyValueStart(json, key);
+  if (pos == std::string::npos || pos >= json.size()) return default_val;
   if (json.compare(pos, 4, "true") == 0) return true;
   if (json.compare(pos, 5, "false") == 0) return false;
   return default_val;

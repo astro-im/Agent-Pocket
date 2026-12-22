@@ -1,0 +1,653 @@
+part of '../../main.dart';
+
+extension _HomeShellSheets on _HomeShellState {
+  void _openMachineFilterSheet(BuildContext context, PocketController c, _PocketPalette p) {
+    _showAdaptiveSheet(
+      context: context,
+      p: p,
+      maxDialogWidth: 460,
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (!_isPadLayout(ctx)) ...[
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: p.border,
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+              Row(
+                children: [
+                  Text(c.l10n.t('按电脑筛选', 'Filter by Computer'), style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: p.text)),
+                  const Spacer(),
+                  TextButton.icon(
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _showAddMachineDialog(context, c, p);
+                    },
+                    icon: Icon(Icons.add_rounded, size: 16, color: p.accent),
+                    label: Text(c.l10n.t('添加电脑', 'Add Computer'), style: TextStyle(fontSize: 13, color: p.accent)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                tileColor: c.selectedMachineFilter == 'all' ? p.accentSoft : Colors.transparent,
+                leading: Icon(
+                  Icons.devices_rounded,
+                  size: 20,
+                  color: c.selectedMachineFilter == 'all' ? p.accent : p.text2,
+                ),
+                title: Text(
+                  c.l10n.t('全部电脑（${c.machines.length}）', 'All Computers (${c.machines.length})'),
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: c.selectedMachineFilter == 'all' ? FontWeight.w600 : FontWeight.w400,
+                    color: c.selectedMachineFilter == 'all' ? p.accent : p.text,
+                  ),
+                ),
+                trailing: c.selectedMachineFilter == 'all'
+                    ? Icon(Icons.check_rounded, size: 18, color: p.accent)
+                    : null,
+                onTap: () {
+                  Navigator.pop(ctx);
+                  c.setMachineFilter('all');
+                },
+              ),
+              for (final m in c.machines) ...[
+                const SizedBox(height: 4),
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  tileColor: c.selectedMachineFilter == m.nodeUid ? p.accentSoft : Colors.transparent,
+                  leading: Icon(
+                    Icons.laptop_mac_rounded,
+                    size: 20,
+                    color: c.selectedMachineFilter == m.nodeUid ? p.accent : p.text2,
+                  ),
+                  title: Text(
+                    m.hostName,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: c.selectedMachineFilter == m.nodeUid ? FontWeight.w600 : FontWeight.w400,
+                      color: c.selectedMachineFilter == m.nodeUid ? p.accent : p.text,
+                    ),
+                  ),
+                  subtitle: Text(
+                    '端点 ${m.nodeUid}',
+                    style: TextStyle(fontSize: 11.5, color: p.text3),
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (c.selectedMachineFilter == m.nodeUid)
+                        Icon(Icons.check_rounded, size: 18, color: p.accent)
+                      else
+                        Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            color: m.online ? p.success : p.text3,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                      const SizedBox(width: 6),
+                      IconButton(
+                        tooltip: c.l10n.t('移除电脑', 'Remove Computer'),
+                        icon: Icon(Icons.delete_outline_rounded, size: 18, color: p.text3),
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                        onPressed: () async {
+                          final removed = await _confirmRemoveMachineDialog(ctx, c, p, m);
+                          if (removed && ctx.mounted) {
+                            Navigator.pop(ctx);
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    c.setMachineFilter(m.nodeUid);
+                  },
+                ),
+              ],
+            ],
+          ),
+        ),
+        ),
+      ),
+    );
+  }
+
+  void _openNewSessionSheet(
+    BuildContext context,
+    PocketController c,
+    _PocketPalette p, {
+    required bool isWide,
+  }) {
+    String selectedMachineUid = c.pairedNodeUid ?? (c.machines.isNotEmpty ? c.machines.first.nodeUid : '');
+    final readyToolIds = c.tools.where((t) => t.state == 'ready').map((t) => t.id).toList();
+    String selectedTool = readyToolIds.contains('antigravity')
+        ? 'antigravity'
+        : (readyToolIds.isNotEmpty
+            ? readyToolIds.first
+            : (c.tools.isNotEmpty ? c.tools.first.id : 'antigravity'));
+
+    final initialProjects = c.projectsForTool(selectedTool);
+    String selectedProjectId = initialProjects.isNotEmpty ? initialProjects.first.id : '';
+    final cwdCtrl = TextEditingController(
+      text: initialProjects.isNotEmpty
+          ? initialProjects.first.path
+          : '/Users/dylan/workspace/promotion',
+    );
+    bool useNewDir = initialProjects.isEmpty;
+    final promptCtrl = TextEditingController();
+
+    Future<void> pickWorkspace(
+      BuildContext sheetCtx,
+      List<ProjectItem> projects,
+      void Function(void Function()) setSheet,
+    ) async {
+      final picked = await _showWorkspacePickerSheet(
+        sheetCtx,
+        projects: projects,
+        currentProjectId: selectedProjectId,
+        toolName: _toolDisplayName(selectedTool),
+        p: p,
+      );
+      if (picked != null) {
+        setSheet(() {
+          useNewDir = false;
+          selectedProjectId = picked.id;
+          cwdCtrl.text = picked.path;
+        });
+      }
+    }
+
+    _showAdaptiveSheet(
+      context: context,
+      p: p,
+      maxDialogWidth: 580,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) {
+          final toolProjects = c.projectsForTool(selectedTool);
+          final padDialog = _isPadLayout(ctx);
+          return Padding(
+            padding: EdgeInsets.fromLTRB(
+              padDialog ? 24 : 20,
+              padDialog ? 20 : 14,
+              padDialog ? 24 : 20,
+              (padDialog ? 24 : MediaQuery.of(ctx).viewInsets.bottom + 24),
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (!padDialog) ...[
+                    Center(
+                      child: Container(
+                        width: 36,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: p.border,
+                          borderRadius: BorderRadius.circular(99),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                  ],
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          c.l10n.t('新建会话', 'New Session'),
+                          style: TextStyle(fontSize: padDialog ? 18 : 17, fontWeight: FontWeight.w600, color: p.text),
+                        ),
+                      ),
+                      if (padDialog)
+                        IconButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          icon: Icon(Icons.close_rounded, size: 20, color: p.text2),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+
+                  // 1. 选择电脑 (Machine selector matching Demo)
+                  Text(
+                    c.l10n.t('1. 选择电脑（${c.machines.length}）', '1. Select Computer (${c.machines.length})'),
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: p.text2),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ...c.machines.map((m) {
+                        final selected = selectedMachineUid == m.nodeUid;
+                        return GestureDetector(
+                          onTap: () {
+                            setSheet(() => selectedMachineUid = m.nodeUid);
+                            if (m.nodeUid != c.pairedNodeUid) {
+                              c.selectMachine(m.nodeUid);
+                            }
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: selected ? p.accentSoft : p.surface2,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: selected ? p.accent : p.border),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.laptop_mac_rounded,
+                                  size: 14,
+                                  color: selected ? p.accent : p.text2,
+                                ),
+                                const SizedBox(width: 6),
+                                Container(
+                                  width: 6,
+                                  height: 6,
+                                  decoration: BoxDecoration(
+                                    color: m.online ? p.success : p.text3,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  m.hostName,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                                    color: selected ? p.accent : p.text,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      }),
+                      GestureDetector(
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _showAddMachineDialog(context, c, p);
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: p.surface,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: p.border),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.add_rounded, size: 14, color: p.text2),
+                              const SizedBox(width: 4),
+                              Text('添加电脑', style: TextStyle(fontSize: 12.5, color: p.text2)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+
+                  // 2. 选择工具
+                  Text(c.l10n.t('2. 选择工具', '2. Select Tool'), style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: p.text2)),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: (() {
+                      const fallbackIds = [
+                        'antigravity',
+                        'dsh',
+                        'codex',
+                        'cursor',
+                        'workbuddy',
+                        'qwen',
+                      ];
+                      if (c.tools.isEmpty) return fallbackIds;
+                      final installed = c.tools
+                          .where((t) => t.state != 'not_installed' || t.id == selectedTool)
+                          .map((t) => t.id)
+                          .toList();
+                      return installed.isNotEmpty
+                          ? installed
+                          : c.tools.map((t) => t.id).toList();
+                    })().map((id) {
+                      final match = c.tools.where((t) => t.id == id);
+                      final toolInfo = match.isNotEmpty ? match.first : null;
+                      final ready = toolInfo != null && toolInfo.state == 'ready';
+                      final notRunning = toolInfo != null && toolInfo.state == 'not_running';
+                      final selected = selectedTool == id;
+                      return GestureDetector(
+                        onTap: () {
+                          setSheet(() {
+                            selectedTool = id;
+                            final nextProjects = c.projectsForTool(id);
+                            if (nextProjects.isNotEmpty) {
+                              useNewDir = false;
+                              selectedProjectId = nextProjects.first.id;
+                              cwdCtrl.text = nextProjects.first.path;
+                            } else {
+                              useNewDir = true;
+                              selectedProjectId = '';
+                            }
+                          });
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: selected ? p.accentSoft : p.surface2,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: selected ? p.accent : p.border),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              _ToolAvatar(
+                                toolId: id,
+                                size: 20,
+                                p: p,
+                                status: ready
+                                    ? _ToolStatusKind.ready
+                                    : (notRunning
+                                        ? _ToolStatusKind.notRunning
+                                        : _ToolStatusKind.needsSetup),
+                                showStatusDot: true,
+                                dimmed: !ready,
+                              ),
+                              const SizedBox(width: 7),
+                              Text(
+                                _toolDisplayName(id),
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                                  color: selected ? p.accent : p.text,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                  if (c.tools.any((t) => t.id == selectedTool && t.state != 'ready')) ...[
+                    const SizedBox(height: 10),
+                    _ToolSetupCard(
+                      tool: c.tools.firstWhere((t) => t.id == selectedTool),
+                      p: p,
+                      compact: true,
+                      launching: c.isLaunchingTool(selectedTool),
+                      onLaunch: () => c.launchTool(selectedTool),
+                      loggingIn: c.isLoggingInTool(selectedTool),
+                      onLogin: () => c.loginTool(selectedTool),
+                      onRecheck: () => c.syncNode(),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Text(
+                        c.l10n.t('3. 工区与工作目录', '3. Workspace & Directory'),
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: p.text2),
+                      ),
+                      const Spacer(),
+                      Container(
+                        padding: const EdgeInsets.all(2),
+                        decoration: BoxDecoration(
+                          color: p.surface2,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: p.border),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            GestureDetector(
+                              onTap: toolProjects.isEmpty
+                                  ? null
+                                  : () => setSheet(() {
+                                        useNewDir = false;
+                                        if (selectedProjectId.isEmpty && toolProjects.isNotEmpty) {
+                                          selectedProjectId = toolProjects.first.id;
+                                          cwdCtrl.text = toolProjects.first.path;
+                                        }
+                                      }),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: !useNewDir ? p.surface : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  '复用工区 (${toolProjects.length})',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: !useNewDir ? FontWeight.w600 : FontWeight.w400,
+                                    color: !useNewDir
+                                        ? p.text
+                                        : (toolProjects.isEmpty ? p.text3 : p.text2),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            GestureDetector(
+                              onTap: () => setSheet(() {
+                                useNewDir = true;
+                                selectedProjectId = '';
+                              }),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: useNewDir ? p.surface : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  '新建目录',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: useNewDir ? FontWeight.w600 : FontWeight.w400,
+                                    color: useNewDir ? p.text : p.text2,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  if (!useNewDir && toolProjects.isNotEmpty) ...[
+                    Builder(builder: (_) {
+                      final cur = toolProjects.firstWhere(
+                        (e) => e.id == selectedProjectId,
+                        orElse: () => toolProjects.first,
+                      );
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(11),
+                        onTap: () => pickWorkspace(ctx, toolProjects, setSheet),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                          decoration: BoxDecoration(
+                            color: p.surface2,
+                            borderRadius: BorderRadius.circular(11),
+                            border: Border.all(color: p.border),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.folder_outlined, size: 18, color: p.accent),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      cur.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: p.text,
+                                      ),
+                                    ),
+                                    if (cur.path.isNotEmpty) ...[
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        cur.path,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontFamily: 'Menlo',
+                                          color: p.text3,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text('切换', style: TextStyle(fontSize: 12, color: p.accent)),
+                              Icon(Icons.chevron_right_rounded, size: 18, color: p.accent),
+                            ],
+                          ),
+                        ),
+                      );
+                    }),
+                  ] else ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: cwdCtrl,
+                            style: TextStyle(fontSize: 12.5, fontFamily: 'Menlo', color: p.text),
+                            decoration: InputDecoration(
+                              labelText: '工作目录路径（支持 Mac / Windows）',
+                              hintText: '/Users/... 或 C:\\Users\\...',
+                              labelStyle: TextStyle(color: p.text2, fontSize: 12),
+                              hintStyle: TextStyle(color: p.text3, fontSize: 12),
+                              filled: true,
+                              fillColor: p.surface2,
+                              isDense: true,
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                borderSide: BorderSide(color: p.border),
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                borderSide: BorderSide(color: p.accent),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        SizedBox(
+                          height: 44,
+                          child: OutlinedButton.icon(
+                            onPressed: () async {
+                              final pickedPath = await _showRemoteDirectoryPicker(
+                                ctx,
+                                ctrl: c,
+                                machineUid: selectedMachineUid,
+                                initialPath: cwdCtrl.text.trim(),
+                                p: p,
+                              );
+                              if (pickedPath != null && pickedPath.isNotEmpty) {
+                                setSheet(() {
+                                  cwdCtrl.text = pickedPath;
+                                });
+                              }
+                            },
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: p.accent,
+                              side: BorderSide(color: p.accent.withValues(alpha: 0.5)),
+                              padding: const EdgeInsets.symmetric(horizontal: 11),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            icon: const Icon(Icons.folder_open_rounded, size: 16),
+                            label: const Text('浏览', style: TextStyle(fontSize: 12.5)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: promptCtrl,
+                    maxLines: 3,
+                    minLines: 2,
+                    style: TextStyle(fontSize: 14, color: p.text),
+                    decoration: InputDecoration(
+                      labelText: c.l10n.t('首条任务', 'First Prompt'),
+                      hintText: c.l10n.t('例如：帮我看一下当前分支改动并总结', 'e.g. Review my current branch changes and summarize'),
+                      labelStyle: TextStyle(color: p.text2, fontSize: 13),
+                      hintStyle: TextStyle(color: p.text3, fontSize: 13),
+                      filled: true,
+                      fillColor: p.surface2,
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide(color: p.border),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide(color: p.accent),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  _BrandPrimaryButton(
+                    p: p,
+                    onPressed: () async {
+                      if (promptCtrl.text.trim().isEmpty) return;
+                      Navigator.pop(ctx);
+                      final sess = await c.createSession(
+                        toolId: selectedTool,
+                        projectId: selectedProjectId,
+                        cwd: cwdCtrl.text.trim(),
+                        prompt: promptCtrl.text.trim(),
+                        machineUid: selectedMachineUid,
+                      );
+                      if (sess != null && context.mounted && !isWide) {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(builder: (_) => _SessionDetailPage(ctrl: c)),
+                        );
+                      }
+                    },
+                    child: Text(c.l10n.t('开始会话', 'Start Session')),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}

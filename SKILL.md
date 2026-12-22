@@ -7,16 +7,17 @@ description: 在本机安装、体检并启动 Agent-Pocket C++ Connector（直�
 
 > **Agent 单次授权规则**：安装时只执行下方对应当前系统的**一条**命令，不要 `git clone`、不要额外探测环境、不要拆成多条命令；脚本会自动下载预编译单包、配置插件、后台启动并直接打印配对码后退出。
 
-## 一键安装并启动（推荐，预编译单包，5–10 秒）
+## 一键安装并启动（推荐，国内 OSS 极速源 + GitHub 双源容灾，5–10 秒）
 
 - **Windows (PowerShell)**：
   ```powershell
-  irm https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.ps1 | iex
+  irm https://agent-pocket-9h6wm4-public-bj.oss-cn-beijing.aliyuncs.com/releases/install.ps1 | iex
   ```
 - **macOS / Linux**：
   ```bash
-  curl -fsSL https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.sh | bash -s -- --up
+  curl -fsSL https://agent-pocket-9h6wm4-public-bj.oss-cn-beijing.aliyuncs.com/releases/install.sh | bash -s -- --up
   ```
+*(若 OSS 不可达，可替换为 `https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.ps1` 或 `install.sh`)*
 
 ## 源码构建（仅开发环境）
 

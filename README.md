@@ -2,7 +2,16 @@
 
 > **把手机变成你电脑上 Agent 的遥控器。**
 >
-> 独立立项项目（与 Astro 解耦；Astro 仅作为底层可靠消息中转基础能力）。
+> 独立立项项目，底层实时消息与可靠中转能力由 **AstroIM** 提供技术支持（零自建业务服务器，与 AstroIM 主业务解耦）。
+
+## 技术支持（Powered by AstroIM）
+
+Agent-Pocket 的跨设备实时通信与可靠消息中转层由 **[AstroIM](https://github.com/astro-im)** 提供底层技术支持，使整个项目无需自建任何业务服务器即可实现手机/iPad 与电脑端的低延迟安全互联：
+
+- **双端统一通信内核（`im_net_sdk`）**：电脑端（C++ 原生链接 C ABI）与手机 / iPad 端（Flutter Dart FFI + XCFramework）共用同一颗 C++ Core SDK，全量信令统一走 `CUSTOM` JSON 信封协议。
+- **高可靠中转与断线零丢包**：依托 AstroIM 独立 `app_id` 租户隔离、长连接实时投递、离线消息持久化及基于游标的消息补拉（`pull_messages`），保障任务流、权限审批与远程解绑等关键消息不丢不重。
+- **天然多端同步**：iPhone / iPad 登录同一 AstroIM 账号即共用同一个 `owner_user_id`，天然具备多端在线同步与历史消息漫游能力。
+- **零业务语义与本地隐私隔离**：AstroIM 仅作为纯消息中转通道，不解析 Agent-Pocket 业务信封，也不存储用户的代码、工区或本地会话数据；配对码校验与 Ed25519 公钥锁主验签均在本地完成。
 
 ## 仓库目录
 
@@ -18,16 +27,18 @@
   - [08-系统架构设计.md](docs/08-系统架构设计.md)
 - `prototype/`：静态 HTML 交互高保真原型（手机 + iPad 双布局）
 
-## 一键安装（预编译单包 · 5–10 秒 · 单次授权）
+## 一键安装（预编译单包 · 国内 OSS 极速源 + GitHub 双源容灾 · 单次授权）
 
 - **Windows (PowerShell，免管理员 / 免编译)**：
   ```powershell
-  irm https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.ps1 | iex
+  irm https://agent-pocket-9h6wm4-public-bj.oss-cn-beijing.aliyuncs.com/releases/install.ps1 | iex
   ```
+  *(海外 GitHub 备用源：`irm https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.ps1 | iex`)*
 - **macOS / Linux**：
   ```bash
-  curl -fsSL https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.sh | bash -s -- --up
+  curl -fsSL https://agent-pocket-9h6wm4-public-bj.oss-cn-beijing.aliyuncs.com/releases/install.sh | bash -s -- --up
   ```
+  *(海外 GitHub 备用源：`curl -fsSL https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.sh | bash -s -- --up`)*
 
 ## AI 安装指引（Agent 请按此执行）
 

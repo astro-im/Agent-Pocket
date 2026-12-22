@@ -1,0 +1,454 @@
+part of '../src/pocket_controller.dart';
+
+extension PocketSessionActionsExtension on PocketController {
+  Future<void> _requestSessionHistory(PocketSession sess, {required bool showLoading}) async {
+    final targetNodeUid = sess.machineUid.isNotEmpty ? sess.machineUid : (pairedNodeUid ?? '');
+    if (!relayReady || targetNodeUid.isEmpty || sess.runtimeSessionId.isEmpty) return;
+    _historyTimers.remove(sess.localId)?.cancel();
+    if (showLoading) {
+      sess.loadingHistory = true;
+      _emitChange();
+      _historyTimers[sess.localId] = Timer(const Duration(seconds: 12), () {
+        _historyTimers.remove(sess.localId);
+        if (!sess.loadingHistory) return;
+        sess.loadingHistory = false;
+        if (relayReady && isPaired) {
+          statusBanner = '电脑暂未响应历史消息，请确认电脑端连接器已在线';
+        }
+        _emitChange();
+      });
+    }
+    try {
+      await _sdk.sendCustom(
+        toUid: targetNodeUid,
+        envelope: {
+          'v': 1,
+          'kind': 'session.read',
+          'id': 'read_${DateTime.now().millisecondsSinceEpoch}',
+          'session_id': sess.localId,
+          'tool': sess.toolId,
+          'runtime_session_id': sess.runtimeSessionId,
+        },
+      );
+    } catch (_) {
+      _historyTimers.remove(sess.localId)?.cancel();
+      if (sess.loadingHistory) {
+        sess.loadingHistory = false;
+        _emitChange();
+      }
+    }
+  }
+
+  Future<void> openSession(PocketSession sess, {bool forceRefresh = false}) async {
+    activeSession = sess;
+    sess.unreadCount = 0;
+    _emitChange();
+    _scheduleSaveWorkspaceCache();
+    final hasLocalStreaming = sess.messages.any((m) => m.streaming);
+    if (relayReady &&
+        sess.runtimeSessionId.isNotEmpty &&
+        isPaired &&
+        (forceRefresh || !hasLocalStreaming)) {
+      await _requestSessionHistory(sess, showLoading: forceRefresh || sess.messages.isEmpty);
+    }
+  }
+
+  PocketSession? _findSessionExact(Map<String, dynamic> payload) {
+    final sid = (payload['session_id'] ?? '').toString();
+    final rsid = (payload['runtime_session_id'] ?? '').toString();
+    if (sid.isNotEmpty) {
+      for (final s in sessions) {
+        if (s.localId == sid) return s;
+      }
+    }
+    if (rsid.isNotEmpty) {
+      for (final s in sessions) {
+        if (s.runtimeSessionId == rsid) return s;
+      }
+    }
+    return null;
+  }
+
+  PocketSession? _findSession(Map<String, dynamic> payload) {
+    return _findSessionExact(payload) ?? activeSession;
+  }
+
+  Future<PocketSession?> createSession({
+    required String toolId,
+    required String cwd,
+    required String prompt,
+    String projectId = '',
+    String? machineUid,
+  }) async {
+    final targetNodeUid = (machineUid != null && machineUid.isNotEmpty) ? machineUid : pairedNodeUid;
+    if (targetNodeUid == null || targetNodeUid.isEmpty) return null;
+    if (targetNodeUid != pairedNodeUid) {
+      await selectMachine(targetNodeUid);
+    }
+    final projName = cwd.isNotEmpty
+        ? cwd.split(RegExp(r'[/\\]')).where((e) => e.isNotEmpty).last
+        : toolId;
+    final hostLabel = machines
+        .where((m) => m.nodeUid == targetNodeUid)
+        .map((m) => m.hostName)
+        .firstOrNull ?? (pairedHostName ?? targetNodeUid);
+    final sess = PocketSession(
+      localId: 's_${DateTime.now().millisecondsSinceEpoch}',
+      machineUid: targetNodeUid,
+      machineName: hostLabel,
+      toolId: toolId,
+      projectName: projName,
+      cwd: cwd,
+      title: prompt.length > 24 ? '${prompt.substring(0, 24)}...' : prompt,
+      updatedAt: '刚刚',
+      messages: [ChatEntry(kind: MessageKind.user, text: prompt)],
+      running: true,
+    );
+    sessions.insert(0, sess);
+    activeSession = sess;
+    _scheduleSaveWorkspaceCache(immediate: true);
+    _emitChange();
+
+    await _sdk.sendCustom(
+      toUid: targetNodeUid,
+      envelope: {
+        'v': 1,
+        'kind': 'session.create',
+        'id': 'create_${DateTime.now().millisecondsSinceEpoch}',
+        'session_id': sess.localId,
+        'tool': toolId,
+        'project_id': projectId,
+        'cwd': cwd,
+        'prompt': prompt,
+      },
+    );
+    return sess;
+  }
+
+  Future<void> replyToQuestion(
+    ChatEntry entry,
+    String answer, {
+    List<String>? selectedOptions,
+  }) async {
+    final sess = activeSession;
+    final cleanAnswer = answer.trim();
+    if (!isPaired ||
+        sess == null ||
+        !entry.canReplyRemotely ||
+        entry.selectedOption != null ||
+        cleanAnswer.isEmpty) {
+      return;
+    }
+    entry.selectedOption = cleanAnswer;
+    if (selectedOptions != null && selectedOptions.isNotEmpty) {
+      entry.selectedOptions = List<String>.from(selectedOptions);
+    } else {
+      entry.selectedOptions = [cleanAnswer];
+    }
+    final stillPending = sess.messages.any(
+      (m) =>
+          (m.kind == MessageKind.question && m.selectedOption == null) ||
+          (m.kind == MessageKind.approval && m.approvalDecision == null),
+    );
+    sess.needsAttention = stillPending;
+    _scheduleSaveWorkspaceCache(immediate: true);
+    _emitChange();
+    await sendInActiveSession(cleanAnswer);
+  }
+
+  Future<void> submitApprovalDecision(
+    ChatEntry entry,
+    String decision, {
+    String reason = '',
+  }) async {
+    final sess = activeSession;
+    if (!isPaired || sess == null || entry.approvalDecision != null) return;
+    if (entry.approvalId.isEmpty) return;
+    entry.approvalDecision = decision;
+    final stillPending = sess.messages.any(
+      (m) =>
+          (m.kind == MessageKind.question && m.selectedOption == null) ||
+          (m.kind == MessageKind.approval && m.approvalDecision == null),
+    );
+    sess.needsAttention = stillPending;
+    if (decision == 'allow_once' || decision == 'allow_session') {
+      sess.running = true;
+    } else if (decision == 'abort') {
+      sess.running = false;
+    }
+    _scheduleSaveWorkspaceCache(immediate: true);
+    _emitChange();
+
+    final envId = 'apr_dec_${DateTime.now().millisecondsSinceEpoch}';
+    try {
+      await _sdk.sendCustom(
+        toUid: pairedNodeUid!,
+        envelope: {
+          'v': 1,
+          'kind': 'approval.decision',
+          'id': envId,
+          'session_id': sess.localId,
+          'tool': sess.toolId,
+          'runtime_session_id': sess.runtimeSessionId,
+          'approval_id': entry.approvalId,
+          'decision': decision,
+          if (reason.trim().isNotEmpty) 'reason': reason.trim(),
+        },
+      );
+    } catch (e) {
+      entry.approvalDecision = null;
+      sess.needsAttention = true;
+      sess.running = false;
+      _scheduleSaveWorkspaceCache(immediate: true);
+      sess.messages.add(ChatEntry(
+        kind: MessageKind.error,
+        text: '发送审批决定失败（可重新操作）: $e',
+      ));
+      _emitChange();
+    }
+  }
+
+  Future<void> sendInActiveSession(String text) async {
+    final sess = activeSession;
+    if (!isPaired || sess == null || text.trim().isEmpty) return;
+    final clean = text.trim();
+
+    final envId = '${clean.startsWith('/run ') ? 'cli' : (sess.runtimeSessionId.isEmpty ? 'create' : 'submit')}_${DateTime.now().millisecondsSinceEpoch}';
+    if (clean.startsWith('/run ')) {
+      final cmd = clean.substring(5).trim();
+      final entry = ChatEntry(
+        kind: MessageKind.cli,
+        text: '\$ $cmd',
+        clientNonce: envId,
+        status: 1,
+      );
+      sess.messages.add(entry);
+      sess.running = true;
+      _scheduleSaveWorkspaceCache(immediate: true);
+      _emitChange();
+      try {
+        await _sdk.sendCustom(
+          toUid: pairedNodeUid!,
+          envelope: {
+            'v': 1,
+            'kind': 'cli.exec',
+            'id': envId,
+            'session_id': sess.localId,
+            'cwd': sess.cwd,
+            'cmd': cmd,
+          },
+        );
+        if (entry.status == 1) entry.status = 2;
+      } catch (_) {
+        entry.status = 3;
+        sess.running = false;
+      }
+      _scheduleSaveWorkspaceCache(immediate: true);
+      _emitChange();
+      return;
+    }
+
+    final entry = ChatEntry(
+      kind: MessageKind.user,
+      text: clean,
+      clientNonce: envId,
+      status: 1,
+    );
+    sess.messages.add(entry);
+    sess.running = true;
+    _scheduleSaveWorkspaceCache(immediate: true);
+    _emitChange();
+
+    try {
+      if (sess.runtimeSessionId.isEmpty) {
+        await _sdk.sendCustom(
+          toUid: pairedNodeUid!,
+          envelope: {
+            'v': 1,
+            'kind': 'session.create',
+            'id': envId,
+            'session_id': sess.localId,
+            'tool': sess.toolId,
+            'cwd': sess.cwd,
+            'prompt': clean,
+          },
+        );
+      } else {
+        await _sdk.sendCustom(
+          toUid: pairedNodeUid!,
+          envelope: {
+            'v': 1,
+            'kind': 'task.submit',
+            'id': envId,
+            'session_id': sess.localId,
+            'tool': sess.toolId,
+            'runtime_session_id': sess.runtimeSessionId,
+            'cwd': sess.cwd,
+            'prompt': clean,
+          },
+        );
+      }
+      if (entry.status == 1) entry.status = 2;
+    } catch (_) {
+      entry.status = 3;
+      sess.running = false;
+    }
+    _scheduleSaveWorkspaceCache(immediate: true);
+    _emitChange();
+  }
+
+  /// Cancels an in-flight outgoing message via `im_sdk_message_cancel_send`.
+  void cancelSendingMessage(PocketSession sess, ChatEntry entry) {
+    if (entry.status != 0 && entry.status != 1) return;
+    if (entry.clientNonce.isNotEmpty) {
+      _sdk.cancelSend(entry.clientNonce);
+    }
+    entry.status = 4; // cancelled
+    sess.running = false;
+    _scheduleSaveWorkspaceCache(immediate: true);
+    _emitChange();
+  }
+
+  /// Resends a failed/cancelled outgoing message using IM SDK `resend` (or fallback re-send).
+  Future<void> resendFailedMessage(PocketSession sess, ChatEntry entry) async {
+    if (!isPaired || (entry.status != 3 && entry.status != 4)) return;
+    entry.status = 1;
+    sess.running = true;
+    _emitChange();
+    final targetId = entry.messageId.isNotEmpty ? entry.messageId : entry.clientNonce;
+    try {
+      if (targetId.isNotEmpty) {
+        await _sdk.resendMessage(targetId);
+        entry.status = 2;
+        _scheduleSaveWorkspaceCache(immediate: true);
+        _emitChange();
+        return;
+      }
+    } catch (_) {
+      // Fallback: re-submit envelope via sendCustom if local outbox row wasn't indexed by id.
+    }
+    try {
+      final envId = entry.clientNonce.isNotEmpty
+          ? entry.clientNonce
+          : 'resend_${DateTime.now().millisecondsSinceEpoch}';
+      entry.clientNonce = envId;
+      await _sdk.sendCustom(
+        toUid: pairedNodeUid!,
+        envelope: sess.runtimeSessionId.isEmpty
+            ? {
+                'v': 1,
+                'kind': 'session.create',
+                'id': envId,
+                'session_id': sess.localId,
+                'tool': sess.toolId,
+                'cwd': sess.cwd,
+                'prompt': entry.text,
+              }
+            : {
+                'v': 1,
+                'kind': 'task.submit',
+                'id': envId,
+                'session_id': sess.localId,
+                'tool': sess.toolId,
+                'runtime_session_id': sess.runtimeSessionId,
+                'cwd': sess.cwd,
+                'prompt': entry.text,
+              },
+      );
+      entry.status = 2;
+    } catch (_) {
+      entry.status = 3;
+      sess.running = false;
+    }
+    _scheduleSaveWorkspaceCache(immediate: true);
+    _emitChange();
+  }
+
+  /// Recalls a message via IM SDK `im_sdk_message_recall`.
+  Future<void> recallChatMessage(PocketSession sess, ChatEntry entry) async {
+    if (entry.recalled) return;
+    if (entry.messageId.isNotEmpty && relayReady) {
+      try {
+        await _sdk.recallMessage(entry.messageId);
+      } catch (_) {}
+    }
+    entry.recalled = true;
+    entry.text = l10n.t('已撤回一条消息', 'Message recalled');
+    _scheduleSaveWorkspaceCache(immediate: true);
+    _emitChange();
+  }
+
+  /// Deletes a message via IM SDK `im_sdk_message_delete_message` and updates local view.
+  Future<void> deleteChatMessage(PocketSession sess, ChatEntry entry) async {
+    if (entry.messageId.isNotEmpty && relayReady) {
+      try {
+        await _sdk.deleteMessage(entry.messageId);
+      } catch (_) {}
+    }
+    sess.messages.remove(entry);
+    _scheduleSaveWorkspaceCache(immediate: true);
+    _emitChange();
+  }
+
+  /// Edits a sent message via IM SDK `im_sdk_message_edit_message`.
+  Future<void> editChatMessage(
+    PocketSession sess,
+    ChatEntry entry,
+    String newText,
+  ) async {
+    final clean = newText.trim();
+    if (clean.isEmpty || clean == entry.text) return;
+    if (entry.messageId.isNotEmpty && relayReady) {
+      try {
+        await _sdk.editMessage(entry.messageId, clean);
+      } catch (_) {}
+    }
+    entry.text = clean;
+    entry.edited = true;
+    _scheduleSaveWorkspaceCache(immediate: true);
+    _emitChange();
+  }
+
+  Future<void> renameSession(PocketSession sess, String newTitle) async {
+    final clean = newTitle.trim();
+    if (clean.isEmpty) return;
+    sess.title = clean;
+    _scheduleSaveWorkspaceCache(immediate: true);
+    _emitChange();
+    if (!isPaired || sess.runtimeSessionId.isEmpty) return;
+    await _sdk.sendCustom(
+      toUid: pairedNodeUid!,
+      envelope: {
+        'v': 1,
+        'kind': 'session.update',
+        'id': 'upd_${DateTime.now().millisecondsSinceEpoch}',
+        'session_id': sess.localId,
+        'tool': sess.toolId,
+        'runtime_session_id': sess.runtimeSessionId,
+        'title': clean,
+      },
+    );
+  }
+
+  Future<void> deleteSession(PocketSession sess) async {
+    sessions.remove(sess);
+    if (activeSession?.localId == sess.localId) {
+      activeSession = null;
+    }
+    _scheduleSaveWorkspaceCache(immediate: true);
+    _emitChange();
+    if (!isPaired || sess.runtimeSessionId.isEmpty) return;
+    await _sdk.sendCustom(
+      toUid: pairedNodeUid!,
+      envelope: {
+        'v': 1,
+        'kind': 'session.delete',
+        'id': 'del_${DateTime.now().millisecondsSinceEpoch}',
+        'session_id': sess.localId,
+        'tool': sess.toolId,
+        'runtime_session_id': sess.runtimeSessionId,
+      },
+    );
+  }
+
+}

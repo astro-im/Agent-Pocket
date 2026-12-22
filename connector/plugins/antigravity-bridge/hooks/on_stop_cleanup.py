@@ -22,7 +22,12 @@ def main() -> int:
     if not cid:
         return 0
 
-    for p in (SESSIONS_DIR / f"{cid}.active", PENDING_DIR / f"{cid}.question.json"):
+    for p in (
+        SESSIONS_DIR / f"{cid}.active",
+        SESSIONS_DIR / f"{cid}.allow_session",
+        PENDING_DIR / f"{cid}.question.json",
+        PENDING_DIR / f"{cid}.approval.json",
+    ):
         try:
             if p.exists():
                 p.unlink()

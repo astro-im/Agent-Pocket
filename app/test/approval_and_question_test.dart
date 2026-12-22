@@ -1,0 +1,486 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:agent_pocket_app/src/im_sdk_ffi.dart';
+import 'package:agent_pocket_app/src/pocket_controller.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _FakeRelaySdk implements ImRelaySdk {
+  final StreamController<CustomMessageEvent> _incoming =
+      StreamController<CustomMessageEvent>.broadcast();
+  final StreamController<ConnectionSnapshot> _conn =
+      StreamController<ConnectionSnapshot>.broadcast();
+
+  final List<Map<String, dynamic>> sentEnvelopes = [];
+  String signedInUid = 'u_owner';
+
+  void emitCustom(CustomMessageEvent ev) => _incoming.add(ev);
+
+  @override
+  Stream<CustomMessageEvent> get customMessages => _incoming.stream;
+
+  @override
+  Stream<ConnectionSnapshot> get connectionSnapshots => _conn.stream;
+
+  @override
+  String sdkVersion() => 'test-1.0.0';
+
+  @override
+  Future<void> initialize({
+    required String storageDir,
+    required String appId,
+    required String clientSecret,
+    required String navUrl,
+  }) async {}
+
+  @override
+  Future<void> openUserDb(String userId) async {}
+
+  @override
+  String loggedInUser() => signedInUid;
+
+  @override
+  Future<void> connect() async {}
+
+  @override
+  Future<EnsureConnectionOutcome> ensureConnection({
+    int reason = 0,
+    int timeoutMs = 12000,
+  }) async =>
+      EnsureConnectionOutcome.healthy;
+
+  @override
+  Future<void> logout() async {}
+
+  @override
+  Future<void> disconnect() async {}
+
+  @override
+  Future<void> createUser(String account, String password, String nickname) async {}
+
+  @override
+  Future<AuthSessionResult> signInWithSession(String account, String password) async =>
+      AuthSessionResult(
+        userId: signedInUid,
+        accessToken: 'at',
+        refreshToken: 'rt',
+        expiresAt: DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600,
+      );
+
+  @override
+  Future<AuthSessionResult> authWithToken(String accessToken) async =>
+      AuthSessionResult(
+        userId: signedInUid,
+        accessToken: accessToken,
+        expiresAt: DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600,
+      );
+
+  @override
+  Future<AuthSessionResult> refreshToken(String userId, String refreshToken) async =>
+      AuthSessionResult(
+        userId: userId,
+        accessToken: 'at2',
+        refreshToken: 'rt2',
+        expiresAt: DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600,
+      );
+
+  @override
+  Future<String> signIn(String account, String password) async => signedInUid;
+
+  @override
+  Future<void> allowEveryoneMessages() async {}
+
+  @override
+  Future<void> sendCustom({
+    required String toUid,
+    required Map<String, dynamic> envelope,
+    bool needPersist = true,
+  }) async {
+    sentEnvelopes.add(Map<String, dynamic>.from(envelope));
+  }
+
+  @override
+  bool cancelSend(String clientMsgId) => true;
+
+  @override
+  void cancelOperation(int operationId) {}
+
+  @override
+  Future<void> resendMessage(String messageId) async {}
+
+  @override
+  Future<void> recallMessage(String serverMsgId) async {}
+
+  @override
+  Future<void> deleteMessage(String serverMsgId) async {}
+
+  @override
+  Future<void> editMessage(String originalMsgId, String editedContent) async {}
+
+  @override
+  Future<void> markConversationRead(String conversationId) async {}
+
+  @override
+  Future<List<ConversationRow>> refreshConversations() async => const [];
+
+  @override
+  Future<void> deleteConversation(String conversationId) async {}
+
+  @override
+  void dispose() {
+    _incoming.close();
+    _conn.close();
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late Directory tmpDir;
+  late _FakeRelaySdk sdk;
+  late PocketController ctrl;
+
+  setUp(() async {
+    final futureExp = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 7200;
+    SharedPreferences.setMockInitialValues({
+      'phone_account': 'owner',
+      'phone_password': 'secret',
+      'phone_uid': 'u_owner',
+      'im_access_token': 'at_cached',
+      'im_refresh_token': 'rt_cached',
+      'im_token_expires_at': futureExp,
+      'im_allow_everyone_done_u_owner': true,
+      'paired_machines_u_owner': jsonEncode([
+        {'node_uid': 'node_mac_1', 'host_name': 'MacBook Pro'},
+      ]),
+      'paired_node_uid_u_owner': 'node_mac_1',
+    });
+    tmpDir = await Directory.systemTemp.createTemp('ap_appr_q_test_');
+    sdk = _FakeRelaySdk();
+    ctrl = PocketController(
+      sdk: sdk,
+      docsDirProvider: () async => tmpDir,
+      clientSecretOverride: 'test_secret',
+    );
+    await ctrl.bootstrap();
+  });
+
+  tearDown(() async {
+    ctrl.dispose();
+    if (await tmpDir.exists()) {
+      try {
+        await tmpDir.delete(recursive: true);
+      } on FileSystemException {
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+        if (await tmpDir.exists()) {
+          await tmpDir.delete(recursive: true);
+        }
+      }
+    }
+  });
+
+  test('approval.request creates approval entry and submitApprovalDecision sends decision', () async {
+    final notices = <PocketNotice>[];
+    final sub = ctrl.notices.listen(notices.add);
+
+    sdk.emitCustom(CustomMessageEvent(
+      messageId: 'msg_test_${DateTime.now().microsecondsSinceEpoch}',
+      conversationId: 'c_node_mac_1',
+      senderUserId: 'node_mac_1',
+      targetId: 'u_owner',
+      serverSeq: 1,
+      isPersistent: true,
+      customData: jsonEncode({
+        'v': 1,
+        'kind': 'approval.request',
+        'payload': {
+          'session_id': 'r_antigravity_conv1',
+          'tool': 'antigravity',
+          'runtime_session_id': 'conv1',
+          'title': '发布前检查',
+          'project_name': 'Agent-Pocket',
+          'project_path': '/Users/dylan/workspace/Agent-Pocket',
+          'can_reply_remotely': true,
+          'data': {
+            'approval_id': 'apr_123',
+            'action_type': 'run_command',
+            'action_title': '运行终端命令',
+            'command': 'rm -rf build/',
+            'cwd': '/Users/dylan/workspace/Agent-Pocket',
+            'risk': 'high',
+            'reason': '清理旧产物',
+            'impact': '将永久删除 build/ 目录',
+            'detail': '{"CommandLine":"rm -rf build/"}',
+            'expires_at_ms': DateTime.now().millisecondsSinceEpoch + 120000,
+          },
+        },
+      }),
+    ));
+
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(ctrl.sessions.length, 1);
+    final sess = ctrl.sessions.first;
+    expect(sess.hasPendingApproval, isTrue);
+    expect(sess.hasUnansweredQuestion, isTrue);
+    expect(sess.messages.length, 1);
+    final apr = sess.messages.first;
+    expect(apr.kind, MessageKind.approval);
+    expect(apr.approvalId, 'apr_123');
+    expect(apr.approvalRisk, 'high');
+    expect(apr.approvalCommand, 'rm -rf build/');
+    expect(notices.length, 1);
+    expect(notices.first.isApproval, isTrue);
+
+    ctrl.openSession(sess);
+    await ctrl.submitApprovalDecision(apr, 'allow_once');
+
+    expect(apr.approvalDecision, 'allow_once');
+    expect(sess.hasPendingApproval, isFalse);
+    expect(
+      sdk.sentEnvelopes.any(
+        (e) =>
+            e['kind'] == 'approval.decision' &&
+            e['approval_id'] == 'apr_123' &&
+            e['decision'] == 'allow_once' &&
+            e['runtime_session_id'] == 'conv1',
+      ),
+      isTrue,
+    );
+
+    await sub.cancel();
+  });
+
+  test('question.request parses Codex title/object options/multi-select and submits answer', () async {
+    sdk.emitCustom(CustomMessageEvent(
+      messageId: 'msg_test_${DateTime.now().microsecondsSinceEpoch}',
+      conversationId: 'c_node_mac_1',
+      senderUserId: 'node_mac_1',
+      targetId: 'u_owner',
+      serverSeq: 1,
+      isPersistent: true,
+      customData: jsonEncode({
+        'v': 1,
+        'kind': 'question.request',
+        'payload': {
+          'session_id': 'r_codex_thread1',
+          'tool': 'codex',
+          'runtime_session_id': 'thread1',
+          'title': 'Codex 任务',
+          'can_reply_remotely': true,
+          'data': {
+            'questions': [
+              {
+                'title': '请选择需要同步更新的模块',
+                'is_multi_select': true,
+                'options': [
+                  {'label': 'Connector', 'description': 'C++ 守护进程'},
+                  {'label': 'Flutter App', 'description': '手机与 iPad 端'},
+                ],
+              },
+            ],
+          },
+        },
+      }),
+    ));
+
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(ctrl.sessions.length, 1);
+    final sess = ctrl.sessions.first;
+    expect(sess.toolId, 'codex');
+    expect(sess.messages.length, 1);
+    final q = sess.messages.first;
+    expect(q.kind, MessageKind.question);
+    expect(q.text, '请选择需要同步更新的模块');
+    expect(q.isMultiSelect, isTrue);
+    expect(q.options, [
+      'Connector — C++ 守护进程',
+      'Flutter App — 手机与 iPad 端',
+    ]);
+
+    ctrl.openSession(sess);
+    await ctrl.replyToQuestion(
+      q,
+      'Connector — C++ 守护进程；Flutter App — 手机与 iPad 端',
+      selectedOptions: q.options,
+    );
+
+    expect(q.selectedOption, 'Connector — C++ 守护进程；Flutter App — 手机与 iPad 端');
+    expect(q.selectedOptions.length, 2);
+    expect(sess.hasUnansweredQuestion, isFalse);
+  });
+
+  test('ChatEntry toJson/fromJson preserves approval and multi-select fields', () {
+    final original = ChatEntry(
+      kind: MessageKind.approval,
+      text: '运行终端命令',
+      approvalId: 'apr_999',
+      approvalActionType: 'run_command',
+      approvalActionTitle: '运行终端命令',
+      approvalCommand: 'npm run build',
+      approvalCwd: '/tmp/proj',
+      approvalRisk: 'medium',
+      approvalReason: '构建验证',
+      approvalImpact: '写入 dist/',
+      approvalDetail: '{"cmd":"npm run build"}',
+      approvalExpiresAtMs: 123456789,
+      approvalDecision: 'allow_session',
+    );
+    final restored = ChatEntry.fromJson(original.toJson());
+    expect(restored.kind, MessageKind.approval);
+    expect(restored.approvalId, 'apr_999');
+    expect(restored.approvalCommand, 'npm run build');
+    expect(restored.approvalRisk, 'medium');
+    expect(restored.approvalDecision, 'allow_session');
+    expect(restored.approvalExpiresAtMs, 123456789);
+  });
+
+  test('openSession fetches history & pending question even when Antigravity session is RUN_STATE_RUNNING', () async {
+    // 1. node.sync reports an Antigravity session paused on ask_question (runState stays RUN_STATE_RUNNING)
+    sdk.emitCustom(CustomMessageEvent(
+      messageId: 'msg_sync_1',
+      conversationId: 'c_node_mac_1',
+      senderUserId: 'node_mac_1',
+      targetId: 'u_owner',
+      serverSeq: 1,
+      isPersistent: false,
+      customData: jsonEncode({
+        'v': 1,
+        'kind': 'node.sync',
+        'payload': {
+          'host': 'MacBook Pro',
+          'tools': const [],
+          'projects': const [],
+          'sessions': [
+            {
+              'tool_id': 'antigravity',
+              'runtime_session_id': '0014f0f5-test',
+              'title': 'Website Message Destination Inquiry',
+              'project_name': 'promotion',
+              'project_path': '/Users/dylan/workspace/promotion',
+              'updated_at': '2026-12-22T07:14:46Z',
+              'status': 'RUN_STATE_RUNNING',
+            },
+          ],
+        },
+      }),
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(ctrl.sessions.length, 1);
+    final sess = ctrl.sessions.first;
+    expect(sess.running, isTrue);
+
+    // 2. Opening the running session MUST still send session.read
+    await ctrl.openSession(sess);
+    expect(
+      sdk.sentEnvelopes.any(
+        (e) =>
+            e['kind'] == 'session.read' &&
+            e['runtime_session_id'] == '0014f0f5-test',
+      ),
+      isTrue,
+    );
+
+    // 3. Even if question.request arrives before session.history (and session is still marked running),
+    // session.history updates messages without dropping the unanswered question card.
+    sdk.emitCustom(CustomMessageEvent(
+      messageId: 'msg_q_1',
+      conversationId: 'c_node_mac_1',
+      senderUserId: 'node_mac_1',
+      targetId: 'u_owner',
+      serverSeq: 2,
+      isPersistent: true,
+      customData: jsonEncode({
+        'v': 1,
+        'kind': 'question.request',
+        'payload': {
+          'session_id': 'r_antigravity_0014f0f5-test',
+          'tool': 'antigravity',
+          'runtime_session_id': '0014f0f5-test',
+          'can_reply_remotely': false,
+          'data': {
+            'questions': [
+              {
+                'question': '新留言实时通知你希望发到哪里？',
+                'is_multi_select': false,
+                'options': ['推送到现有飞书告警群机器人', '飞书 + 邮件'],
+              },
+            ],
+          },
+        },
+      }),
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(sess.hasUnansweredQuestion, isTrue);
+
+    sdk.emitCustom(CustomMessageEvent(
+      messageId: 'msg_hist_1',
+      conversationId: 'c_node_mac_1',
+      senderUserId: 'node_mac_1',
+      targetId: 'u_owner',
+      serverSeq: 3,
+      isPersistent: true,
+      customData: jsonEncode({
+        'v': 1,
+        'kind': 'session.history',
+        'payload': {
+          'session_id': 'r_antigravity_0014f0f5-test',
+          'tool': 'antigravity',
+          'runtime_session_id': '0014f0f5-test',
+          'has_pending_question': true,
+          'has_pending_approval': false,
+          'messages': [
+            {'role': 'user', 'text': 'codepixel.top 也加上'},
+          ],
+        },
+      }),
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(sess.messages.length, 2);
+    expect(sess.messages.first.kind, MessageKind.user);
+    expect(sess.messages.last.kind, MessageKind.question);
+    expect(sess.messages.last.options.length, 2);
+    expect(sess.messages.last.canReplyRemotely, isFalse);
+
+    // Desktop-blocked native questions must NOT trigger any handoff submission from mobile.
+    final beforeSent = sdk.sentEnvelopes.length;
+    await ctrl.replyToQuestion(sess.messages.last, '推送到现有飞书告警群机器人');
+    expect(sess.messages.last.selectedOption, isNull);
+    expect(sdk.sentEnvelopes.length, beforeSent);
+
+    // 4. Once desktop resolves the question, session.history with has_pending_question=false clears it.
+    sdk.emitCustom(CustomMessageEvent(
+      messageId: 'msg_hist_2',
+      conversationId: 'c_node_mac_1',
+      senderUserId: 'node_mac_1',
+      targetId: 'u_owner',
+      serverSeq: 4,
+      isPersistent: true,
+      customData: jsonEncode({
+        'v': 1,
+        'kind': 'session.history',
+        'payload': {
+          'session_id': 'r_antigravity_0014f0f5-test',
+          'tool': 'antigravity',
+          'runtime_session_id': '0014f0f5-test',
+          'has_pending_question': false,
+          'has_pending_approval': false,
+          'messages': [
+            {'role': 'user', 'text': 'codepixel.top 也加上'},
+            {'role': 'assistant', 'text': '已配置完成'},
+          ],
+        },
+      }),
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(sess.hasUnansweredQuestion, isFalse);
+    expect(sess.messages.length, 2);
+    expect(sess.messages.last.kind, MessageKind.assistant);
+  });
+}

@@ -1,16 +1,24 @@
-﻿# Agent-Pocket Connector · Windows 原生一键安装脚本（免编译、免 UAC、单次授权）
-# 用法: irm https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.ps1 | iex
+﻿# Agent-Pocket Connector · Windows 原生一键安装脚本（国内 OSS 极速源优先 + GitHub 双源容灾）
+# 国内推荐: irm https://agent-pocket-9h6wm4-public-bj.oss-cn-beijing.aliyuncs.com/releases/install.ps1 | iex
+# 海外备用: irm https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.ps1 | iex
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $Repo = if ($env:AGENT_POCKET_REPO) { $env:AGENT_POCKET_REPO } else { "astro-im/Agent-Pocket" }
+$OssBaseUrl = if ($env:AGENT_POCKET_OSS_BASE_URL) { $env:AGENT_POCKET_OSS_BASE_URL } else { "https://agent-pocket-9h6wm4-public-bj.oss-cn-beijing.aliyuncs.com/releases" }
 $AssetName = "agent-pocket-windows-x64.zip"
 if ($env:AGENT_POCKET_DOWNLOAD_URL) {
-    $DownloadUrl = $env:AGENT_POCKET_DOWNLOAD_URL
+    $DownloadUrls = @($env:AGENT_POCKET_DOWNLOAD_URL)
 } elseif ($env:AGENT_POCKET_RELEASE_TAG) {
-    $DownloadUrl = "https://github.com/$Repo/releases/download/$($env:AGENT_POCKET_RELEASE_TAG)/$AssetName"
+    $DownloadUrls = @(
+        "$OssBaseUrl/$($env:AGENT_POCKET_RELEASE_TAG)/$AssetName",
+        "https://github.com/$Repo/releases/download/$($env:AGENT_POCKET_RELEASE_TAG)/$AssetName"
+    )
 } else {
-    $DownloadUrl = "https://github.com/$Repo/releases/latest/download/$AssetName"
+    $DownloadUrls = @(
+        "$OssBaseUrl/$AssetName",
+        "https://github.com/$Repo/releases/latest/download/$AssetName"
+    )
 }
 
 $InstallDir = Join-Path $env:LOCALAPPDATA "AgentPocket\bin"
@@ -197,18 +205,23 @@ try {
     $Downloaded = $false
 
     Write-Host "正在下载 Agent-Pocket Windows 预编译单包 ($AssetName)..." -ForegroundColor Cyan
-    for ($attempt = 1; $attempt -le 3; $attempt++) {
-        try {
-            Invoke-WebRequest -Uri $DownloadUrl -OutFile $ZipPath -UseBasicParsing
-            $Downloaded = $true
-            break
-        } catch {
-            if ($attempt -lt 3) {
-                Start-Sleep -Seconds 1
-            } else {
-                Write-Host "⚠ 未能从 Release 下载预编译包 ($DownloadUrl): $($_.Exception.Message)" -ForegroundColor Yellow
+    foreach ($CandUrl in $DownloadUrls) {
+        for ($attempt = 1; $attempt -le 2; $attempt++) {
+            try {
+                Invoke-WebRequest -Uri $CandUrl -OutFile $ZipPath -UseBasicParsing -TimeoutSec 25
+                $Downloaded = $true
+                Write-Host "✓ 下载完成 ($CandUrl)" -ForegroundColor Green
+                break
+            } catch {
+                if ($attempt -lt 2) {
+                    Start-Sleep -Seconds 1
+                }
             }
         }
+        if ($Downloaded) { break }
+    }
+    if (-not $Downloaded) {
+        Write-Host "⚠ 未能从 OSS / GitHub Release 下载预编译包" -ForegroundColor Yellow
     }
 
     if ($Downloaded) {
@@ -240,7 +253,7 @@ try {
         # Fallback: 本地源码目录存在时尝试使用 Ninja/CMake 快速构建
         $LocalConnector = Join-Path (Get-Location) "connector"
         if (-not (Test-Path (Join-Path $LocalConnector "CMakeLists.txt"))) {
-            throw "当前尚未发布 Windows 预编译 Release（$DownloadUrl），且当前目录不是源码仓库。请先在 GitHub Actions 触发 Release 构建后再试。"
+            throw "当前尚未下载到 Windows 预编译 Release，且当前目录不是源码仓库。请检查网络连接后重试。"
         }
         Write-Host "正在回退到本地 CMake 构建..." -ForegroundColor Yellow
         $BuildDir = Join-Path $LocalConnector "build"

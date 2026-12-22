@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Agent-Pocket Connector · macOS / Linux 一键安装脚本（预编译优先、免 clone、单次授权）
-# 远程用法: curl -fsSL --retry 3 https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.sh | bash -s -- --up
+# Agent-Pocket Connector · macOS / Linux 一键安装脚本（国内 OSS 极速源优先 + GitHub 双源容灾）
+# 国内推荐: curl -fsSL --retry 3 https://agent-pocket-9h6wm4-public-bj.oss-cn-beijing.aliyuncs.com/releases/install.sh | bash -s -- --up
+# 海外备用: curl -fsSL --retry 3 https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.sh | bash -s -- --up
 set -euo pipefail
 
 REPO="${AGENT_POCKET_REPO:-astro-im/Agent-Pocket}"
+OSS_BASE_URL="${AGENT_POCKET_OSS_BASE_URL:-https://agent-pocket-9h6wm4-public-bj.oss-cn-beijing.aliyuncs.com/releases}"
 INSTALL_DIR="${HOME}/.local/bin"
 STATE_DIR="${HOME}/.agent-pocket"
 BIN_DST="${INSTALL_DIR}/agent-pocket"
@@ -46,12 +48,19 @@ case "${UNAME_M}" in
 esac
 
 ASSET_NAME="agent-pocket-${OS_NAME}-${ARCH_NAME}.tar.gz"
+DOWNLOAD_URLS=()
 if [[ -n "${AGENT_POCKET_DOWNLOAD_URL:-}" ]]; then
-  DOWNLOAD_URL="${AGENT_POCKET_DOWNLOAD_URL}"
+  DOWNLOAD_URLS+=("${AGENT_POCKET_DOWNLOAD_URL}")
 elif [[ -n "${AGENT_POCKET_RELEASE_TAG:-}" ]]; then
-  DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${AGENT_POCKET_RELEASE_TAG}/${ASSET_NAME}"
+  DOWNLOAD_URLS+=(
+    "${OSS_BASE_URL}/${AGENT_POCKET_RELEASE_TAG}/${ASSET_NAME}"
+    "https://github.com/${REPO}/releases/download/${AGENT_POCKET_RELEASE_TAG}/${ASSET_NAME}"
+  )
 else
-  DOWNLOAD_URL="https://github.com/${REPO}/releases/latest/download/${ASSET_NAME}"
+  DOWNLOAD_URLS+=(
+    "${OSS_BASE_URL}/${ASSET_NAME}"
+    "https://github.com/${REPO}/releases/latest/download/${ASSET_NAME}"
+  )
 fi
 
 mkdir -p "${INSTALL_DIR}" "${STATE_DIR}"
@@ -233,10 +242,20 @@ if [[ -n "${CONNECTOR_DIR}" && ( "${FROM_SOURCE}" -eq 1 || -x "${CONNECTOR_DIR}/
   INSTALLED=1
 fi
 
-# 2. 预编译 Release 极速下载安装（默认路径，5-10 秒完成）
+# 2. 预编译 Release 极速下载安装（默认路径：阿里云 OSS 优先 -> GitHub Releases 兜底）
 if [[ "${INSTALLED}" -eq 0 ]]; then
   echo "正在下载 Agent-Pocket 预编译包 (${ASSET_NAME})..."
-  if curl -fsSL --retry 3 --retry-all-errors --retry-delay 1 --connect-timeout 10 "${DOWNLOAD_URL}" -o "${TMP_DIR}/${ASSET_NAME}"; then
+  DOWNLOAD_OK=0
+  USED_URL=""
+  for cand_url in "${DOWNLOAD_URLS[@]}"; do
+    if curl -fsSL --retry 2 --retry-all-errors --retry-delay 1 --connect-timeout 8 "${cand_url}" -o "${TMP_DIR}/${ASSET_NAME}" 2>/dev/null; then
+      DOWNLOAD_OK=1
+      USED_URL="${cand_url}"
+      break
+    fi
+  done
+  if [[ "${DOWNLOAD_OK}" -eq 1 ]]; then
+    echo "✓ 下载完成 (${USED_URL})"
     mkdir -p "${TMP_DIR}/extract"
     tar -xzf "${TMP_DIR}/${ASSET_NAME}" -C "${TMP_DIR}/extract"
     EXTRACTED_BIN="$(find "${TMP_DIR}/extract" -type f -name 'agent-pocket' | head -n 1 || true)"
@@ -267,7 +286,7 @@ if [[ "${INSTALLED}" -eq 0 ]]; then
     fi
     INSTALLED=1
   else
-    echo "⚠ 尚未从 GitHub Release 下载到 ${ASSET_NAME}（${DOWNLOAD_URL}）"
+    echo "⚠ 未能从 OSS / GitHub Release 下载到 ${ASSET_NAME}"
     if [[ -n "${CONNECTOR_DIR}" ]]; then
       echo "正在回退到本地源码构建..."
       CMAKE_GEN=()

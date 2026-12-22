@@ -39,7 +39,7 @@ import UIKit
           self?.triggerHaptic(kind: kind)
         }
         if sound {
-          let key = registrar.lookupKey(forAsset: asset)
+          let key = FlutterDartProject.lookupKey(forAsset: asset)
           self?.playAssetSound(assetKey: key)
         }
         result(nil)

@@ -1,0 +1,253 @@
+part of '../../main.dart';
+
+/// 将 PocketController 适配为窄回调接口 MessageActionCallbacks，
+/// 让所有 IMessageRenderer 完全脱离 PocketController 独立运行与测试。
+class _SessionMessageActions implements MessageActionCallbacks {
+  final PocketController ctrl;
+  final _PocketPalette palette;
+  final void Function(BuildContext context, ChatEntry entry) onOpenActions;
+  final void Function(BuildContext context) onOpenCommit;
+
+  const _SessionMessageActions({
+    required this.ctrl,
+    required this.palette,
+    required this.onOpenActions,
+    required this.onOpenCommit,
+  });
+
+  @override
+  void onLongPressMessage(BuildContext context, ChatEntry entry) =>
+      onOpenActions(context, entry);
+
+  @override
+  void onCancelSend(ChatEntry entry) {
+    final sess = ctrl.activeSession;
+    if (sess != null) ctrl.cancelSendingMessage(sess, entry);
+  }
+
+  @override
+  void onResend(ChatEntry entry) {
+    final sess = ctrl.activeSession;
+    if (sess != null) ctrl.resendFailedMessage(sess, entry);
+  }
+
+  @override
+  void onRunCommand(String command) => ctrl.sendInActiveSession(command);
+
+  @override
+  void onOpenQuickCommit(BuildContext context) => onOpenCommit(context);
+
+  @override
+  Future<void> onReplyQuestion(
+    ChatEntry entry,
+    String answer, {
+    List<String>? selectedOptions,
+  }) =>
+      ctrl.replyToQuestion(entry, answer, selectedOptions: selectedOptions);
+
+  @override
+  void onSubmitApproval(ChatEntry entry, String decision) =>
+      ctrl.submitApprovalDecision(entry, decision);
+
+  @override
+  void onOpenApprovalSheet(BuildContext context, ChatEntry entry) {
+    _showApprovalDecisionSheet(
+      context,
+      ctrl: ctrl,
+      palette: palette,
+      entry: entry,
+      session: ctrl.activeSession,
+    );
+  }
+}
+
+extension _SessionDetailMessages on _SessionDetailBodyState {
+  Widget _buildMessageItem(
+    BuildContext context,
+    ChatEntry m,
+    String toolId,
+    _PocketPalette p,
+  ) {
+    return MessageRowShell(
+      entry: m,
+      toolId: toolId,
+      l10n: widget.ctrl.l10n,
+      actions: _SessionMessageActions(
+        ctrl: widget.ctrl,
+        palette: p,
+        onOpenActions: (ctx, entry) => _showMessageActionSheet(ctx, entry, p),
+        onOpenCommit: (ctx) => _openQuickCommitDialog(ctx, p),
+      ),
+    );
+  }
+
+  void _openQuickCommitDialog(BuildContext context, _PocketPalette p) {
+    final msgCtrl = TextEditingController(text: 'chore: update via Agent-Pocket');
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: p.sheetBg,
+        title: Text('一键提交改动', style: TextStyle(color: p.text, fontSize: 16)),
+        content: TextField(
+          controller: msgCtrl,
+          autofocus: true,
+          style: TextStyle(color: p.text, fontSize: 13.5),
+          decoration: InputDecoration(
+            labelText: 'Commit 信息',
+            labelStyle: TextStyle(color: p.text2),
+            filled: true,
+            fillColor: p.surface2,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+            onPressed: () {
+              final raw = msgCtrl.text.trim().replaceAll("'", "'\\''");
+              if (raw.isEmpty) return;
+              Navigator.pop(ctx);
+              widget.ctrl.sendInActiveSession("/run git add -A && git commit -m '$raw'");
+            },
+            style: FilledButton.styleFrom(backgroundColor: p.accent),
+            child: const Text('提交'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showMessageActionSheet(BuildContext context, ChatEntry m, _PocketPalette p) {
+    final sess = widget.ctrl.activeSession;
+    if (sess == null || m.recalled) return;
+    final l = widget.ctrl.l10n;
+    final isUser = m.kind == MessageKind.user;
+    HapticFeedback.lightImpact();
+
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: p.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 8),
+            Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: p.border,
+                borderRadius: BorderRadius.circular(99),
+              ),
+            ),
+            const SizedBox(height: 6),
+            ListTile(
+              leading: Icon(Icons.copy_rounded, size: 20, color: p.text2),
+              title: Text(l.t('复制内容', 'Copy text'), style: TextStyle(color: p.text)),
+              onTap: () {
+                Navigator.pop(ctx);
+                Clipboard.setData(ClipboardData(text: m.text));
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(l.t('已复制', 'Copied')),
+                    duration: const Duration(seconds: 1),
+                  ),
+                );
+              },
+            ),
+            if (isUser && (m.status == 0 || m.status == 1))
+              ListTile(
+                leading: Icon(Icons.cancel_schedule_send_rounded, size: 20, color: p.warning),
+                title: Text(l.t('取消发送', 'Cancel sending'), style: TextStyle(color: p.warning)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  widget.ctrl.cancelSendingMessage(sess, m);
+                },
+              ),
+            if (isUser && (m.status == 3 || m.status == 4))
+              ListTile(
+                leading: Icon(Icons.refresh_rounded, size: 20, color: p.accent),
+                title: Text(l.t('重新发送', 'Resend'), style: TextStyle(color: p.accent)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  widget.ctrl.resendFailedMessage(sess, m);
+                },
+              ),
+            if (isUser && m.status == 2)
+              ListTile(
+                leading: Icon(Icons.edit_outlined, size: 20, color: p.text2),
+                title: Text(l.t('编辑消息', 'Edit message'), style: TextStyle(color: p.text)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _promptEditMessage(context, sess, m, p);
+                },
+              ),
+            if (isUser && m.status == 2)
+              ListTile(
+                leading: Icon(Icons.undo_rounded, size: 20, color: p.warning),
+                title: Text(l.t('撤回消息', 'Recall message'), style: TextStyle(color: p.warning)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  widget.ctrl.recallChatMessage(sess, m);
+                },
+              ),
+            ListTile(
+              leading: Icon(Icons.delete_outline_rounded, size: 20, color: p.danger),
+              title: Text(l.t('删除消息', 'Delete message'), style: TextStyle(color: p.danger)),
+              onTap: () {
+                Navigator.pop(ctx);
+                widget.ctrl.deleteChatMessage(sess, m);
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _promptEditMessage(
+    BuildContext context,
+    PocketSession sess,
+    ChatEntry m,
+    _PocketPalette p,
+  ) {
+    final l = widget.ctrl.l10n;
+    final editCtrl = TextEditingController(text: m.text);
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: p.surface,
+        title: Text(l.t('编辑消息', 'Edit message'), style: TextStyle(color: p.text, fontSize: 16)),
+        content: TextField(
+          controller: editCtrl,
+          maxLines: 5,
+          minLines: 2,
+          autofocus: true,
+          style: TextStyle(color: p.text, fontSize: 14),
+          decoration: InputDecoration(
+            filled: true,
+            fillColor: p.surface2,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(l.t('取消', 'Cancel'))),
+          FilledButton(
+            onPressed: () {
+              final next = editCtrl.text.trim();
+              if (next.isEmpty) return;
+              Navigator.pop(ctx);
+              widget.ctrl.editChatMessage(sess, m, next);
+            },
+            style: FilledButton.styleFrom(backgroundColor: p.accent),
+            child: Text(l.t('保存', 'Save')),
+          ),
+        ],
+      ),
+    );
+  }
+}

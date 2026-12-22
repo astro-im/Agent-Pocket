@@ -1,3 +1,4 @@
+#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,7 +13,7 @@ extern int im_sdk_client_init(const char*, const char*);
 extern void* im_sdk_client_create(void);
 extern void im_sdk_client_shutdown(void*);
 extern void im_sdk_client_destroy(void*);
-extern void im_sdk_client_free_callback_buffer(void*);
+extern void im_sdk_client_free_callback_buffer(const void*);
 extern void im_sdk_client_unlisten(void*, void*);
 extern uint64_t im_sdk_client_connect(void*, int64_t, void*, void*);
 extern uint64_t im_sdk_client_disconnect(void*, void*, void*);
@@ -44,7 +45,6 @@ extern uint64_t im_sdk_conversation_refresh_conversations(void*, void*, void*, v
 extern uint64_t im_sdk_conversation_delete_conversation(void*, const char*, int64_t, void*, void*);
 extern uint64_t im_sdk_conversation_mark_conversation_read(void*, const char*, void*, void*);
 
-// Matches im_sdk_custom_message_event_t layout in include/im_sdk/message.h
 typedef struct ap_custom_event_t {
   uint32_t struct_size;
   const char* message_id;
@@ -61,27 +61,6 @@ typedef struct ap_custom_event_t {
   int is_persistent;
 } ap_custom_event_t;
 
-typedef void (*ap_dart_custom_cb_t)(ap_custom_event_t* heap_ev, void* user_data);
-
-static void ap_custom_trampoline(const ap_custom_event_t* stack_ev, void* user_data) {
-  if (!stack_ev || !user_data) return;
-  ap_custom_event_t* heap_ev = (ap_custom_event_t*)malloc(sizeof(ap_custom_event_t));
-  if (!heap_ev) return;
-  memcpy(heap_ev, stack_ev, sizeof(ap_custom_event_t));
-  ap_dart_custom_cb_t dart_cb = (ap_dart_custom_cb_t)user_data;
-  dart_cb(heap_ev, NULL);
-}
-
-// Heap-copies the stack-allocated event struct before invoking Dart NativeCallable.listener.
-int agent_pocket_listen_custom_messages(void* client, ap_dart_custom_cb_t dart_cb, void** out) {
-  return im_sdk_message_listen_custom_messages(client, (void*)&ap_custom_trampoline, (void*)dart_cb, out);
-}
-
-void agent_pocket_free_custom_event(ap_custom_event_t* heap_ev) {
-  free(heap_ev);
-}
-
-// Matches im_sdk_conversation_state_t layout in include/im_sdk/conversation.h
 typedef struct ap_conv_state_t {
   uint32_t struct_size;
   const char* conversation_id;
@@ -98,29 +77,6 @@ typedef struct ap_conv_state_t {
   int pin;
 } ap_conv_state_t;
 
-typedef void (*ap_dart_conv_row_cb_t)(ap_conv_state_t* heap_row, void* user_data);
-
-static void ap_conv_row_trampoline(const ap_conv_state_t* stack_row, void* user_data) {
-  if (!stack_row || !user_data) return;
-  ap_conv_state_t* heap_row = (ap_conv_state_t*)malloc(sizeof(ap_conv_state_t));
-  if (!heap_row) return;
-  memcpy(heap_row, stack_row, sizeof(ap_conv_state_t));
-  ap_dart_conv_row_cb_t dart_cb = (ap_dart_conv_row_cb_t)user_data;
-  dart_cb(heap_row, NULL);
-}
-
-uint64_t agent_pocket_refresh_conversations(void* client,
-                                            ap_dart_conv_row_cb_t dart_row_cb,
-                                            void* dart_done_cb) {
-  return im_sdk_conversation_refresh_conversations(
-      client, (void*)&ap_conv_row_trampoline, dart_done_cb, (void*)dart_row_cb);
-}
-
-void agent_pocket_free_conv_state(ap_conv_state_t* heap_row) {
-  free(heap_row);
-}
-
-// Matches im_sdk_connection_snapshot_t layout in include/im_sdk/client.h
 typedef struct ap_connection_snapshot_t {
   uint32_t struct_size;
   uint64_t session_epoch;
@@ -136,20 +92,413 @@ typedef struct ap_connection_snapshot_t {
   char user_id[32];
 } ap_connection_snapshot_t;
 
+typedef void (*ap_dart_custom_cb_t)(ap_custom_event_t* heap_ev, void* user_data);
+typedef void (*ap_dart_conv_row_cb_t)(ap_conv_state_t* heap_row, void* user_data);
 typedef void (*ap_dart_conn_watch_cb_t)(ap_connection_snapshot_t* heap_snap, void* user_data);
+typedef void (*ap_dart_op_cb_t)(uint64_t req_id, int32_t code, const char* msg,
+                                const uint8_t* payload, uint32_t payload_len, void* user_data);
+typedef void (*ap_dart_session_cb_t)(uint64_t op_id, int32_t code, const char* msg,
+                                     const char* uid, const char* at, const char* rt,
+                                     int64_t exp, int64_t rexp, void* user_data);
+typedef void (*ap_dart_settings_cb_t)(uint64_t req_id, int32_t code, const char* msg,
+                                      const void* settings, void* user_data);
+typedef void (*ap_dart_ensure_conn_cb_t)(uint64_t op_id, int32_t outcome,
+                                         const ap_connection_snapshot_t* snap,
+                                         const void* err, void* user_data);
+
+#define AP_MAX_CB_SLOTS 128
+#define AP_MAX_CONV_SLOTS 16
+
+typedef struct ap_cb_slot_t {
+  uint32_t gen;
+  uintptr_t token;
+  void* dart_cb;
+} ap_cb_slot_t;
+
+typedef struct ap_conv_slot_t {
+  uint32_t gen;
+  uintptr_t token;
+  ap_dart_conv_row_cb_t row_cb;
+  ap_dart_op_cb_t done_cb;
+} ap_conv_slot_t;
+
+static pthread_mutex_t g_ap_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t g_client_gen = 0;
+static uint32_t g_slot_seq = 0;
+static uint32_t g_slot_cursor = 0;
+static uint32_t g_conv_cursor = 0;
+static int g_callbacks_enabled = 0;
+static void* g_active_client = NULL;
+static void* g_custom_listen = NULL;
+static void* g_conn_watch_listen = NULL;
+static ap_dart_custom_cb_t g_dart_custom_cb = NULL;
+static ap_dart_conn_watch_cb_t g_dart_conn_watch_cb = NULL;
+static ap_cb_slot_t g_cb_slots[AP_MAX_CB_SLOTS];
+static ap_conv_slot_t g_conv_slots[AP_MAX_CONV_SLOTS];
+
+static uintptr_t ap_next_token_locked(uint32_t idx) {
+  uint32_t seq = (++g_slot_seq) & 0x00FFFFFFu;
+  if (seq == 0) seq = (++g_slot_seq) & 0x00FFFFFFu;
+  return ((uintptr_t)seq << 8) | (uintptr_t)(idx + 1u);
+}
+
+static void* ap_take_cb_slot_locked(uintptr_t token) {
+  uint32_t raw = (uint32_t)(token & 0xFFu);
+  if (raw == 0 || raw > AP_MAX_CB_SLOTS) return NULL;
+  ap_cb_slot_t* s = &g_cb_slots[raw - 1u];
+  if (s->token != token) return NULL;
+  void* cb = (g_callbacks_enabled && s->gen == g_client_gen) ? s->dart_cb : NULL;
+  s->token = 0;
+  s->dart_cb = NULL;
+  return cb;
+}
+
+static void ap_free_custom_fields(const ap_custom_event_t* ev) {
+  if (ev->message_id) im_sdk_client_free_callback_buffer(ev->message_id);
+  if (ev->conversation_id) im_sdk_client_free_callback_buffer(ev->conversation_id);
+  if (ev->client_nonce) im_sdk_client_free_callback_buffer(ev->client_nonce);
+  if (ev->sender_user_id) im_sdk_client_free_callback_buffer(ev->sender_user_id);
+  if (ev->target_id) im_sdk_client_free_callback_buffer(ev->target_id);
+  if (ev->custom_data) im_sdk_client_free_callback_buffer(ev->custom_data);
+  if (ev->ext) im_sdk_client_free_callback_buffer(ev->ext);
+}
+
+void agent_pocket_release_client(void* target_client) {
+  void* old_client = NULL;
+  void* old_custom = NULL;
+  void* old_watch = NULL;
+
+  pthread_mutex_lock(&g_ap_mu);
+  if (!g_active_client || (target_client && target_client != g_active_client)) {
+    pthread_mutex_unlock(&g_ap_mu);
+    return;
+  }
+  g_callbacks_enabled = 0;
+  g_client_gen++;
+  g_dart_custom_cb = NULL;
+  g_dart_conn_watch_cb = NULL;
+  for (int i = 0; i < AP_MAX_CB_SLOTS; ++i) {
+    g_cb_slots[i].token = 0;
+    g_cb_slots[i].dart_cb = NULL;
+  }
+  for (int i = 0; i < AP_MAX_CONV_SLOTS; ++i) {
+    g_conv_slots[i].token = 0;
+    g_conv_slots[i].row_cb = NULL;
+    g_conv_slots[i].done_cb = NULL;
+  }
+  old_client = g_active_client;
+  old_custom = g_custom_listen;
+  old_watch = g_conn_watch_listen;
+  g_active_client = NULL;
+  g_custom_listen = NULL;
+  g_conn_watch_listen = NULL;
+  pthread_mutex_unlock(&g_ap_mu);
+
+  if (old_watch) im_sdk_client_unlisten(old_client, old_watch);
+  if (old_custom) im_sdk_client_unlisten(old_client, old_custom);
+  im_sdk_client_shutdown(old_client);
+  im_sdk_client_destroy(old_client);
+}
+
+void* agent_pocket_create_client(void) {
+  agent_pocket_release_client(NULL);
+  void* client = im_sdk_client_create();
+  if (!client) return NULL;
+  pthread_mutex_lock(&g_ap_mu);
+  g_client_gen++;
+  if (g_client_gen == 0) g_client_gen = 1;
+  g_active_client = client;
+  g_callbacks_enabled = 1;
+  pthread_mutex_unlock(&g_ap_mu);
+  return client;
+}
+
+void agent_pocket_cancel_id(void* client, uint64_t id) {
+  if (!client || id == 0) return;
+  pthread_mutex_lock(&g_ap_mu);
+  int alive = (g_callbacks_enabled && client == g_active_client);
+  pthread_mutex_unlock(&g_ap_mu);
+  if (!alive) return;
+  im_sdk_client_cancel(client, id);
+  im_sdk_client_cancel_request(client, id);
+}
+
+void* agent_pocket_alloc_cb_slot(void* dart_cb) {
+  if (!dart_cb) return NULL;
+  uintptr_t token = 0;
+  pthread_mutex_lock(&g_ap_mu);
+  uint32_t chosen = g_slot_cursor % AP_MAX_CB_SLOTS;
+  for (uint32_t n = 0; n < AP_MAX_CB_SLOTS; ++n) {
+    uint32_t idx = (g_slot_cursor + n) % AP_MAX_CB_SLOTS;
+    if (g_cb_slots[idx].token == 0 || g_cb_slots[idx].gen != g_client_gen) {
+      chosen = idx;
+      break;
+    }
+  }
+  g_slot_cursor = (chosen + 1u) % AP_MAX_CB_SLOTS;
+  token = ap_next_token_locked(chosen);
+  g_cb_slots[chosen].gen = g_client_gen;
+  g_cb_slots[chosen].token = token;
+  g_cb_slots[chosen].dart_cb = g_callbacks_enabled ? dart_cb : NULL;
+  pthread_mutex_unlock(&g_ap_mu);
+  return (void*)token;
+}
+
+void agent_pocket_free_cb_slot(void* slot_token) {
+  uintptr_t token = (uintptr_t)slot_token;
+  if (!token) return;
+  pthread_mutex_lock(&g_ap_mu);
+  (void)ap_take_cb_slot_locked(token);
+  pthread_mutex_unlock(&g_ap_mu);
+}
+
+void agent_pocket_op_trampoline(uint64_t req_id, int32_t code, const char* msg,
+                                const uint8_t* payload, uint32_t len, void* user_data) {
+  int delivered = 0;
+  pthread_mutex_lock(&g_ap_mu);
+  ap_dart_op_cb_t cb = (ap_dart_op_cb_t)ap_take_cb_slot_locked((uintptr_t)user_data);
+  if (cb) {
+    cb(req_id, code, msg, payload, len, NULL);
+    delivered = 1;
+  }
+  pthread_mutex_unlock(&g_ap_mu);
+  if (!delivered) {
+    if (msg) im_sdk_client_free_callback_buffer(msg);
+    if (payload) im_sdk_client_free_callback_buffer(payload);
+  }
+}
+
+void agent_pocket_session_trampoline(uint64_t op_id, int32_t code, const char* msg,
+                                     const char* uid, const char* at, const char* rt,
+                                     int64_t exp, int64_t rexp, void* user_data) {
+  int delivered = 0;
+  pthread_mutex_lock(&g_ap_mu);
+  ap_dart_session_cb_t cb = (ap_dart_session_cb_t)ap_take_cb_slot_locked((uintptr_t)user_data);
+  if (cb) {
+    cb(op_id, code, msg, uid, at, rt, exp, rexp, NULL);
+    delivered = 1;
+  }
+  pthread_mutex_unlock(&g_ap_mu);
+  if (!delivered) {
+    if (msg) im_sdk_client_free_callback_buffer(msg);
+    if (uid) im_sdk_client_free_callback_buffer(uid);
+    if (at) im_sdk_client_free_callback_buffer(at);
+    if (rt) im_sdk_client_free_callback_buffer(rt);
+  }
+}
+
+void agent_pocket_settings_trampoline(uint64_t req_id, int32_t code, const char* msg,
+                                      const void* settings, void* user_data) {
+  int delivered = 0;
+  pthread_mutex_lock(&g_ap_mu);
+  ap_dart_settings_cb_t cb = (ap_dart_settings_cb_t)ap_take_cb_slot_locked((uintptr_t)user_data);
+  if (cb) {
+    cb(req_id, code, msg, NULL, NULL);
+    delivered = 1;
+  }
+  pthread_mutex_unlock(&g_ap_mu);
+  (void)settings;
+  if (!delivered && msg) {
+    im_sdk_client_free_callback_buffer(msg);
+  }
+}
+
+void agent_pocket_ensure_conn_trampoline(uint64_t op_id, int32_t outcome,
+                                         const ap_connection_snapshot_t* snap,
+                                         const void* err, void* user_data) {
+  int delivered = 0;
+  pthread_mutex_lock(&g_ap_mu);
+  ap_dart_ensure_conn_cb_t cb =
+      (ap_dart_ensure_conn_cb_t)ap_take_cb_slot_locked((uintptr_t)user_data);
+  if (cb) {
+    cb(op_id, outcome, snap, err, NULL);
+    delivered = 1;
+  }
+  pthread_mutex_unlock(&g_ap_mu);
+  if (!delivered) {
+    if (snap) im_sdk_client_free_callback_buffer(snap);
+    if (err) im_sdk_client_free_callback_buffer(err);
+  }
+}
+
+static void ap_custom_trampoline(const ap_custom_event_t* stack_ev, void* user_data) {
+  if (!stack_ev) return;
+  uint32_t ev_gen = (uint32_t)(uintptr_t)user_data;
+  int delivered = 0;
+  pthread_mutex_lock(&g_ap_mu);
+  if (g_callbacks_enabled && ev_gen == g_client_gen && g_dart_custom_cb) {
+    ap_custom_event_t* heap_ev = (ap_custom_event_t*)malloc(sizeof(ap_custom_event_t));
+    if (heap_ev) {
+      memcpy(heap_ev, stack_ev, sizeof(ap_custom_event_t));
+      g_dart_custom_cb(heap_ev, NULL);
+      delivered = 1;
+    }
+  }
+  pthread_mutex_unlock(&g_ap_mu);
+  if (!delivered) {
+    ap_free_custom_fields(stack_ev);
+  }
+}
+
+int agent_pocket_listen_custom_messages(void* client, ap_dart_custom_cb_t dart_cb, void** out) {
+  pthread_mutex_lock(&g_ap_mu);
+  uint32_t gen = g_client_gen;
+  g_dart_custom_cb = dart_cb;
+  pthread_mutex_unlock(&g_ap_mu);
+
+  void* handle = NULL;
+  int rc = im_sdk_message_listen_custom_messages(
+      client, (void*)&ap_custom_trampoline, (void*)(uintptr_t)gen, &handle);
+  if (rc == 0) {
+    pthread_mutex_lock(&g_ap_mu);
+    if (gen == g_client_gen) g_custom_listen = handle;
+    pthread_mutex_unlock(&g_ap_mu);
+    if (out) *out = handle;
+  }
+  return rc;
+}
+
+void agent_pocket_free_custom_event(ap_custom_event_t* heap_ev) {
+  free(heap_ev);
+}
+
+static void ap_conv_row_trampoline(const ap_conv_state_t* stack_row, void* user_data) {
+  if (!stack_row) return;
+  uintptr_t token = (uintptr_t)user_data;
+  uint32_t raw = (uint32_t)(token & 0xFFu);
+  int delivered = 0;
+  pthread_mutex_lock(&g_ap_mu);
+  if (raw > 0 && raw <= AP_MAX_CONV_SLOTS) {
+    ap_conv_slot_t* s = &g_conv_slots[raw - 1u];
+    if (g_callbacks_enabled && s->token == token && s->gen == g_client_gen && s->row_cb) {
+      ap_conv_state_t* heap_row = (ap_conv_state_t*)malloc(sizeof(ap_conv_state_t));
+      if (heap_row) {
+        memcpy(heap_row, stack_row, sizeof(ap_conv_state_t));
+        s->row_cb(heap_row, NULL);
+        delivered = 1;
+      }
+    }
+  }
+  pthread_mutex_unlock(&g_ap_mu);
+  if (!delivered) {
+    if (stack_row->conversation_id) im_sdk_client_free_callback_buffer(stack_row->conversation_id);
+    if (stack_row->target_id) im_sdk_client_free_callback_buffer(stack_row->target_id);
+  }
+}
+
+static void ap_conv_done_trampoline(uint64_t req_id, int32_t code, const char* msg,
+                                    const uint8_t* payload, uint32_t len, void* user_data) {
+  uintptr_t token = (uintptr_t)user_data;
+  uint32_t raw = (uint32_t)(token & 0xFFu);
+  int delivered = 0;
+  pthread_mutex_lock(&g_ap_mu);
+  if (raw > 0 && raw <= AP_MAX_CONV_SLOTS) {
+    ap_conv_slot_t* s = &g_conv_slots[raw - 1u];
+    if (s->token == token) {
+      ap_dart_op_cb_t done_cb =
+          (g_callbacks_enabled && s->gen == g_client_gen) ? s->done_cb : NULL;
+      s->token = 0;
+      s->row_cb = NULL;
+      s->done_cb = NULL;
+      if (done_cb) {
+        done_cb(req_id, code, msg, payload, len, NULL);
+        delivered = 1;
+      }
+    }
+  }
+  pthread_mutex_unlock(&g_ap_mu);
+  if (!delivered) {
+    if (msg) im_sdk_client_free_callback_buffer(msg);
+    if (payload) im_sdk_client_free_callback_buffer(payload);
+  }
+}
+
+uint64_t agent_pocket_refresh_conversations(void* client,
+                                            ap_dart_conv_row_cb_t dart_row_cb,
+                                            ap_dart_op_cb_t dart_done_cb,
+                                            void** out_token) {
+  uintptr_t token = 0;
+  pthread_mutex_lock(&g_ap_mu);
+  uint32_t chosen = g_conv_cursor % AP_MAX_CONV_SLOTS;
+  for (uint32_t n = 0; n < AP_MAX_CONV_SLOTS; ++n) {
+    uint32_t idx = (g_conv_cursor + n) % AP_MAX_CONV_SLOTS;
+    if (g_conv_slots[idx].token == 0 || g_conv_slots[idx].gen != g_client_gen) {
+      chosen = idx;
+      break;
+    }
+  }
+  g_conv_cursor = (chosen + 1u) % AP_MAX_CONV_SLOTS;
+  token = ap_next_token_locked(chosen);
+  g_conv_slots[chosen].gen = g_client_gen;
+  g_conv_slots[chosen].token = token;
+  g_conv_slots[chosen].row_cb = g_callbacks_enabled ? dart_row_cb : NULL;
+  g_conv_slots[chosen].done_cb = g_callbacks_enabled ? dart_done_cb : NULL;
+  pthread_mutex_unlock(&g_ap_mu);
+
+  if (out_token) *out_token = (void*)token;
+  uint64_t op_id = im_sdk_conversation_refresh_conversations(
+      client, (void*)&ap_conv_row_trampoline, (void*)&ap_conv_done_trampoline, (void*)token);
+  if (op_id == 0) {
+    pthread_mutex_lock(&g_ap_mu);
+    if (g_conv_slots[chosen].token == token) {
+      g_conv_slots[chosen].token = 0;
+      g_conv_slots[chosen].row_cb = NULL;
+      g_conv_slots[chosen].done_cb = NULL;
+    }
+    pthread_mutex_unlock(&g_ap_mu);
+  }
+  return op_id;
+}
+
+void agent_pocket_free_conv_slot(void* slot_token) {
+  uintptr_t token = (uintptr_t)slot_token;
+  uint32_t raw = (uint32_t)(token & 0xFFu);
+  if (raw == 0 || raw > AP_MAX_CONV_SLOTS) return;
+  pthread_mutex_lock(&g_ap_mu);
+  ap_conv_slot_t* s = &g_conv_slots[raw - 1u];
+  if (s->token == token) {
+    s->token = 0;
+    s->row_cb = NULL;
+    s->done_cb = NULL;
+  }
+  pthread_mutex_unlock(&g_ap_mu);
+}
+
+void agent_pocket_free_conv_state(ap_conv_state_t* heap_row) {
+  free(heap_row);
+}
 
 static void ap_conn_watch_trampoline(const ap_connection_snapshot_t* stack_snap, void* user_data) {
-  if (!stack_snap || !user_data) return;
-  ap_connection_snapshot_t* heap_snap =
-      (ap_connection_snapshot_t*)malloc(sizeof(ap_connection_snapshot_t));
-  if (!heap_snap) return;
-  memcpy(heap_snap, stack_snap, sizeof(ap_connection_snapshot_t));
-  ap_dart_conn_watch_cb_t dart_cb = (ap_dart_conn_watch_cb_t)user_data;
-  dart_cb(heap_snap, NULL);
+  if (!stack_snap) return;
+  uint32_t snap_gen = (uint32_t)(uintptr_t)user_data;
+  pthread_mutex_lock(&g_ap_mu);
+  if (g_callbacks_enabled && snap_gen == g_client_gen && g_dart_conn_watch_cb) {
+    ap_connection_snapshot_t* heap_snap =
+        (ap_connection_snapshot_t*)malloc(sizeof(ap_connection_snapshot_t));
+    if (heap_snap) {
+      memcpy(heap_snap, stack_snap, sizeof(ap_connection_snapshot_t));
+      g_dart_conn_watch_cb(heap_snap, NULL);
+    }
+  }
+  pthread_mutex_unlock(&g_ap_mu);
 }
 
 int agent_pocket_watch_connection(void* client, ap_dart_conn_watch_cb_t dart_cb, void** out) {
-  return im_sdk_client_watch_connection(client, (void*)&ap_conn_watch_trampoline, (void*)dart_cb, out);
+  pthread_mutex_lock(&g_ap_mu);
+  uint32_t gen = g_client_gen;
+  g_dart_conn_watch_cb = dart_cb;
+  pthread_mutex_unlock(&g_ap_mu);
+
+  void* handle = NULL;
+  int rc = im_sdk_client_watch_connection(
+      client, (void*)&ap_conn_watch_trampoline, (void*)(uintptr_t)gen, &handle);
+  if (rc == 0) {
+    pthread_mutex_lock(&g_ap_mu);
+    if (gen == g_client_gen) g_conn_watch_listen = handle;
+    pthread_mutex_unlock(&g_ap_mu);
+    if (out) *out = handle;
+  }
+  return rc;
 }
 
 void agent_pocket_free_conn_snapshot(ap_connection_snapshot_t* heap_snap) {
@@ -198,9 +547,19 @@ __attribute__((used)) void* agent_pocket_keep_im_sdk_symbols(void) {
       (void*)&im_sdk_conversation_refresh_conversations,
       (void*)&im_sdk_conversation_delete_conversation,
       (void*)&im_sdk_conversation_mark_conversation_read,
+      (void*)&agent_pocket_create_client,
+      (void*)&agent_pocket_release_client,
+      (void*)&agent_pocket_cancel_id,
+      (void*)&agent_pocket_alloc_cb_slot,
+      (void*)&agent_pocket_free_cb_slot,
+      (void*)&agent_pocket_op_trampoline,
+      (void*)&agent_pocket_session_trampoline,
+      (void*)&agent_pocket_settings_trampoline,
+      (void*)&agent_pocket_ensure_conn_trampoline,
       (void*)&agent_pocket_listen_custom_messages,
       (void*)&agent_pocket_free_custom_event,
       (void*)&agent_pocket_refresh_conversations,
+      (void*)&agent_pocket_free_conv_slot,
       (void*)&agent_pocket_free_conv_state,
       (void*)&agent_pocket_watch_connection,
       (void*)&agent_pocket_free_conn_snapshot,

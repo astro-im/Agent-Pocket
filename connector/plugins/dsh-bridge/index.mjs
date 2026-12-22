@@ -72,6 +72,20 @@ export function apply(ctx) {
         const list = await ctx.sessionController.list({}, ac.signal)
         return sendJson(res, 200, { ok: true, items: list?.items || [] })
       }
+      if (req.method === 'GET' && url.pathname === '/pending') {
+        const sid = url.searchParams.get('sessionId') || ''
+        let approvals = []
+        let questions = []
+        if (typeof ctx.sessionController.listPendingApprovals === 'function') {
+          const r = await ctx.sessionController.listPendingApprovals({ sessionId: sid }, ac.signal)
+          approvals = r?.items || r || []
+        }
+        if (typeof ctx.sessionController.listPendingQuestions === 'function') {
+          const r = await ctx.sessionController.listPendingQuestions({ sessionId: sid }, ac.signal)
+          questions = r?.items || r || []
+        }
+        return sendJson(res, 200, { ok: true, approvals, questions })
+      }
       if (req.method === 'POST' && url.pathname === '/create') {
         const body = await readJsonBody(req)
         const cwd = body.cwd || os.homedir()

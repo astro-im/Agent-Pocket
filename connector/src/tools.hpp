@@ -9,13 +9,15 @@ namespace agent_pocket {
 enum class ToolState {
   kReady,
   kNeedsSetup,
+  kNotRunning,
   kNotInstalled,
 };
 
 struct ToolCheckResult {
-  std::string id;            // "antigravity" | "codex" | "dsh" | "cursor"
+  std::string id;            // "antigravity" | "codex" | "dsh" | "cursor" | "workbuddy" | "qwen"
   std::string display_name;
   ToolState state = ToolState::kNotInstalled;
+  bool app_running = false;
   std::string mode;          // "desktop_live" | "cli_native" | "summary_handoff"
   int session_count = 0;
   std::string detail;
@@ -109,5 +111,40 @@ std::string BuildGitDiffJson(const std::string& cwd);
 
 // Returns true if an Antigravity conversation is currently in RUN_STATE_RUNNING.
 bool IsAntigravityConversationRunning(const std::string& session_id);
+
+// Returns true if the desktop application process for tool_id is currently running.
+bool IsDesktopAppRunning(const std::string& tool_id);
+
+// Launches the desktop application for tool_id on the host machine.
+ActionResult LaunchDesktopTool(const std::string& tool_id);
+
+// Triggers interactive CLI/browser login authorization for tool_id on the host machine.
+ActionResult TriggerToolLogin(const std::string& tool_id);
+
+// Returns true if tool_id uses synchronous stream-json CLI turns (ack early + stream.delta).
+bool IsStreamingCliTool(const std::string& tool_id);
+
+struct PendingInteraction {
+  bool found = false;
+  bool can_reply_remotely = false;
+  std::string data_json;
+};
+
+// Detects pending user-choice prompts across Antigravity (live hook or transcript),
+// Codex (rollout request_user_input / request_user_input_async), and DSH.
+PendingInteraction DetectPendingToolQuestion(const std::string& tool_id,
+                                             const std::string& session_id);
+
+// Detects pending authorization/approval requests (Antigravity live PreToolUse hook).
+PendingInteraction DetectPendingToolApproval(const std::string& tool_id,
+                                             const std::string& session_id);
+
+// Delivers a user's approval decision (allow_once | allow_session | deny | abort)
+// back to the waiting tool hook or session.
+ActionResult SubmitToolApprovalDecision(const std::string& tool_id,
+                                        const std::string& session_id,
+                                        const std::string& approval_id,
+                                        const std::string& decision,
+                                        const std::string& reason = "");
 
 }  // namespace agent_pocket

@@ -1,0 +1,217 @@
+#include "infrastructure/storage/jsonl_mirror_store.hpp"
+
+#include "shell_util.hpp"
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+namespace fs = std::filesystem;
+
+namespace agent_pocket {
+
+int64_t JsonlMirrorStore::NowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+
+std::string JsonlMirrorStore::TruncateUtf8Safe(const std::string& s, size_t max_bytes) {
+  if (s.size() <= max_bytes) return s;
+  size_t n = max_bytes;
+  while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) --n;
+  return s.substr(0, n);
+}
+
+std::string JsonlMirrorStore::MirrorDir(const std::string& tool_id) {
+  return HomeDir() + "/.agent-pocket/" + tool_id + "-sessions";
+}
+
+std::string JsonlMirrorStore::SanitizeKey(const std::string& sid) {
+  std::string out;
+  out.reserve(sid.size());
+  for (char ch : sid) {
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+        ch == '-' || ch == '_') {
+      out.push_back(ch);
+    } else {
+      out.push_back('_');
+    }
+  }
+  return out.empty() ? "unknown" : out;
+}
+
+MirrorMeta JsonlMirrorStore::ReadMeta(const std::string& tool_id, const std::string& session_id) {
+  MirrorMeta meta;
+  if (session_id.empty()) return meta;
+  std::string path = MirrorDir(tool_id) + "/" + SanitizeKey(session_id) + ".jsonl";
+  std::ifstream in(path);
+  if (!in.is_open()) return meta;
+  std::string line;
+  while (std::getline(in, line)) {
+    if (ExtractJsonStringField(line, "type") != "meta") continue;
+    meta.found = true;
+    std::string csid = ExtractJsonStringField(line, "cli_sid");
+    std::string cwd = ExtractJsonStringField(line, "cwd");
+    std::string title = ExtractJsonStringField(line, "title");
+    if (!csid.empty()) meta.cli_sid = csid;
+    if (!cwd.empty()) meta.cwd = cwd;
+    if (!title.empty()) meta.title = title;
+    meta.is_handoff = ExtractJsonBoolField(line, "handoff", false);
+  }
+  return meta;
+}
+
+void JsonlMirrorStore::AppendTurn(const std::string& tool_id,
+                                  const std::string& session_id,
+                                  const std::string& cli_sid,
+                                  const std::string& cwd,
+                                  const std::string& title,
+                                  bool is_handoff,
+                                  const std::string& user_text,
+                                  const std::string& assistant_text) {
+  if (session_id.empty()) return;
+  std::string dir = MirrorDir(tool_id);
+  std::error_code ec;
+  fs::create_directories(dir, ec);
+  std::string path = dir + "/" + SanitizeKey(session_id) + ".jsonl";
+
+  MirrorMeta prev = ReadMeta(tool_id, session_id);
+  std::string final_cli_sid = cli_sid.empty() ? prev.cli_sid : cli_sid;
+  std::string final_cwd = cwd.empty() ? prev.cwd : cwd;
+  std::string final_title =
+      !title.empty() ? title : (!prev.title.empty() ? prev.title : TruncateUtf8Safe(user_text, 48));
+  bool final_handoff = is_handoff || prev.is_handoff;
+
+  std::ofstream out(path, std::ios::app);
+  if (!out.is_open()) return;
+  out << "{\"type\":\"meta\",\"session_id\":\"" << JsonEscape(session_id)
+      << "\",\"cli_sid\":\"" << JsonEscape(final_cli_sid)
+      << "\",\"cwd\":\"" << JsonEscape(final_cwd)
+      << "\",\"title\":\"" << JsonEscape(final_title)
+      << "\",\"handoff\":" << (final_handoff ? "true" : "false")
+      << ",\"updated_at_ms\":" << NowMs() << "}\n";
+  if (!Trim(user_text).empty()) {
+    out << "{\"role\":\"user\",\"text\":\"" << JsonEscape(user_text)
+        << "\",\"ts\":" << NowMs() << "}\n";
+  }
+  if (!Trim(assistant_text).empty()) {
+    out << "{\"role\":\"assistant\",\"text\":\"" << JsonEscape(assistant_text)
+        << "\",\"ts\":" << NowMs() << "}\n";
+  }
+}
+
+ActionResult JsonlMirrorStore::SoftDelete(const std::string& tool_id,
+                                          const std::string& session_id) {
+  ActionResult res;
+  res.tool_id = tool_id;
+  res.session_id = session_id;
+  std::string trash_dir = HomeDir() + "/.agent-pocket/trash/" + tool_id;
+  std::error_code ec;
+  fs::create_directories(trash_dir, ec);
+
+  std::string safe_key = SanitizeKey(session_id);
+  std::string mirror_p = MirrorDir(tool_id) + "/" + safe_key + ".jsonl";
+  if (PathExists(mirror_p)) {
+    fs::rename(mirror_p, trash_dir + "/" + safe_key + ".jsonl", ec);
+  }
+  std::ofstream marker(trash_dir + "/" + session_id + ".deleted");
+  marker << NowMs() << "\n";
+
+  res.ok = true;
+  res.mode = "soft_delete";
+  res.reply_text = "已从手机会话列表移除（本机原始会话保留）";
+  return res;
+}
+
+std::vector<ProjectSummary> JsonlMirrorStore::ParseProjectTsv(const std::string& tool_id,
+                                                              const std::string& stdout_text) {
+  std::vector<ProjectSummary> out;
+  std::istringstream iss(stdout_text);
+  std::string line;
+  while (std::getline(iss, line)) {
+    if (line.empty()) continue;
+    size_t p1 = line.find('\t');
+    if (p1 == std::string::npos) continue;
+    size_t p2 = line.find('\t', p1 + 1);
+    if (p2 == std::string::npos) continue;
+    ProjectSummary ps;
+    ps.tool_id = tool_id;
+    ps.id = line.substr(0, p1);
+    ps.name = line.substr(p1 + 1, p2 - p1 - 1);
+    ps.path = line.substr(p2 + 1);
+    if (!ps.id.empty() || !ps.path.empty()) out.push_back(std::move(ps));
+  }
+  return out;
+}
+
+std::vector<SessionSummary> JsonlMirrorStore::ParseSessionTsv(const std::string& tool_id,
+                                                              const std::string& stdout_text) {
+  std::vector<SessionSummary> out;
+  std::istringstream iss(stdout_text);
+  std::string line;
+  while (std::getline(iss, line)) {
+    if (line.empty()) continue;
+    std::vector<std::string> cols;
+    size_t start = 0;
+    while (true) {
+      size_t tab = line.find('\t', start);
+      if (tab == std::string::npos) {
+        cols.push_back(line.substr(start));
+        break;
+      }
+      cols.push_back(line.substr(start, tab - start));
+      start = tab + 1;
+    }
+    if (cols.size() >= 5 && !cols[0].empty()) {
+      SessionSummary s;
+      s.tool_id = tool_id;
+      s.session_id = cols[0];
+      s.title = cols[1];
+      s.project_path = cols[2];
+      s.updated_at = cols[3];
+      s.status = cols[4];
+      out.push_back(std::move(s));
+    }
+  }
+  return out;
+}
+
+std::vector<SessionMessage> JsonlMirrorStore::ParseMessageJsonLines(const std::string& stdout_text,
+                                                                    int max_messages) {
+  std::vector<SessionMessage> msgs;
+  std::istringstream iss(stdout_text);
+  std::string line;
+  while (std::getline(iss, line)) {
+    std::string role = ExtractJsonStringField(line, "role");
+    if (role != "user" && role != "assistant") continue;
+    std::string text = Trim(ExtractJsonStringField(line, "text"));
+    if (!text.empty()) msgs.push_back({role, text});
+  }
+  if (max_messages > 0 && static_cast<int>(msgs.size()) > max_messages) {
+    msgs.erase(msgs.begin(), msgs.end() - max_messages);
+  }
+  return msgs;
+}
+
+std::string JsonlMirrorStore::ExtractStreamJsonAssistantText(const std::string& line) {
+  size_t pos = line.find("\"type\":\"text\"");
+  if (pos != std::string::npos) {
+    std::string t = ExtractJsonStringField(line.substr(pos), "text");
+    if (!t.empty()) return t;
+  }
+  return ExtractJsonStringField(line, "text");
+}
+
+std::string JsonlMirrorStore::ResolveWorkspaceDir(const std::string& cwd) {
+  std::string dir = Trim(cwd);
+  if (dir.empty() || dir == "/" || dir == "\\" || !PathExists(dir)) {
+    std::string home = HomeDir();
+    if (!home.empty() && PathExists(home)) return home;
+    return "";
+  }
+  return dir;
+}
+
+}  // namespace agent_pocket

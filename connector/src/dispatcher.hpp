@@ -52,6 +52,9 @@ class ConnectorDispatcher {
                  const std::string& payload_json,
                  bool need_persist,
                  bool need_push);
+  bool HandleTurnCommand(const std::string& kind, const IncomingCustomEvent& ev);
+  bool HandleSessionCommand(const std::string& kind, const IncomingCustomEvent& ev);
+  bool HandleLifecycleCommand(const std::string& kind, const IncomingCustomEvent& ev);
 
   std::string state_dir_;
   std::string owner_file_;
@@ -71,10 +74,12 @@ class ConnectorDispatcher {
   std::unordered_map<std::string, std::string> watch_status_;
   std::unordered_map<std::string, std::string> watch_last_reply_;
   std::unordered_map<std::string, std::string> watch_last_question_;
+  std::unordered_map<std::string, std::string> watch_last_approval_;
   std::unordered_set<std::string> watch_pending_new_;
   std::unordered_map<std::string, int64_t> phone_recent_sec_;
   std::string watch_tools_sig_;
   int watch_poll_count_ = 0;
+  std::unordered_map<std::string, uint64_t> login_watch_gen_;
 };
 
 }  // namespace agent_pocket

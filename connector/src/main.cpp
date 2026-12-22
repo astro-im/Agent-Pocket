@@ -1,4 +1,5 @@
 #include "dispatcher.hpp"
+#include "infrastructure/os/engine_helpers.hpp"
 #include "relay_client.hpp"
 #include "shell_util.hpp"
 #include "tools.hpp"
@@ -9,6 +10,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -22,7 +25,7 @@ namespace fs = std::filesystem;
 using namespace agent_pocket;
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.2.0"
+#define AGENT_POCKET_VERSION "0.3.0"
 #endif
 #ifndef AGENT_POCKET_DEFAULT_APP_ID
 #define AGENT_POCKET_DEFAULT_APP_ID ""
@@ -37,6 +40,7 @@ using namespace agent_pocket;
 namespace {
 
 std::atomic<bool> g_stop_requested{false};
+std::atomic<bool> g_restart_requested{false};
 
 void OnSignal(int) {
   g_stop_requested.store(true);
@@ -66,10 +70,10 @@ void PrintUsage() {
   std::cout
       << "Agent-Pocket Connector (C++ · im_net_sdk " << RelayClient::SdkVersion() << ")\n\n"
       << "用法:\n"
-      << "  agent-pocket setup [--force]                         桌面端一次性安装引导（初始化目录、体检四工具、生成自启配置与配对码）\n"
-      << "  agent-pocket doctor                                  体检四款主力工具并给出 1 步补齐引导\n"
+      << "  agent-pocket setup [--force]                         桌面端一次性安装引导（初始化目录、体检本机工具、生成自启配置与配对码）\n"
+      << "  agent-pocket doctor                                  体检本机 AI 工具并给出 1 步补齐引导\n"
       << "  agent-pocket up [--app-id ID --secret S --nav URL]   启动本机引导、生成配对码并初始化 IM 中转\n"
-      << "  agent-pocket sessions [--tool all|antigravity|codex|dsh|cursor] [--limit 5]\n"
+      << "  agent-pocket sessions [--tool all|antigravity|codex|dsh|cursor|workbuddy|qwen] [--limit 5]\n"
       << "                                                       读取本地会话列表\n"
       << "  agent-pocket read --tool T --session ID [--limit 6]  读取指定会话的最近消息正文\n"
       << "  agent-pocket create --tool T --cwd PATH --prompt P   在指定工具创建会话\n"
@@ -85,7 +89,7 @@ void PrintUsage() {
 
 int PrintDoctorReport(const std::vector<ToolCheckResult>& results) {
   int ready_count = 0;
-  std::cout << "\n  [1/2] 本机工具体检（Antigravity / GPT Codex / DSH / Cursor）\n";
+  std::cout << "\n  [1/2] 本机工具体检（Antigravity / GPT Codex / DSH / Grok Build / WorkBuddy / 千问）\n";
   for (const auto& t : results) {
     const char* icon = "✗";
     const char* label = "未安装";
@@ -93,6 +97,9 @@ int PrintDoctorReport(const std::vector<ToolCheckResult>& results) {
       icon = "✓";
       label = "就绪";
       ++ready_count;
+    } else if (t.state == ToolState::kNotRunning) {
+      icon = "○";
+      label = "未启动";
     } else if (t.state == ToolState::kNeedsSetup) {
       icon = "⚠";
       label = "待补齐";
@@ -256,12 +263,14 @@ int main(int argc, char** argv) {
 
     auto results = RunFourToolDoctor();
     int ready = 0;
-    std::cout << "\n  [步骤 2/4] 本机主力工具自动体检（Antigravity / GPT Codex / DSH / Cursor）\n";
+    std::cout << "\n  [步骤 2/4] 本机主力工具自动体检（Antigravity / GPT Codex / DSH / Grok Build / WorkBuddy / 千问）\n";
     for (const auto& t : results) {
       const char* icon = (t.state == ToolState::kReady) ? "✓"
-                         : (t.state == ToolState::kNeedsSetup ? "⚠" : "✗");
+                         : (t.state == ToolState::kNotRunning ? "○"
+                            : (t.state == ToolState::kNeedsSetup ? "⚠" : "✗"));
       const char* label = (t.state == ToolState::kReady) ? "就绪"
-                          : (t.state == ToolState::kNeedsSetup ? "待补齐" : "未安装");
+                          : (t.state == ToolState::kNotRunning ? "未启动"
+                             : (t.state == ToolState::kNeedsSetup ? "待补齐" : "未安装"));
       if (t.state == ToolState::kReady) ++ready;
       std::cout << "    " << icon << " " << t.display_name;
       for (size_t i = t.display_name.size(); i < 14; ++i) std::cout << ' ';
@@ -348,6 +357,7 @@ int main(int argc, char** argv) {
     std::error_code ec;
     fs::create_directories(state_dir + "/sdk_data", ec);
     RestrictPermissions(state_dir, true);
+    RotateLogFileIfNeeded(state_dir + "/connector.log");
 
     auto dotenv = LoadDotEnv(state_dir + "/.env");
     auto get_cfg = [&](const std::string& flag, const char* env_key, const char* builtin_default) {
@@ -387,8 +397,11 @@ int main(int argc, char** argv) {
     cfg.nav_port = 0;
 
     RelayClient relay;
-    ConnectorDispatcher* active_dispatcher = nullptr;
     std::string endpoint_uid;
+    std::mutex inbound_mu;
+    std::condition_variable inbound_cv;
+    std::deque<IncomingCustomEvent> inbound_queue;
+    std::atomic<bool> inbound_stop{false};
     std::string err;
     if (!relay.Initialize(
             cfg,
@@ -398,7 +411,14 @@ int main(int argc, char** argv) {
                         << " seq=" << ev.server_seq
                         << " persist=" << ev.is_persistent
                         << " data=" << ev.custom_data.substr(0, 120) << "\n" << std::flush;
-              if (active_dispatcher) active_dispatcher->HandleIncoming(ev);
+              // Never run HandleIncoming synchronously on im_net_sdk's owner thread:
+              // doing so causes AB-BA deadlock when PollDesktopActivity holds dispatcher::mu_
+              // and calls SendCustom -> ClientContext::run_on_owner().
+              {
+                std::lock_guard<std::mutex> lk(inbound_mu);
+                inbound_queue.push_back(ev);
+              }
+              inbound_cv.notify_one();
             },
             &err)) {
       std::cerr << "\n  ✗ IM 中转层初始化失败: " << err << "\n";
@@ -433,9 +453,27 @@ int main(int argc, char** argv) {
         [&]() {
           std::cout << "\n  ✓ 收到主人 connector.update 指令：更新已就绪，正在退出旧进程以重启新版本...\n"
                     << std::flush;
+          g_restart_requested.store(true);
           g_stop_requested.store(true);
         });
-    active_dispatcher = &dispatcher;
+    std::thread inbound_worker([&]() {
+      while (true) {
+        IncomingCustomEvent ev;
+        {
+          std::unique_lock<std::mutex> lk(inbound_mu);
+          inbound_cv.wait(lk, [&]() {
+            return inbound_stop.load() || !inbound_queue.empty();
+          });
+          if (inbound_queue.empty()) {
+            if (inbound_stop.load()) break;
+            continue;
+          }
+          ev = std::move(inbound_queue.front());
+          inbound_queue.pop_front();
+        }
+        dispatcher.HandleIncoming(ev);
+      }
+    });
 
     std::cout << "  ✓ 已接入 Astro IM 中转通道！本机端点 ID: " << endpoint_uid << "\n";
     if (dispatcher.IsPaired()) {
@@ -448,6 +486,9 @@ int main(int argc, char** argv) {
 
     if (run_once) {
       std::cout << "  ✓ --once 联调检查通过，正在安全断开退出。\n\n";
+      inbound_stop.store(true);
+      inbound_cv.notify_all();
+      if (inbound_worker.joinable()) inbound_worker.join();
       relay.Shutdown();
       return 0;
     }
@@ -469,8 +510,13 @@ int main(int argc, char** argv) {
       std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
     if (watcher_thread.joinable()) watcher_thread.join();
+    inbound_stop.store(true);
+    inbound_cv.notify_all();
+    if (inbound_worker.joinable()) inbound_worker.join();
     relay.Shutdown();
-    return 0;
+    // Return non-zero (EX_TEMPFAIL=75) on update restart so launchd (SuccessfulExit=false)
+    // and systemd (Restart=on-failure) automatically relaunch the updated binary.
+    return g_restart_requested.load() ? 75 : 0;
   }
 
   if (cmd == "mock-phone") {

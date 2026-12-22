@@ -1,24 +1,54 @@
 package com.agentpocket.agent_pocket_app
 
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.SoundPool
+import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import io.flutter.FlutterInjector
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.FileInputStream
+import java.security.MessageDigest
 
 class MainActivity : FlutterActivity() {
+    companion object {
+        init {
+            try {
+                System.loadLibrary("agent_pocket_bridge")
+            } catch (_: Throwable) {
+            }
+        }
+
+        @JvmStatic
+        private external fun nativeNotifyEngineCreated(): Int
+
+        @JvmStatic
+        private external fun nativeReleaseImClientForEpoch(epoch: Int)
+    }
+
+    private var activityEpoch: Int = 0
     private var soundPool: SoundPool? = null
     private val loadedSounds = HashMap<String, Int>()
     private val readySoundIds = HashSet<Int>()
     private val pendingPlayIds = HashSet<Int>()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        try {
+            activityEpoch = nativeNotifyEngineCreated()
+        } catch (_: Throwable) {
+        }
         super.configureFlutterEngine(flutterEngine)
 
         MethodChannel(
@@ -41,6 +71,115 @@ class MainActivity : FlutterActivity() {
                 playAssetSound(asset)
             }
             result.success(null)
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.agentpocket/updater"
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getAppVersion" -> {
+                    try {
+                        val pInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            packageManager.getPackageInfo(
+                                packageName,
+                                PackageManager.PackageInfoFlags.of(0)
+                            )
+                        } else {
+                            @Suppress("DEPRECATION")
+                            packageManager.getPackageInfo(packageName, 0)
+                        }
+                        val buildNum = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            pInfo.longVersionCode
+                        } else {
+                            @Suppress("DEPRECATION")
+                            pInfo.versionCode.toLong()
+                        }
+                        result.success(
+                            mapOf(
+                                "version" to (pInfo.versionName ?: "0.0.0"),
+                                "build" to buildNum
+                            )
+                        )
+                    } catch (e: Exception) {
+                        result.error("VERSION_ERR", e.message, null)
+                    }
+                }
+                "sha256File" -> {
+                    val path = call.argument<String>("path")
+                    if (path.isNullOrEmpty()) {
+                        result.error("ARG_ERR", "path is required", null)
+                        return@setMethodCallHandler
+                    }
+                    Thread {
+                        try {
+                            val digest = MessageDigest.getInstance("SHA-256")
+                            FileInputStream(File(path)).use { fis ->
+                                val buf = ByteArray(64 * 1024)
+                                var read = fis.read(buf)
+                                while (read > 0) {
+                                    digest.update(buf, 0, read)
+                                    read = fis.read(buf)
+                                }
+                            }
+                            val hex = digest.digest().joinToString("") { "%02x".format(it) }
+                            Handler(Looper.getMainLooper()).post { result.success(hex) }
+                        } catch (e: Exception) {
+                            Handler(Looper.getMainLooper()).post {
+                                result.error("HASH_ERR", e.message, null)
+                            }
+                        }
+                    }.start()
+                }
+                "canRequestPackageInstalls" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        result.success(packageManager.canRequestPackageInstalls())
+                    } else {
+                        result.success(true)
+                    }
+                }
+                "openInstallPermissionSettings" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:$packageName")
+                        ).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                    }
+                    result.success(null)
+                }
+                "installApk" -> {
+                    val path = call.argument<String>("path")
+                    if (path.isNullOrEmpty()) {
+                        result.error("ARG_ERR", "path is required", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val file = File(path)
+                        if (!file.exists()) {
+                            result.error("FILE_NOT_FOUND", "APK not found: $path", null)
+                            return@setMethodCallHandler
+                        }
+                        val uri = FileProvider.getUriForFile(
+                            this,
+                            "$packageName.fileprovider",
+                            file
+                        )
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, "application/vnd.android.package-archive")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("INSTALL_ERR", e.message, null)
+                    }
+                }
+                else -> result.notImplemented()
+            }
         }
     }
 
@@ -130,7 +269,24 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun popSystemNavigator(): Boolean {
+        // Keep the FlutterEngine and IM connection alive in background on root back press,
+        // matching standard mobile IM behavior instead of destroying the Activity.
+        if (moveTaskToBack(true)) {
+            return true
+        }
+        return super.popSystemNavigator()
+    }
+
     override fun onDestroy() {
+        // Release the C++ IM client ONLY if it still belongs to this Activity's epoch
+        // (prevents an overlapping old Activity's onDestroy from killing a newly created engine).
+        if (activityEpoch != 0) {
+            try {
+                nativeReleaseImClientForEpoch(activityEpoch)
+            } catch (_: Throwable) {
+            }
+        }
         soundPool?.release()
         soundPool = null
         loadedSounds.clear()

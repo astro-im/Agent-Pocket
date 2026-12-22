@@ -348,3 +348,17 @@ jobs:
             release-assets/SHA256SUMS.txt
             connector/scripts/install.sh
             connector/scripts/install.ps1
+
+      - name: Sync Release to Aliyun OSS (when OSS secrets are configured)
+        if: env.AGENT_POCKET_OSS_ACCESS_KEY_ID != '' && env.AGENT_POCKET_OSS_ACCESS_KEY_SECRET != ''
+        env:
+          AGENT_POCKET_OSS_ACCESS_KEY_ID: ${{ secrets.AGENT_POCKET_OSS_ACCESS_KEY_ID }}
+          AGENT_POCKET_OSS_ACCESS_KEY_SECRET: ${{ secrets.AGENT_POCKET_OSS_ACCESS_KEY_SECRET }}
+          AGENT_POCKET_OSS_BUCKET: ${{ secrets.AGENT_POCKET_OSS_BUCKET }}
+          AGENT_POCKET_OSS_ENDPOINT: ${{ secrets.AGENT_POCKET_OSS_ENDPOINT }}
+        run: |
+          cp connector/scripts/install.sh release-assets/
+          cp connector/scripts/install.ps1 release-assets/
+          bash scripts/publish_connector_oss.sh "${{ inputs.release_tag || github.ref_name }}" \
+            --dir release-assets \
+            --commit "$(git rev-parse --short HEAD)"
