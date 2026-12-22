@@ -2,11 +2,14 @@
 
 #include "shell_util.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <map>
+#include <mutex>
 #include <sstream>
+#include <vector>
 
 namespace fs = std::filesystem;
 
