@@ -52,18 +52,36 @@ function Install-BundledPlugins {
             if (Test-Path $AgyDst) { Remove-Item -Path $AgyDst -Recurse -Force }
             Copy-Item -Path $AgySrc -Destination $AgyDst -Recurse -Force
 
-            # Windows 下若无 python3 命令，自动将 hooks.json 中的 python3 适配为 python / py -3
+            # Windows 下若无 python3 命令，自动将 hooks.json 与 sidecar.json 中的 python3 适配为 python / py -3
             $HooksFile = Join-Path $AgyDst "hooks.json"
-            if ((Test-Path $HooksFile) -and -not (Get-Command python3 -ErrorAction SilentlyContinue)) {
+            $SidecarFile = Join-Path $AgyDst "sidecars\relay\sidecar.json"
+            if (-not (Get-Command python3 -ErrorAction SilentlyContinue)) {
                 $PyCmd = $null
+                $PyBin = $null
+                $PyPreArgs = @()
                 if (Get-Command python -ErrorAction SilentlyContinue) {
                     $PyCmd = "python"
+                    $PyBin = "python"
                 } elseif (Get-Command py -ErrorAction SilentlyContinue) {
                     $PyCmd = "py -3"
+                    $PyBin = "py"
+                    $PyPreArgs = @("-3")
                 }
-                if ($PyCmd) {
+                if ($PyCmd -and (Test-Path $HooksFile)) {
                     $Raw = Get-Content -Path $HooksFile -Raw -Encoding UTF8
                     Set-Content -Path $HooksFile -Value ($Raw -replace '\bpython3\b', $PyCmd) -Encoding UTF8
+                }
+                if ($PyBin -and (Test-Path $SidecarFile)) {
+                    try {
+                        $ScObj = Get-Content -Path $SidecarFile -Raw -Encoding UTF8 | ConvertFrom-Json
+                        if ($ScObj.command -eq "python3") {
+                            $ScObj.command = $PyBin
+                            if ($PyPreArgs.Count -gt 0) {
+                                $ScObj.args = @($PyPreArgs + @($ScObj.args))
+                            }
+                            Set-Content -Path $SidecarFile -Value ($ScObj | ConvertTo-Json -Depth 5) -Encoding UTF8
+                        }
+                    } catch {}
                 }
             }
             Write-Host "✓ 已安装 Antigravity Bridge 插件到 $AgyDst" -ForegroundColor Green
@@ -200,6 +218,9 @@ try {
             throw "预编译压缩包中未找到 agent-pocket.exe"
         }
         $PkgRoot = $ExeFile.DirectoryName
+        # 若已有运行中的 agent-pocket 进程，先停止以释放 exe/dll 文件锁
+        Get-Process -Name "agent-pocket" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 300
         Copy-Item -Path $ExeFile.FullName -Destination $BinDst -Force
 
         # 若伴随 im_net_sdk.dll / 依赖 dll，一并复制到同目录

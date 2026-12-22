@@ -29,8 +29,8 @@
     "Stop": [
       {
         "type": "command",
-        "command": "python3 ./hooks/on_stop.py",
-        "timeout": 180
+        "command": "python3 ./hooks/on_stop_cleanup.py",
+        "timeout": 5
       }
     ]
   }

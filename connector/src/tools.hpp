@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -53,6 +54,11 @@ struct ActionResult {
   std::string fix_hint;
 };
 
+// Progress callback for long-running CLI turns (currently Grok Build / cursor `agent -p`).
+// Called with the runtime session id and the accumulated assistant markdown so far.
+using ToolProgressFn =
+    std::function<void(const std::string& runtime_session_id, const std::string& markdown)>;
+
 // Runs 4-tool onboarding doctor (Antigravity, Codex, DSH, Cursor).
 std::vector<ToolCheckResult> RunFourToolDoctor();
 
@@ -73,7 +79,8 @@ ActionResult CreateToolSession(const std::string& tool_id,
                                const std::string& cwd,
                                const std::string& prompt,
                                const std::string& title = "",
-                               const std::string& project_id = "");
+                               const std::string& project_id = "",
+                               const ToolProgressFn& on_progress = nullptr);
 
 // Sends a follow-up message / resumes an existing session in the target tool.
 // For codex: mode="queue" (default, desktop visible) or "exec" (immediate CLI reply).
@@ -81,7 +88,8 @@ ActionResult SendToolMessage(const std::string& tool_id,
                              const std::string& session_id,
                              const std::string& cwd,
                              const std::string& prompt,
-                             const std::string& mode_override = "");
+                             const std::string& mode_override = "",
+                             const ToolProgressFn& on_progress = nullptr);
 
 // Updates a session's title or archived state (Antigravity native UpdateConversation + local title store).
 ActionResult UpdateToolSession(const std::string& tool_id,
@@ -98,5 +106,8 @@ std::string GetCustomSessionTitle(const std::string& tool_id, const std::string&
 
 // Inspects cwd for uncommitted Git changes and returns a JSON object string (or "{}" if none/non-git).
 std::string BuildGitDiffJson(const std::string& cwd);
+
+// Returns true if an Antigravity conversation is currently in RUN_STATE_RUNNING.
+bool IsAntigravityConversationRunning(const std::string& session_id);
 
 }  // namespace agent_pocket

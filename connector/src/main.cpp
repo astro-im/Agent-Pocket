@@ -4,6 +4,8 @@
 #include "tools.hpp"
 
 #include <csignal>
+#include <cstdio>
+#include <cstdlib>
 
 #include <atomic>
 #include <chrono>
@@ -77,6 +79,7 @@ void PrintUsage() {
       << "  agent-pocket mock-phone --code UID-CODE [--tool dsh] [--cwd PATH] [--prompt P]\n"
       << "                                                       模拟手机端经真实 Astro IM 中转完成配对与远程派活\n"
       << "  agent-pocket unpair                                  清空本机主人绑定（重置后运行 up 生成新配对码）\n"
+      << "  agent-pocket uninstall                               移除开机自启、桥接插件并卸载本机连接器\n"
       << "  agent-pocket status                                  查看 SDK 版本与本机就绪摘要\n";
 }
 
@@ -114,7 +117,12 @@ std::string ArgValue(int argc, char** argv, const std::string& flag, const std::
 void RemoveAutoStartRegistration() {
   std::error_code ec;
 #ifdef __APPLE__
-  fs::remove(HomeDir() + "/Library/LaunchAgents/com.agentpocket.connector.plist", ec);
+  std::string plist = HomeDir() + "/Library/LaunchAgents/com.agentpocket.connector.plist";
+  if (PathExists(plist)) {
+    RunCommand("launchctl bootout \"gui/$(id -u)\" " + ShellQuote(plist) + " >/dev/null 2>&1 || "
+               "launchctl unload " + ShellQuote(plist) + " >/dev/null 2>&1 || true", "", 3000);
+    fs::remove(plist, ec);
+  }
 #elif defined(_WIN32)
   std::string appdata = GetEnvString("APPDATA");
   if (!appdata.empty()) {
@@ -123,15 +131,65 @@ void RemoveAutoStartRegistration() {
 #else
   std::string svc = HomeDir() + "/.config/systemd/user/agent-pocket.service";
   if (PathExists(svc)) {
-    RunCommand("systemctl --user disable agent-pocket.service >/dev/null 2>&1 || true", "", 3000);
+    RunCommand("systemctl --user disable --now agent-pocket.service >/dev/null 2>&1 || true", "", 3000);
     fs::remove(svc, ec);
   }
+#endif
+}
+
+void ScheduleSelfUninstall(const std::string& state_dir) {
+  std::error_code ec;
+  RemoveAutoStartRegistration();
+
+  // Remove bundled bridge plugins (never touches user projects or IDE data)
+  std::string agy_plugin = HomeDir() + "/.gemini/config/plugins/agent-pocket-bridge";
+  if (PathExists(agy_plugin)) {
+    fs::remove_all(agy_plugin, ec);
+  }
+#ifdef __APPLE__
+  std::string dsh_bin = "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh";
+  if (IsExecutable(dsh_bin)) {
+    RunCommand(ShellQuote(dsh_bin) + " plugin --profile desktop remove @agent-pocket/dsh-bridge >/dev/null 2>&1 || true",
+               "", 4000);
+  }
+#elif defined(_WIN32)
+  RunCommand("dsh plugin --profile desktop remove @agent-pocket/dsh-bridge >nul 2>&1", "", 4000);
+#else
+  RunCommand("command -v dsh >/dev/null 2>&1 && dsh plugin --profile desktop remove @agent-pocket/dsh-bridge >/dev/null 2>&1 || true",
+             "", 4000);
+#endif
+
+  // Spawn a detached cleanup command after this process exits so locked binaries/files can be removed cleanly
+#ifdef _WIN32
+  std::string local_app = GetEnvString("LOCALAPPDATA");
+  std::string install_root = local_app.empty() ? "" : (local_app + "\\AgentPocket");
+  std::string cleanup = "timeout /t 2 /nobreak >nul";
+  if (!install_root.empty()) {
+    cleanup += " & rmdir /s /q " + ShellQuote(install_root);
+  }
+  if (!state_dir.empty()) {
+    cleanup += " & rmdir /s /q " + ShellQuote(state_dir);
+  }
+  std::string detached = "start \"\" /b cmd /c \"" + cleanup + "\"";
+  std::system(detached.c_str());
+#else
+  std::string install_dir = HomeDir() + "/.local/bin";
+  std::string cleanup =
+      "sleep 2; rm -rf " +
+      ShellQuote(install_dir + "/agent-pocket") + " " +
+      ShellQuote(install_dir + "/libim_net_sdk.dylib") + " " +
+      ShellQuote(install_dir + "/libim_net_sdk.so") + " " +
+      ShellQuote(state_dir);
+  std::string detached = "nohup /bin/sh -c " + ShellQuote(cleanup) + " >/dev/null 2>&1 &";
+  std::system(detached.c_str());
 #endif
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
+  // connector.log is a redirected file: force line buffering so logs are visible in real time.
+  std::setvbuf(stdout, nullptr, _IOLBF, 0);
   if (argc < 2) {
     PrintUsage();
     return 0;
@@ -152,6 +210,13 @@ int main(int argc, char** argv) {
     } else {
       std::cout << "当前本机尚未绑定任何手机账号。\n";
     }
+    return 0;
+  }
+
+  if (cmd == "uninstall") {
+    std::string state_dir = ArgValue(argc, argv, "--state-dir", HomeDir() + "/.agent-pocket");
+    ScheduleSelfUninstall(state_dir);
+    std::cout << "✓ 已移除开机自启与桥接插件，正在后台清理连接器程序与配置目录（" << state_dir << "）。\n";
     return 0;
   }
 
@@ -355,9 +420,19 @@ int main(int argc, char** argv) {
           std::string send_err;
           return relay.SendCustom(out.to_uid, out.json, out.need_persist, out.need_push, &send_err);
         },
+        [&](bool uninstall) {
+          if (uninstall) {
+            ScheduleSelfUninstall(state_dir);
+            std::cout << "\n  ✓ 收到主人 pair.revoke (uninstall=true) 指令：已清空绑定、移除开机自启与插件，退出后将自动卸载连接器。\n";
+          } else {
+            RemoveAutoStartRegistration();
+            std::cout << "\n  ✓ 收到主人 pair.revoke 指令：已清空绑定、移除开机自启并停止工作。\n";
+          }
+          g_stop_requested.store(true);
+        },
         [&]() {
-          RemoveAutoStartRegistration();
-          std::cout << "\n  ✓ 收到主人 pair.revoke 指令：已清空绑定、移除开机自启并停止工作。\n";
+          std::cout << "\n  ✓ 收到主人 connector.update 指令：更新已就绪，正在退出旧进程以重启新版本...\n"
+                    << std::flush;
           g_stop_requested.store(true);
         });
     active_dispatcher = &dispatcher;
@@ -591,6 +666,7 @@ int main(int argc, char** argv) {
 
     std::vector<OutgoingEnvelope> sent;
     bool shutdown_called = false;
+    bool uninstall_requested = false;
     auto initial_pair = RelayClient::GeneratePairingCode("104829");
     std::string orig_code = initial_pair.one_time_code;
 
@@ -600,7 +676,10 @@ int main(int argc, char** argv) {
           sent.push_back(out);
           return true;
         },
-        [&]() { shutdown_called = true; });
+        [&](bool uninstall) {
+          shutdown_called = true;
+          uninstall_requested = uninstall;
+        });
 
     auto fail = [&](const char* name) {
       std::cerr << "✗ selftest failed: " << name << "\n";
@@ -666,12 +745,14 @@ int main(int argc, char** argv) {
       return fail("cli.exec output");
     }
 
-    // 6. Owner pair.revoke clears owner & invokes shutdown
+    // 6. Owner pair.revoke (with uninstall:true) clears owner & invokes shutdown
     if (!d.HandleIncoming({"m16", "phone_owner", "pc_1",
-                           "{\"v\":1,\"kind\":\"pair.revoke\",\"id\":\"rev_1\"}", "", 16, true})) {
+                           "{\"v\":1,\"kind\":\"pair.revoke\",\"id\":\"rev_1\",\"uninstall\":true}", "", 16, true})) {
       return fail("pair.revoke");
     }
-    if (!d.IsRevoked() || d.IsPaired() || !shutdown_called) return fail("revoke shutdown");
+    if (!d.IsRevoked() || d.IsPaired() || !shutdown_called || !uninstall_requested) {
+      return fail("revoke shutdown/uninstall");
+    }
 
     fs::remove_all(tmp_dir, ec);
     std::cout << "✓ selftest 全部通过（6/6：配对错3次换码 / 公钥锁主 / 陌生人拦截 / 幂等去重 / cli.exec / pair.revoke 停机），共发出 "

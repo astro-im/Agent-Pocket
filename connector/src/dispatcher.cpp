@@ -4,9 +4,14 @@
 #include "tools.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <cctype>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <memory>
 #include <sstream>
 #include <thread>
 
@@ -128,36 +133,117 @@ std::string BuildProjectsJson(const std::vector<ProjectSummary>& projects) {
 }
 
 std::string BuildSessionsJson(const std::vector<ProjectSummary>& projects) {
-  auto sessions = ListToolSessions("all", 6);
-  std::ostringstream os;
-  os << "[";
+  auto raw_sessions = ListToolSessions("all", 60);
+
+  // Interleave sessions across tools (round-robin) so every tool gets fair coverage
+  // even when we enforce a safe single-message payload budget for the IM relay.
+  std::map<std::string, std::vector<SessionSummary>> by_tool;
+  std::vector<std::string> tool_order;
+  for (auto& s : raw_sessions) {
+    if (by_tool.find(s.tool_id) == by_tool.end()) {
+      tool_order.push_back(s.tool_id);
+    }
+    by_tool[s.tool_id].push_back(std::move(s));
+  }
+  std::vector<SessionSummary> sessions;
+  sessions.reserve(raw_sessions.size());
+  size_t round = 0;
+  while (true) {
+    bool pushed = false;
+    for (const auto& tid : tool_order) {
+      auto& vec = by_tool[tid];
+      if (round < vec.size()) {
+        sessions.push_back(std::move(vec[round]));
+        pushed = true;
+      }
+    }
+    if (!pushed) break;
+    ++round;
+  }
+
+  // Keep total sessions JSON safely under 48 KB so the full node.sync envelope fits cleanly.
+  constexpr size_t kMaxSessionsJsonBytes = 48 * 1024;
+  std::string out = "[";
+  size_t emitted = 0;
   for (size_t i = 0; i < sessions.size(); ++i) {
-    if (i > 0) os << ",";
     const auto& s = sessions[i];
-    std::string proj_name = s.project_path;
+    std::string proj_name;
     std::string proj_path = s.project_path;
+    bool matched = false;
+    // 1. Exact match by project id or path within same tool
     for (const auto& p : projects) {
-      if (p.tool_id == s.tool_id &&
-          (p.id == s.project_path || p.path == s.project_path ||
-           (!p.name.empty() && s.project_path.find(p.name) != std::string::npos))) {
+      if (p.tool_id == s.tool_id && !s.project_path.empty() &&
+          (p.id == s.project_path || p.path == s.project_path)) {
         proj_name = p.name;
         if (!p.path.empty()) proj_path = p.path;
+        matched = true;
         break;
       }
     }
-    if (proj_name == "outside-of-project") proj_name = "未归属项目";
+    // 2. Exact match by real filesystem path across any tool
+    if (!matched && !s.project_path.empty() &&
+        (s.project_path[0] == '/' || s.project_path.find('\\') != std::string::npos)) {
+      for (const auto& p : projects) {
+        if (!p.path.empty() && p.path == s.project_path) {
+          proj_name = p.name;
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        std::string trimmed = s.project_path;
+        while (trimmed.size() > 1 && (trimmed.back() == '/' || trimmed.back() == '\\')) {
+          trimmed.pop_back();
+        }
+        std::string base = fs::path(trimmed).filename().string();
+        proj_name = base.empty() ? trimmed : base;
+        proj_path = trimmed;
+        matched = true;
+      }
+    }
+    if (!matched) {
+      if (s.project_path == "outside-of-project") {
+        proj_name = "未归属项目";
+        proj_path.clear();
+      } else if (s.tool_id == "antigravity" && s.project_path.size() == 36 &&
+                 s.project_path[8] == '-' && s.project_path[13] == '-') {
+        // Avoid leaking raw Antigravity projectId UUID when workspace URI is unavailable
+        proj_name.clear();
+        proj_path.clear();
+      } else {
+        proj_name = s.project_path;
+      }
+    }
     std::string custom_title = GetCustomSessionTitle(s.tool_id, s.session_id);
     std::string eff_title = custom_title.empty() ? s.title : custom_title;
-    os << "{\"tool_id\":\"" << JsonEscape(s.tool_id) << "\","
-       << "\"runtime_session_id\":\"" << JsonEscape(s.session_id) << "\","
-       << "\"title\":\"" << JsonEscape(eff_title) << "\","
-       << "\"project_name\":\"" << JsonEscape(proj_name) << "\","
-       << "\"project_path\":\"" << JsonEscape(proj_path) << "\","
-       << "\"updated_at\":\"" << JsonEscape(s.updated_at) << "\","
-       << "\"status\":\"" << JsonEscape(s.status) << "\"}";
+    std::ostringstream item;
+    if (emitted > 0) item << ",";
+    item << "{\"tool_id\":\"" << JsonEscape(s.tool_id) << "\","
+         << "\"runtime_session_id\":\"" << JsonEscape(s.session_id) << "\","
+         << "\"title\":\"" << JsonEscape(eff_title) << "\","
+         << "\"project_name\":\"" << JsonEscape(proj_name) << "\","
+         << "\"project_path\":\"" << JsonEscape(proj_path) << "\","
+         << "\"updated_at\":\"" << JsonEscape(s.updated_at) << "\","
+         << "\"status\":\"" << JsonEscape(s.status) << "\"}";
+    std::string chunk = item.str();
+    if (out.size() + chunk.size() + 1 > kMaxSessionsJsonBytes) {
+      break;
+    }
+    out += chunk;
+    ++emitted;
   }
-  os << "]";
-  return os.str();
+  out += "]";
+  return out;
+}
+
+bool IsTemporarySessionTitle(const std::string& title) {
+  std::string t = Trim(title);
+  if (t.size() < 6) return false;
+  std::string prefix = t.substr(0, 6);
+  for (char& ch : prefix) {
+    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  }
+  return prefix == "[temp]";
 }
 
 }  // namespace
@@ -165,12 +251,14 @@ std::string BuildSessionsJson(const std::vector<ProjectSummary>& projects) {
 ConnectorDispatcher::ConnectorDispatcher(std::string state_dir,
                                          PairingCode initial_pairing,
                                          SendFn send_fn,
-                                         ShutdownFn on_revoke_shutdown)
+                                         ShutdownFn on_revoke_shutdown,
+                                         RestartFn on_restart_requested)
     : state_dir_(std::move(state_dir)),
       owner_file_(state_dir_ + "/owner.json"),
       pairing_(std::move(initial_pairing)),
       send_fn_(std::move(send_fn)),
-      on_revoke_shutdown_(std::move(on_revoke_shutdown)) {
+      on_revoke_shutdown_(std::move(on_revoke_shutdown)),
+      on_restart_requested_(std::move(on_restart_requested)) {
   std::error_code ec;
   fs::create_directories(state_dir_, ec);
   RestrictPermissions(state_dir_, true);
@@ -297,11 +385,14 @@ bool ConnectorDispatcher::HandleIncoming(const IncomingCustomEvent& ev) {
   }
 
   if (kind == "pair.revoke") {
+    bool uninstall = ExtractJsonBoolField(ev.custom_data, "uninstall", false);
     std::string prev_owner = owner_user_id_;
     ClearOwnerState();
     revoked_ = true;
-    SendReply(prev_owner, "pair.revoked", "{\"stopped\":true}", true, false);
-    if (on_revoke_shutdown_) on_revoke_shutdown_();
+    SendReply(prev_owner, "pair.revoked",
+              std::string("{\"stopped\":true,\"uninstalled\":") + (uninstall ? "true" : "false") + "}",
+              true, false);
+    if (on_revoke_shutdown_) on_revoke_shutdown_(uninstall);
     return true;
   }
 
@@ -337,8 +428,28 @@ bool ConnectorDispatcher::HandleIncoming(const IncomingCustomEvent& ev) {
       send_fn({to_uid, os.str(), need_persist, need_push});
     };
 
-    std::thread([client_sid, tool, cwd, project_id, prompt, title, emit]() {
-      auto res = CreateToolSession(tool, cwd, prompt, title, project_id);
+    std::thread([this, client_sid, tool, cwd, project_id, prompt, title, emit]() {
+      ToolProgressFn on_progress = nullptr;
+      if (tool == "cursor") {
+        // Grok Build turns can take minutes: ack immediately, then stream accumulated text.
+        emit("task.ack",
+             "{\"ok\":true,\"session_id\":\"" + JsonEscape(client_sid) +
+                 "\",\"tool\":\"cursor\",\"mode\":\"summary_handoff\",\"status\":\"running\","
+                 "\"runtime_session_id\":\"\"}",
+             true, false);
+        auto last_emit = std::make_shared<std::chrono::steady_clock::time_point>();
+        on_progress = [emit, client_sid, last_emit](const std::string& rsid, const std::string& md) {
+          auto now = std::chrono::steady_clock::now();
+          if (now - *last_emit < std::chrono::milliseconds(800)) return;
+          *last_emit = now;
+          emit("stream.delta",
+               "{\"session_id\":\"" + JsonEscape(client_sid) +
+                   "\",\"tool\":\"cursor\",\"runtime_session_id\":\"" + JsonEscape(rsid) +
+                   "\",\"markdown\":\"" + JsonEscape(md) + "\"}",
+               false, false);
+        };
+      }
+      auto res = CreateToolSession(tool, cwd, prompt, title, project_id, on_progress);
       if (!res.ok) {
         emit("error",
              "{\"session_id\":\"" + JsonEscape(client_sid) +
@@ -349,13 +460,17 @@ bool ConnectorDispatcher::HandleIncoming(const IncomingCustomEvent& ev) {
         return;
       }
 
-      emit("task.ack",
-           "{\"ok\":true,\"session_id\":\"" + JsonEscape(client_sid) +
-               "\",\"tool\":\"" + JsonEscape(res.tool_id) +
-               "\",\"mode\":\"" + JsonEscape(res.mode) +
-               "\",\"status\":\"running\",\"runtime_session_id\":\"" +
-               JsonEscape(res.session_id) + "\"}",
-           true, false);
+      MarkPhoneActivity(tool, res.session_id);
+
+      if (tool != "cursor") {  // cursor already acked before the (long) synchronous run
+        emit("task.ack",
+             "{\"ok\":true,\"session_id\":\"" + JsonEscape(client_sid) +
+                 "\",\"tool\":\"" + JsonEscape(res.tool_id) +
+                 "\",\"mode\":\"" + JsonEscape(res.mode) +
+                 "\",\"status\":\"running\",\"runtime_session_id\":\"" +
+                 JsonEscape(res.session_id) + "\"}",
+             true, false);
+      }
 
       // For async desktop_live tools (Antigravity & DSH bridge), poll & stream real assistant reply.
       if (tool == "antigravity" || (tool == "dsh" && res.mode == "desktop_live")) {
@@ -367,18 +482,8 @@ bool ConnectorDispatcher::HandleIncoming(const IncomingCustomEvent& ev) {
 
           bool still_running = false;
           if (tool == "antigravity") {
-            std::string ls_addr = GetEnvString("ANTIGRAVITY_LS_ADDRESS");
-            std::string csrf = GetEnvString("ANTIGRAVITY_CSRF_TOKEN");
-            if (!ls_addr.empty() && !csrf.empty()) {
-              std::string q =
-                  "curl -sS --max-time 3 -X POST " +
-                  ShellQuote("http://" + ls_addr + "/product.v1.ConversationService/GetConversation") +
-                  " -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1'" +
-                  " -H " + ShellQuote("x-antigravity-csrf-token: " + csrf) +
-                  " -d " + ShellQuote("{\"conversationId\":\"" + JsonEscape(res.session_id) + "\"}");
-              auto st = RunCommand(q, "", 4000);
-              still_running = (st.stdout_text.find("RUN_STATE_RUNNING") != std::string::npos);
-            }
+            MarkPhoneActivity("antigravity", res.session_id);
+            still_running = IsAntigravityConversationRunning(res.session_id);
 
             // 1. Check live PreToolUse hook pending question first (supports remote in-session reply!)
             std::string hook_q = HomeDir() + "/.agent-pocket/agy-bridge/pending/" +
@@ -397,13 +502,6 @@ bool ConnectorDispatcher::HandleIncoming(const IncomingCustomEvent& ev) {
                          "\",\"can_reply_remotely\":true,\"data\":" + qjson + "}",
                      true, true);
               }
-            }
-
-            // If Stop hook is holding the active follow-up window, this turn is already complete!
-            std::string hook_idle = HomeDir() + "/.agent-pocket/agy-bridge/pending/" +
-                                    res.session_id + ".idle";
-            if (PathExists(hook_idle)) {
-              still_running = false;
             }
 
             // 2. Fallback: detect pending ask_question options on the latest transcript line
@@ -487,8 +585,7 @@ for tc in d.get("tool_calls") or []:
              "{\"session_id\":\"" + JsonEscape(client_sid) +
                  "\",\"tool\":\"" + JsonEscape(tool) +
                  "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
-                 "\",\"markdown\":\"" + JsonEscape(final_md) +
-                 "\",\"git_diff\":" + BuildGitDiffJson(cwd) + "}",
+                 "\",\"markdown\":\"" + JsonEscape(final_md) + "\"}",
              true, true);
         return;
       }
@@ -497,8 +594,7 @@ for tc in d.get("tool_calls") or []:
            "{\"session_id\":\"" + JsonEscape(client_sid) +
                "\",\"tool\":\"" + JsonEscape(res.tool_id) +
                "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
-               "\",\"markdown\":\"" + JsonEscape(res.reply_text) +
-               "\",\"git_diff\":" + BuildGitDiffJson(cwd) + "}",
+               "\",\"markdown\":\"" + JsonEscape(res.reply_text) + "\"}",
            true, true);
     }).detach();
     return true;
@@ -526,20 +622,46 @@ for tc in d.get("tool_calls") or []:
       send_fn({to_uid, os.str(), need_persist, need_push});
     };
 
-    std::thread([client_sid, tool, sid, cwd, prompt, mode, emit]() {
-      // Snapshot previous assistant message before sending so we detect the new turn's reply.
+    std::thread([this, client_sid, tool, sid, cwd, prompt, mode, emit]() {
+      // Snapshot previous messages before sending so we detect the new turn's reply.
       std::string prev_assistant;
-      if (tool == "dsh" || tool == "antigravity") {
-        auto before = ReadToolSession(tool, sid, 6);
-        for (auto it = before.rbegin(); it != before.rend(); ++it) {
-          if (it->role == "assistant") {
-            prev_assistant = it->text;
-            break;
+      size_t prev_assistant_count = 0;
+      size_t prev_user_count = 0;
+      if (tool == "dsh" || tool == "antigravity" || tool == "codex") {
+        auto before = ReadToolSession(tool, sid, 10000);
+        for (const auto& m : before) {
+          if (m.role == "assistant") {
+            ++prev_assistant_count;
+            prev_assistant = m.text;
+          } else if (m.role == "user") {
+            ++prev_user_count;
           }
         }
       }
 
-      auto res = SendToolMessage(tool, sid, cwd, prompt, mode);
+      ToolProgressFn on_progress = nullptr;
+      if (tool == "cursor") {
+        // Grok Build (`agent -p`) runs the whole turn synchronously and can take minutes:
+        // ack right away so the phone knows the PC accepted it, then stream progress.
+        emit("task.ack",
+             "{\"ok\":true,\"session_id\":\"" + JsonEscape(client_sid) +
+                 "\",\"tool\":\"cursor\",\"mode\":\"summary_handoff\",\"status\":\"running\","
+                 "\"runtime_session_id\":\"" + JsonEscape(sid) + "\"}",
+             true, false);
+        auto last_emit = std::make_shared<std::chrono::steady_clock::time_point>();
+        on_progress = [emit, client_sid, last_emit](const std::string& rsid, const std::string& md) {
+          auto now = std::chrono::steady_clock::now();
+          if (now - *last_emit < std::chrono::milliseconds(800)) return;
+          *last_emit = now;
+          emit("stream.delta",
+               "{\"session_id\":\"" + JsonEscape(client_sid) +
+                   "\",\"tool\":\"cursor\",\"runtime_session_id\":\"" + JsonEscape(rsid) +
+                   "\",\"markdown\":\"" + JsonEscape(md) + "\"}",
+               false, false);
+        };
+      }
+
+      auto res = SendToolMessage(tool, sid, cwd, prompt, mode, on_progress);
       if (!res.ok) {
         emit("error",
              "{\"session_id\":\"" + JsonEscape(client_sid) +
@@ -550,33 +672,26 @@ for tc in d.get("tool_calls") or []:
         return;
       }
 
-      emit("task.ack",
-           "{\"ok\":true,\"session_id\":\"" + JsonEscape(client_sid) +
-               "\",\"tool\":\"" + JsonEscape(res.tool_id) +
-               "\",\"mode\":\"" + JsonEscape(res.mode) +
-               "\",\"status\":\"running\",\"runtime_session_id\":\"" +
-               JsonEscape(res.session_id) + "\"}",
-           true, false);
+      MarkPhoneActivity(tool, res.session_id);
+
+      if (tool != "cursor") {
+        emit("task.ack",
+             "{\"ok\":true,\"session_id\":\"" + JsonEscape(client_sid) +
+                 "\",\"tool\":\"" + JsonEscape(res.tool_id) +
+                 "\",\"mode\":\"" + JsonEscape(res.mode) +
+                 "\",\"status\":\"running\",\"runtime_session_id\":\"" +
+                 JsonEscape(res.session_id) + "\"}",
+             true, false);
+      }
 
       if (tool == "antigravity") {
         std::string last_text;
         std::string last_question_sig;
-        bool is_in_session = (res.mode == "hook_live_question" || res.mode == "hook_live_continue");
+        bool is_in_session = (res.mode == "hook_live_question" || res.mode == "sidecar_live");
         for (int tick = 0; tick < 80; ++tick) {
           std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-          bool still_running = false;
-          std::string ls_addr = GetEnvString("ANTIGRAVITY_LS_ADDRESS");
-          std::string csrf = GetEnvString("ANTIGRAVITY_CSRF_TOKEN");
-          if (!ls_addr.empty() && !csrf.empty()) {
-            std::string q =
-                "curl -sS --max-time 3 -X POST " +
-                ShellQuote("http://" + ls_addr + "/product.v1.ConversationService/GetConversation") +
-                " -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1'" +
-                " -H " + ShellQuote("x-antigravity-csrf-token: " + csrf) +
-                " -d " + ShellQuote("{\"conversationId\":\"" + JsonEscape(res.session_id) + "\"}");
-            auto gr = RunCommand(q, "", 4000);
-            still_running = (gr.stdout_text.find("RUN_STATE_RUNNING") != std::string::npos);
-          }
+          MarkPhoneActivity("antigravity", res.session_id);
+          bool still_running = IsAntigravityConversationRunning(res.session_id);
 
           std::string hook_q = HomeDir() + "/.agent-pocket/agy-bridge/pending/" +
                                res.session_id + ".question.json";
@@ -594,12 +709,6 @@ for tc in d.get("tool_calls") or []:
                        "\",\"can_reply_remotely\":true,\"data\":" + qjson + "}",
                    true, true);
             }
-          }
-
-          std::string hook_idle = HomeDir() + "/.agent-pocket/agy-bridge/pending/" +
-                                  res.session_id + ".idle";
-          if (PathExists(hook_idle)) {
-            still_running = false;
           }
 
           std::string tr_path = HomeDir() + "/.gemini/antigravity/brain/" + res.session_id +
@@ -638,16 +747,19 @@ for tc in d.get("tool_calls") or []:
             }
           }
 
-          auto msgs = ReadToolSession("antigravity", res.session_id, 6);
+          auto msgs = ReadToolSession("antigravity", res.session_id, 10000);
           std::string latest_assistant;
-          for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) {
-            if (it->role == "assistant" && !it->text.empty()) {
-              latest_assistant = it->text;
-              break;
+          size_t cur_assistant_count = 0;
+          for (const auto& m : msgs) {
+            if (m.role == "assistant" && !m.text.empty()) {
+              ++cur_assistant_count;
+              latest_assistant = m.text;
             }
           }
           bool is_new_reply = !latest_assistant.empty() &&
-                              (!is_in_session || latest_assistant != prev_assistant);
+                              (!is_in_session ||
+                               cur_assistant_count > prev_assistant_count ||
+                               latest_assistant != prev_assistant);
           if (is_new_reply && latest_assistant != last_text) {
             last_text = latest_assistant;
             if (still_running) {
@@ -664,12 +776,15 @@ for tc in d.get("tool_calls") or []:
         }
         if (!last_text.empty() || last_question_sig.empty()) {
           std::string final_md =
-              last_text.empty() ? "Antigravity 已接力启动，请稍后刷新查看进度" : last_text;
+              last_text.empty()
+                  ? (is_in_session ? "Antigravity 已在原会话启动执行，请稍后刷新查看进度"
+                                   : "Antigravity 已接力启动，请稍后刷新查看进度")
+                  : last_text;
           emit("stream.final",
                "{\"session_id\":\"" + JsonEscape(client_sid) +
                    "\",\"tool\":\"antigravity\",\"runtime_session_id\":\"" +
                    JsonEscape(res.session_id) + "\",\"markdown\":\"" +
-                   JsonEscape(final_md) + "\",\"git_diff\":" + BuildGitDiffJson(cwd) + "}",
+                   JsonEscape(final_md) + "\"}",
                true, true);
         }
         return;
@@ -680,15 +795,19 @@ for tc in d.get("tool_calls") or []:
         int stable_ticks = 0;
         for (int tick = 0; tick < 80; ++tick) {
           std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-          auto msgs = ReadToolSession("dsh", res.session_id, 6);
+          auto msgs = ReadToolSession("dsh", res.session_id, 10000);
           std::string latest;
-          for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) {
-            if (it->role == "assistant" && !it->text.empty()) {
-              latest = it->text;
-              break;
+          size_t cur_assistant_count = 0;
+          for (const auto& m : msgs) {
+            if (m.role == "assistant" && !m.text.empty()) {
+              ++cur_assistant_count;
+              latest = m.text;
             }
           }
-          if (!latest.empty() && latest != prev_assistant) {
+          bool has_new_reply = !latest.empty() &&
+                               (cur_assistant_count > prev_assistant_count ||
+                                latest != prev_assistant);
+          if (has_new_reply) {
             if (latest != last_text) {
               last_text = latest;
               stable_ticks = 0;
@@ -708,8 +827,51 @@ for tc in d.get("tool_calls") or []:
              "{\"session_id\":\"" + JsonEscape(client_sid) +
                  "\",\"tool\":\"dsh\",\"runtime_session_id\":\"" +
                  JsonEscape(res.session_id) + "\",\"markdown\":\"" +
-                 JsonEscape(last_text.empty() ? "DSH 桌面端已接收续聊指令" : last_text) +
-                 "\",\"git_diff\":" + BuildGitDiffJson(cwd) + "}",
+                 JsonEscape(last_text.empty() ? "DSH 桌面端已接收续聊指令" : last_text) + "\"}",
+             true, true);
+        return;
+      }
+
+      if (tool == "codex" && res.mode == "desktop_live") {
+        std::string last_text;
+        bool desktop_picked_up = false;
+        for (int tick = 0; tick < 80; ++tick) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+          auto msgs = ReadToolSession("codex", res.session_id, 10000);
+          std::string latest;
+          size_t cur_assistant_count = 0;
+          size_t cur_user_count = 0;
+          for (const auto& m : msgs) {
+            if (m.role == "assistant") {
+              ++cur_assistant_count;
+              if (!m.text.empty()) latest = m.text;
+            } else if (m.role == "user") {
+              ++cur_user_count;
+            }
+          }
+          if (cur_user_count > prev_user_count) {
+            desktop_picked_up = true;
+          }
+          if (!latest.empty() &&
+              (cur_assistant_count > prev_assistant_count || latest != prev_assistant)) {
+            last_text = latest;
+            break;
+          }
+          if (!desktop_picked_up && tick >= 13) {
+            break;
+          }
+        }
+        std::string final_md = last_text;
+        if (final_md.empty()) {
+          final_md = desktop_picked_up
+                         ? "Codex 桌面端正在处理中，请稍后点击右上角刷新查看完整回复。"
+                         : "消息已加入 Codex 队列，但桌面端暂未开始处理（请确认 Codex 桌面端已打开，或稍后点击右上角刷新）。";
+        }
+        emit("stream.final",
+             "{\"session_id\":\"" + JsonEscape(client_sid) +
+                 "\",\"tool\":\"codex\",\"runtime_session_id\":\"" +
+                 JsonEscape(res.session_id) + "\",\"markdown\":\"" +
+                 JsonEscape(final_md) + "\"}",
              true, true);
         return;
       }
@@ -718,8 +880,7 @@ for tc in d.get("tool_calls") or []:
            "{\"session_id\":\"" + JsonEscape(client_sid) +
                "\",\"tool\":\"" + JsonEscape(res.tool_id) +
                "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
-               "\",\"markdown\":\"" + JsonEscape(res.reply_text) +
-               "\",\"git_diff\":" + BuildGitDiffJson(cwd) + "}",
+               "\",\"markdown\":\"" + JsonEscape(res.reply_text) + "\"}",
            true, true);
     }).detach();
     return true;
@@ -729,7 +890,7 @@ for tc in d.get("tool_calls") or []:
     std::string client_sid = ExtractJsonStringField(ev.custom_data, "session_id");
     std::string tool = ExtractJsonStringField(ev.custom_data, "tool");
     std::string sid = ExtractJsonStringField(ev.custom_data, "runtime_session_id");
-    auto msgs = ReadToolSession(tool, sid, 10);
+    auto msgs = ReadToolSession(tool, sid, 30);
     std::ostringstream os;
     os << "{\"session_id\":\"" << JsonEscape(client_sid)
        << "\",\"tool\":\"" << JsonEscape(tool)
@@ -944,41 +1105,129 @@ for tc in d.get("tool_calls") or []:
   }
 
   if (kind == "connector.update") {
+    static std::atomic<bool> update_in_progress{false};
+    bool expected = false;
+    if (!update_in_progress.compare_exchange_strong(expected, true)) {
+      SendReply(owner_user_id_, "connector.updated",
+                "{\"ok\":false,\"message\":\"桌面端正在执行更新，请稍候…\"}", true, false);
+      return true;
+    }
     std::string to_uid = owner_user_id_;
     auto send_fn = send_fn_;
-    std::thread([to_uid, send_fn]() {
+    auto on_restart = on_restart_requested_;
+    std::thread([to_uid, send_fn, on_restart]() {
+      auto notify_phone = [&](bool ok, const std::string& msg) {
+        if (!send_fn) return;
+        std::ostringstream os;
+        os << "{\"v\":1,\"kind\":\"connector.updated\",\"ts\":" << NowMs()
+           << ",\"payload\":{\"ok\":" << (ok ? "true" : "false")
+           << ",\"message\":\"" << JsonEscape(msg) << "\"}}";
+        send_fn({to_uid, os.str(), true, true});
+      };
+
+#ifdef _WIN32
+      // Windows locks the running agent-pocket.exe; spawn a detached updater that waits
+      // for this process to exit, installs the latest release, and restarts agent-pocket up.
+      notify_phone(true, "已触发远程更新，Windows 桌面端正在后台下载安装并自动重启（约 10~15 秒）…");
+      std::this_thread::sleep_for(std::chrono::milliseconds(500));
+      std::string ps_cmd =
+          "Start-Sleep -Seconds 2; "
+          "Get-Process -Name agent-pocket -ErrorAction SilentlyContinue | "
+          "Stop-Process -Force -ErrorAction SilentlyContinue; "
+          "Start-Sleep -Milliseconds 500; "
+          "irm https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.ps1 | iex";
+      std::string detached =
+          "start \"\" /b powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"" +
+          ps_cmd + "\"";
+      std::system(detached.c_str());
+      if (on_restart) {
+        on_restart();
+      } else {
+        update_in_progress.store(false);
+      }
+      return;
+#else
       std::string repo_dir = AGENT_POCKET_REPO_DIR;
       if (repo_dir.empty() || !PathExists(repo_dir + "/.git")) {
         repo_dir = HomeDir() + "/workspace/Agent-Pocket";
       }
       ExecResult r;
-#ifdef _WIN32
-      r = RunCommand(
-          "powershell -NoProfile -ExecutionPolicy Bypass -Command "
-          "\"irm https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.ps1 | iex\"",
-          "", 60000);
-#else
       if (PathExists(repo_dir + "/.git") && PathExists(repo_dir + "/connector/build")) {
         r = RunCommand(
-            "git pull --ff-only && cmake --build connector/build --target agent-pocket -j 8 && "
-            "cp connector/build/agent-pocket \"$HOME/.local/bin/agent-pocket\"",
-            repo_dir, 45000);
+            "git pull --ff-only && "
+            "cmake -S connector -B connector/build && "
+            "cmake --build connector/build --target agent-pocket -j && "
+            "bash connector/scripts/install.sh --no-run",
+            repo_dir, 90000);
       } else {
         r = RunCommand(
-            "curl -fsSL --retry 3 https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.sh | bash -s -- --no-run",
-            "", 60000);
+            "curl -fsSL --retry 3 https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.sh "
+            "| bash -s -- --no-run",
+            "", 90000);
+      }
+
+      if (r.exit_code != 0) {
+        std::string err_detail = Trim(r.stderr_text.empty() ? r.stdout_text : r.stderr_text);
+        if (err_detail.size() > 300) {
+          err_detail = err_detail.substr(err_detail.size() - 300);
+        }
+        notify_phone(false, "更新失败：" + err_detail);
+        update_in_progress.store(false);
+        return;
+      }
+
+      notify_phone(true, "桌面端 Connector 与插件已更新完成，正在自动重启生效（约 3 秒）…");
+      std::this_thread::sleep_for(std::chrono::milliseconds(500));
+
+      std::string bin_path = HomeDir() + "/.local/bin/agent-pocket";
+      std::string log_path = HomeDir() + "/.agent-pocket/connector.log";
+      std::string restart_script;
+#ifdef __APPLE__
+      std::string plist = HomeDir() + "/Library/LaunchAgents/com.agentpocket.connector.plist";
+      if (PathExists(plist)) {
+        restart_script =
+            "sleep 1; "
+            "pkill -f 'agent-pocket up' >/dev/null 2>&1 || true; "
+            "sleep 0.3; "
+            "uid=$(id -u); "
+            "launchctl kickstart -k \"gui/${uid}/com.agentpocket.connector\" >/dev/null 2>&1 || "
+            "(launchctl bootout \"gui/${uid}\" " + ShellQuote(plist) + " >/dev/null 2>&1 || true; "
+            "launchctl bootstrap \"gui/${uid}\" " + ShellQuote(plist) + " >/dev/null 2>&1 || "
+            "launchctl load -w " + ShellQuote(plist) + " >/dev/null 2>&1 || "
+            "nohup " + ShellQuote(bin_path) + " up >> " + ShellQuote(log_path) + " 2>&1 < /dev/null &)";
+      } else {
+        restart_script =
+            "sleep 1; "
+            "pkill -f 'agent-pocket up' >/dev/null 2>&1 || true; "
+            "sleep 0.3; "
+            "nohup " + ShellQuote(bin_path) + " up >> " + ShellQuote(log_path) + " 2>&1 < /dev/null &";
+      }
+#else
+      std::string svc = HomeDir() + "/.config/systemd/user/agent-pocket.service";
+      if (PathExists(svc)) {
+        restart_script =
+            "sleep 1; "
+            "pkill -f 'agent-pocket up' >/dev/null 2>&1 || true; "
+            "sleep 0.3; "
+            "systemctl --user restart agent-pocket.service >/dev/null 2>&1 || "
+            "nohup " + ShellQuote(bin_path) + " up >> " + ShellQuote(log_path) + " 2>&1 < /dev/null &";
+      } else {
+        restart_script =
+            "sleep 1; "
+            "pkill -f 'agent-pocket up' >/dev/null 2>&1 || true; "
+            "sleep 0.3; "
+            "nohup " + ShellQuote(bin_path) + " up >> " + ShellQuote(log_path) + " 2>&1 < /dev/null &";
       }
 #endif
-      std::string msg = r.exit_code == 0
-                            ? "桌面端 Connector 与插件已更新完成，请重启终端中的 agent-pocket up 生效"
-                            : ("更新失败：" + Trim(r.stderr_text.empty() ? r.stdout_text : r.stderr_text));
-      if (send_fn) {
-        std::ostringstream os;
-        os << "{\"v\":1,\"kind\":\"connector.updated\",\"ts\":" << NowMs()
-           << ",\"payload\":{\"ok\":" << (r.exit_code == 0 ? "true" : "false")
-           << ",\"message\":\"" << JsonEscape(msg) << "\"}}";
-        send_fn({to_uid, os.str(), true, true});
+      std::string detached = "nohup /bin/sh -c " + ShellQuote(restart_script) + " >/dev/null 2>&1 < /dev/null &";
+      std::system(detached.c_str());
+
+      if (on_restart) {
+        on_restart();
+      } else {
+        update_in_progress.store(false);
       }
+#endif
     }).detach();
     return true;
   }
@@ -1049,6 +1298,19 @@ void ConnectorDispatcher::PollDesktopActivity() {
     if (*out_name == "outside-of-project") *out_name = "未归属项目";
   };
 
+  std::unordered_set<std::string> current_keys;
+  current_keys.reserve(sessions.size());
+  for (const auto& s : sessions) {
+    current_keys.insert(s.tool_id + ":" + s.session_id);
+  }
+  for (auto it = watch_pending_new_.begin(); it != watch_pending_new_.end();) {
+    if (current_keys.find(*it) == current_keys.end()) {
+      it = watch_pending_new_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+
   int64_t now = NowSec();
   for (const auto& s : sessions) {
     std::string k = s.tool_id + ":" + s.session_id;
@@ -1056,6 +1318,7 @@ void ConnectorDispatcher::PollDesktopActivity() {
     bool phone_active = (pit != phone_recent_sec_.end() && (now - pit->second) < 20);
 
     bool is_new = (watch_updated_.find(k) == watch_updated_.end());
+    bool was_pending = (watch_pending_new_.find(k) != watch_pending_new_.end());
     bool updated_changed = (!is_new && watch_updated_[k] != s.updated_at);
     bool finished_running = (!is_new && watch_status_[k] == "RUN_STATE_RUNNING" &&
                              s.status != "RUN_STATE_RUNNING");
@@ -1063,19 +1326,30 @@ void ConnectorDispatcher::PollDesktopActivity() {
     watch_updated_[k] = s.updated_at;
     watch_status_[k] = s.status;
 
-    if (phone_active) continue;
-    if (!is_new && !updated_changed && !finished_running) continue;
-
-    // Also skip active phone-hook Antigravity sessions (already streamed by dispatcher).
-    if (s.tool_id == "antigravity" &&
-        PathExists(HomeDir() + "/.agent-pocket/agy-bridge/sessions/" + s.session_id + ".active")) {
+    if (phone_active) {
+      watch_pending_new_.erase(k);
       continue;
     }
 
-    std::string proj_name, proj_path;
-    resolve_project(s, &proj_name, &proj_path);
     std::string custom_title = GetCustomSessionTitle(s.tool_id, s.session_id);
     std::string eff_title = custom_title.empty() ? s.title : custom_title;
+    if (IsTemporarySessionTitle(eff_title)) {
+      watch_pending_new_.erase(k);
+      continue;
+    }
+
+    if (is_new) {
+      // Debounce brand-new desktop sessions by one poll cycle (~4s) so short-lived
+      // smoke-test / temporary sessions deleted right away are never pushed to the phone.
+      watch_pending_new_.insert(k);
+      continue;
+    }
+
+    if (!was_pending && !updated_changed && !finished_running) continue;
+    watch_pending_new_.erase(k);
+
+    std::string proj_name, proj_path;
+    resolve_project(s, &proj_name, &proj_path);
     std::string client_sid = "r_" + s.tool_id + "_" + s.session_id;
 
     // 1. Check if an Antigravity desktop session just paused on ask_question

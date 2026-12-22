@@ -95,6 +95,18 @@ execute_process(
 if(NOT AGENT_POCKET_GIT_SHA)
   set(AGENT_POCKET_GIT_SHA "dev")
 endif()
+execute_process(
+  COMMAND git describe --tags --abbrev=0
+  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.."
+  OUTPUT_VARIABLE _ap_git_tag
+  OUTPUT_STRIP_TRAILING_WHITESPACE
+  ERROR_QUIET
+)
+if(_ap_git_tag)
+  string(REGEX REPLACE "^v" "" AGENT_POCKET_VERSION "${_ap_git_tag}")
+else()
+  set(AGENT_POCKET_VERSION "0.2.2")
+endif()
 get_filename_component(AGENT_POCKET_REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 
 # Compile-time default Astro IM relay config (never committed to git; injected from
@@ -142,7 +154,7 @@ else()
 endif()
 
 target_compile_definitions(agent-pocket PRIVATE
-  AGENT_POCKET_VERSION="0.2.0"
+  AGENT_POCKET_VERSION="${AGENT_POCKET_VERSION}"
   AGENT_POCKET_GIT_SHA="${AGENT_POCKET_GIT_SHA}"
   AGENT_POCKET_REPO_DIR="${AGENT_POCKET_REPO_DIR}"
   AGENT_POCKET_DEFAULT_APP_ID="${AGENT_POCKET_DEFAULT_APP_ID}"

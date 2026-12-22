@@ -29,6 +29,23 @@ namespace fs = std::filesystem;
 
 namespace agent_pocket {
 
+namespace {
+// Emits every complete line in `buf` starting at `*consumed` to `cb`, advancing `*consumed`.
+void EmitCompleteLines(const std::string& buf,
+                       size_t* consumed,
+                       const std::function<void(const std::string&)>& cb) {
+  if (!cb) return;
+  for (;;) {
+    size_t nl = buf.find('\n', *consumed);
+    if (nl == std::string::npos) return;
+    std::string line = buf.substr(*consumed, nl - *consumed);
+    *consumed = nl + 1;
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (!line.empty()) cb(line);
+  }
+}
+}  // namespace
+
 std::string HomeDir() {
 #ifdef _WIN32
   const char* profile = std::getenv("USERPROFILE");
@@ -182,13 +199,30 @@ std::string ExtractJsonStringField(const std::string& json, const std::string& k
   return value;
 }
 
+bool ExtractJsonBoolField(const std::string& json, const std::string& key, bool default_val) {
+  std::string needle = "\"" + key + "\"";
+  size_t pos = json.find(needle);
+  if (pos == std::string::npos) return default_val;
+  pos = json.find(':', pos + needle.size());
+  if (pos == std::string::npos) return default_val;
+  ++pos;
+  while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\n' || json[pos] == '\r')) {
+    ++pos;
+  }
+  if (json.compare(pos, 4, "true") == 0) return true;
+  if (json.compare(pos, 5, "false") == 0) return false;
+  return default_val;
+}
+
 #ifdef _WIN32
 
 ExecResult RunCommand(const std::string& command,
                       const std::string& cwd,
                       int timeout_ms,
-                      bool stop_after_first_line) {
+                      bool stop_after_first_line,
+                      const std::function<void(const std::string&)>& on_stdout_line) {
   ExecResult res;
+  size_t line_consumed = 0;
   SECURITY_ATTRIBUTES sa{};
   sa.nLength = sizeof(sa);
   sa.bInheritHandle = TRUE;
@@ -248,6 +282,7 @@ ExecResult RunCommand(const std::string& command,
   for (;;) {
     drain_pipe(out_read, res.stdout_text);
     drain_pipe(err_read, res.stderr_text);
+    EmitCompleteLines(res.stdout_text, &line_consumed, on_stdout_line);
 
     if (stop_after_first_line && res.stdout_text.find('\n') != std::string::npos) {
       killed_early = true;
@@ -259,6 +294,7 @@ ExecResult RunCommand(const std::string& command,
     if (wait_rc == WAIT_OBJECT_0) {
       drain_pipe(out_read, res.stdout_text);
       drain_pipe(err_read, res.stderr_text);
+      EmitCompleteLines(res.stdout_text, &line_consumed, on_stdout_line);
       break;
     }
 
@@ -287,8 +323,10 @@ ExecResult RunCommand(const std::string& command,
 ExecResult RunCommand(const std::string& command,
                       const std::string& cwd,
                       int timeout_ms,
-                      bool stop_after_first_line) {
+                      bool stop_after_first_line,
+                      const std::function<void(const std::string&)>& on_stdout_line) {
   ExecResult res;
+  size_t line_consumed = 0;
   int out_pipe[2] = {-1, -1};
   int err_pipe[2] = {-1, -1};
   if (::pipe(out_pipe) != 0) return res;
@@ -365,6 +403,7 @@ ExecResult RunCommand(const std::string& command,
         ssize_t n = ::read(out_pipe[0], buf, sizeof(buf));
         if (n > 0) {
           res.stdout_text.append(buf, static_cast<size_t>(n));
+          EmitCompleteLines(res.stdout_text, &line_consumed, on_stdout_line);
           if (stop_after_first_line && res.stdout_text.find('\n') != std::string::npos) {
             killed_early = true;
             ::kill(-pid, SIGTERM);

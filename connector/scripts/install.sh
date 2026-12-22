@@ -104,6 +104,7 @@ install_plugins() {
     rm -rf "${agy_dst}"
     cp -R "${agy_src}" "${agy_dst}"
     chmod +x "${agy_dst}/hooks/"*.py 2>/dev/null || true
+    chmod +x "${agy_dst}/sidecars/relay/"*.py 2>/dev/null || true
     echo "✓ 已安装 Antigravity Bridge 插件到 ${agy_dst}"
   fi
   persist_antigravity_endpoint
@@ -338,8 +339,9 @@ install_and_start_macos_service() {
   mkdir -p "${agents_dir}"
   launchctl bootout "gui/${uid_num}/com.agentpocket.connector" >/dev/null 2>&1 || \
     launchctl unload "${plist_path}" >/dev/null 2>&1 || true
-  pkill -f "${BIN_DST} up" 2>/dev/null || pkill -f "agent-pocket up" 2>/dev/null || true
-  sleep 0.3
+  pkill -f "${BIN_DST} up" 2>/dev/null || true
+  pkill -f "agent-pocket up" 2>/dev/null || true
+  sleep 0.6
   rm -f "${LOG_FILE}"
 
   cat > "${plist_path}" <<EOF
@@ -378,8 +380,10 @@ install_and_start_macos_service() {
 </plist>
 EOF
 
+  launchctl enable "gui/${uid_num}/com.agentpocket.connector" >/dev/null 2>&1 || true
   if launchctl bootstrap "gui/${uid_num}" "${plist_path}" >/dev/null 2>&1 || \
      launchctl load -w "${plist_path}" >/dev/null 2>&1; then
+    launchctl kickstart -k "gui/${uid_num}/com.agentpocket.connector" >/dev/null 2>&1 || true
     DAEMON_MODE="launchd"
     return 0
   fi
@@ -399,7 +403,8 @@ install_and_start_linux_service() {
 
   mkdir -p "${unit_dir}"
   systemctl --user stop agent-pocket.service >/dev/null 2>&1 || true
-  pkill -f "${BIN_DST} up" 2>/dev/null || pkill -f "agent-pocket up" 2>/dev/null || true
+  pkill -f "${BIN_DST} up" 2>/dev/null || true
+  pkill -f "agent-pocket up" 2>/dev/null || true
   sleep 0.3
   rm -f "${LOG_FILE}"
 
@@ -442,7 +447,8 @@ elif [[ "${OS_NAME}" == "linux" ]]; then
 fi
 
 if [[ "${SERVICE_STARTED}" -eq 0 ]]; then
-  pkill -f "${BIN_DST} up" 2>/dev/null || pkill -f "agent-pocket up" 2>/dev/null || true
+  pkill -f "${BIN_DST} up" 2>/dev/null || true
+  pkill -f "agent-pocket up" 2>/dev/null || true
   sleep 0.3
   rm -f "${LOG_FILE}"
   nohup "${BIN_DST}" up > "${LOG_FILE}" 2>&1 < /dev/null &

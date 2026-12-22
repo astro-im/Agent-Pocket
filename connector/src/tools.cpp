@@ -68,6 +68,78 @@ AntigravityEndpoint ResolveAntigravityEndpoint() {
   return ep;
 }
 
+struct AntigravitySidecarEndpoint {
+  int port = 0;
+  std::string token;
+};
+
+AntigravitySidecarEndpoint ReadAntigravitySidecarEndpoint() {
+  AntigravitySidecarEndpoint ep;
+  std::string state_path = HomeDir() + "/.agent-pocket/agy-bridge/sidecar.json";
+  std::ifstream in(state_path);
+  if (!in.is_open()) return ep;
+  std::stringstream buf;
+  buf << in.rdbuf();
+  std::string json = buf.str();
+  ep.token = ExtractJsonStringField(json, "token");
+  size_t ppos = json.find("\"port\"");
+  if (ppos != std::string::npos) {
+    size_t colon = json.find(':', ppos);
+    if (colon != std::string::npos) {
+      ep.port = std::atoi(json.c_str() + colon + 1);
+    }
+  }
+  return ep;
+}
+
+enum class SidecarSendStatus {
+  kOk,
+  kUnavailable,
+  kFailed,
+};
+
+SidecarSendStatus SendViaAntigravitySidecar(const std::string& session_id,
+                                            const std::string& prompt,
+                                            std::string* err_out = nullptr) {
+  auto ep = ReadAntigravitySidecarEndpoint();
+  if (ep.port <= 0 || ep.token.empty() || session_id.empty()) {
+    if (err_out) *err_out = "sidecar_not_ready";
+    return SidecarSendStatus::kUnavailable;
+  }
+
+  // Verify the Sidecar is alive & matches our token before sending so stale sidecar.json
+  // cleanly falls back without risking duplicate execution.
+  std::string health_cmd =
+      "curl -sS --max-time 2 -H " + ShellQuote("x-agent-pocket-token: " + ep.token) + " " +
+      ShellQuote("http://127.0.0.1:" + std::to_string(ep.port) + "/health");
+  auto hr = RunCommand(health_cmd, "", 3000);
+  bool healthy = (hr.exit_code == 0 &&
+                  (hr.stdout_text.find("\"ok\": true") != std::string::npos ||
+                   hr.stdout_text.find("\"ok\":true") != std::string::npos));
+  if (!healthy) {
+    if (err_out) *err_out = "sidecar_unreachable";
+    return SidecarSendStatus::kUnavailable;
+  }
+
+  std::string body = "{\"conversation_id\":\"" + JsonEscape(session_id) +
+                     "\",\"prompt\":\"" + JsonEscape(prompt) + "\"}";
+  std::string cmd =
+      "curl -sS --max-time 25 -X POST -H 'Content-Type: application/json' -H " +
+      ShellQuote("x-agent-pocket-token: " + ep.token) + " -d " + ShellQuote(body) + " " +
+      ShellQuote("http://127.0.0.1:" + std::to_string(ep.port) + "/send");
+  auto r = RunCommand(cmd, "", 27000);
+  if (r.exit_code == 0 &&
+      (r.stdout_text.find("\"ok\": true") != std::string::npos ||
+       r.stdout_text.find("\"ok\":true") != std::string::npos)) {
+    return SidecarSendStatus::kOk;
+  }
+  if (err_out) {
+    std::string e = ExtractJsonStringField(r.stdout_text, "error");
+    *err_out = !e.empty() ? e : Trim(r.stdout_text + " " + r.stderr_text);
+  }
+  return SidecarSendStatus::kFailed;
+}
+
 DshBridgeEndpoint ProbeDshDesktopBridge() {
   DshBridgeEndpoint ep;
   std::string state_path = HomeDir() + "/.agent-pocket/dsh-bridge.json";
@@ -173,6 +245,16 @@ bool IsCursorLoggedIn(const std::string& agent_bin) {
   return st.exit_code == 0 && !IsCursorAuthError(combined);
 }
 
+std::string ResolveCursorWorkspace(const std::string& cwd) {
+  std::string dir = Trim(cwd);
+  if (dir.empty() || dir == "/" || dir == "\\" || !PathExists(dir)) {
+    std::string home = HomeDir();
+    if (!home.empty() && PathExists(home)) return home;
+    return "";
+  }
+  return dir;
+}
+
 std::string FindCodexCommand() {
   auto r = RunCommand("which codex 2>/dev/null", "", 2000);
   std::string p = Trim(r.stdout_text);
@@ -201,6 +283,20 @@ std::string ExtractTagInner(const std::string& s, const std::string& tag) {
   size_t e = s.find(close, b);
   if (e == std::string::npos) return Trim(s.substr(b));
   return Trim(s.substr(b, e - b));
+}
+
+std::string FindZstdBin() {
+#ifndef _WIN32
+  const char* candidates[] = {
+      "/opt/homebrew/bin/zstd",
+      "/usr/local/bin/zstd",
+      "/usr/bin/zstd",
+  };
+  for (const char* p : candidates) {
+    if (IsExecutable(p)) return p;
+  }
+#endif
+  return "zstd";
 }
 
 std::string ExtractTextBlockAfterTypeText(const std::string& json) {
@@ -422,41 +518,45 @@ ToolCheckResult CheckDsh() {
 ToolCheckResult CheckCursor() {
   ToolCheckResult r;
   r.id = "cursor";
-  r.display_name = "Cursor";
+  r.display_name = "Grok Build";
   r.mode = "summary_handoff";
 
 #ifdef _WIN32
   std::string local_app = GetEnvString("LOCALAPPDATA");
-  bool app_installed = !local_app.empty() && PathExists(local_app + "\\Programs\\cursor\\Cursor.exe");
+  bool app_installed = !local_app.empty() &&
+      (PathExists(local_app + "\\Programs\\grok-build\\Grok Build.exe") ||
+       PathExists(local_app + "\\Programs\\cursor\\Cursor.exe"));
 #else
-  bool app_installed = PathExists("/Applications/Cursor.app");
+  bool app_installed = PathExists("/Applications/Grok Build.app") || PathExists("/Applications/Cursor.app");
 #endif
+  std::string grok_sessions = HomeDir() + "/.grok/agent-host-daemon/sessions";
   std::string cursor_projects = HomeDir() + "/.cursor/projects";
-  r.session_count = CountFilesMatching(cursor_projects, ".jsonl", 5);
+  int grok_count = CountFilesMatching(grok_sessions, "meta.json", 2);
+  r.session_count = grok_count > 0 ? grok_count : CountFilesMatching(cursor_projects, ".jsonl", 5);
   std::string agent_bin = FindCursorAgentBin();
 
-  if (!app_installed && agent_bin.empty() && !PathExists(cursor_projects)) {
+  if (!app_installed && agent_bin.empty() && !PathExists(grok_sessions) && !PathExists(cursor_projects)) {
     r.state = ToolState::kNotInstalled;
-    r.detail = "未检测到 Cursor 或 cursor-agent CLI";
+    r.detail = "未检测到 Grok Build（原 Cursor）或 agent CLI";
     r.fix_hint = CursorInstallHint();
     return r;
   }
 
   if (agent_bin.empty()) {
     r.state = ToolState::kNeedsSetup;
-    r.detail = "已发现 IDE 历史 transcript（不碰 state.vscdb），尚未安装 cursor-agent CLI";
+    r.detail = "已发现 IDE 历史 transcript（不碰 state.vscdb），尚未安装 agent CLI";
     r.fix_hint = CursorInstallHint();
     return r;
   }
 
   if (IsCursorLoggedIn(agent_bin)) {
     r.state = ToolState::kReady;
-    r.detail = "cursor-agent 已登录（支持 stream-json 续跑与 IDE 历史摘要接力）";
+    r.detail = "Grok Build CLI 已登录（支持 stream-json 续跑与 IDE 历史摘要接力）";
     return r;
   }
 
   r.state = ToolState::kNeedsSetup;
-  r.detail = "Cursor 命令行尚未授权登录（直接复用你的 Cursor 账号，免配 API Key）";
+  r.detail = "Grok Build 命令行尚未授权登录（直接复用你的账号，免配 API Key）";
   r.fix_hint = CursorLoginHint();
   return r;
 }
@@ -515,12 +615,12 @@ std::vector<ProjectSummary> ListToolProjects(const std::string& tool_filter) {
     }
   };
 
-  // 1. Antigravity projects (projectId + name + path via ListConversations + db-events-cache)
+  // 1. Antigravity projects (projectId + name + path via ListConversations + conversation_summaries.db)
   if (want("antigravity")) {
     auto ep = ResolveAntigravityEndpoint();
     if (!ep.ls_addr.empty() && !ep.csrf.empty()) {
       const char* py = R"(
-import json, os, urllib.request
+import json, os, sqlite3, urllib.parse, urllib.request
 addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "")
 csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "")
 if not addr or not csrf:
@@ -541,11 +641,38 @@ req = urllib.request.Request(
 )
 with urllib.request.urlopen(req, timeout=4) as resp:
     convs = json.loads(resp.read()).get("conversations", [])
-pids = {}
-for c in convs:
-    pid = c.get("metadata", {}).get("projectId", "")
-    if pid and pid != "outside-of-project":
-        pids.setdefault(pid, c.get("annotations", {}).get("title") or pid[:8])
+
+pid_info = {}
+# Primary: Antigravity built-in conversation_summaries.db (has project_id -> workspace_uris)
+db_path = os.path.expanduser("~/.gemini/antigravity/conversation_summaries.db")
+if os.path.exists(db_path):
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        for pid, uris_raw in con.execute(
+            "SELECT project_id, workspace_uris FROM conversation_summaries "
+            "WHERE project_id != '' AND workspace_uris != '' AND workspace_uris != '[]' "
+            "ORDER BY last_modified_time DESC"
+        ):
+            if pid in pid_info:
+                continue
+            try:
+                uris = json.loads(uris_raw)
+                if isinstance(uris, list) and uris:
+                    u = str(uris[0])
+                    if u.startswith("file://"):
+                        p = urllib.parse.unquote(u[7:])
+                    else:
+                        p = u
+                    p = p.rstrip("/")
+                    if p:
+                        pid_info[pid] = (os.path.basename(p), p)
+            except Exception:
+                pass
+        con.close()
+    except Exception:
+        pass
+
+# Secondary fallback: agy-powertools db-events-cache.json
 conv_to_proj = {}
 cache_path = os.path.expanduser("~/.gemini/antigravity/plugin_data/agy-powertools/db-events-cache.json")
 if os.path.exists(cache_path):
@@ -558,14 +685,23 @@ if os.path.exists(cache_path):
                     conv_to_proj[cid] = (ev.get("projectName", ""), ev.get("projectPath", ""))
     except Exception:
         pass
-pid_info = {}
+
+pids_order = []
+seen_pids = set()
 for c in convs:
     pid = c.get("metadata", {}).get("projectId", "")
     cid = c.get("id", "")
-    if pid and cid in conv_to_proj and pid not in pid_info:
-        pid_info[pid] = conv_to_proj[cid]
-for pid, fallback in pids.items():
-    name, path = pid_info.get(pid, (fallback[:24], ""))
+    if pid and pid != "outside-of-project":
+        if pid not in seen_pids:
+            seen_pids.add(pid)
+            pids_order.append(pid)
+        if cid in conv_to_proj and pid not in pid_info:
+            pid_info[pid] = conv_to_proj[cid]
+
+for pid in pids_order:
+    if pid not in pid_info:
+        continue
+    name, path = pid_info[pid]
     name = (name or os.path.basename(path) or pid[:8]).replace("\t", " ").replace("\n", " ")
     path = (path or "").replace("\t", " ").replace("\n", " ")
     print(f"{pid}\t{name}\t{path}")
@@ -592,7 +728,7 @@ for wid in list(order) + list(ws_map.keys()):
     seen.add(wid)
     w = ws_map[wid] or {}
     wpath = w.get("path") or ""
-    wname = w.get("name") or os.path.basename(wpath) or wid[:8]
+    wname = w.get("title") or w.get("name") or os.path.basename(wpath) or wid[:8]
     if wpath:
         print(f"{wid}\t{wname}\t{wpath}")
 )";
@@ -609,7 +745,7 @@ if not os.path.exists(p):
     raise SystemExit(0)
 d = json.load(open(p))
 projs = d.get("local-projects", {})
-for pid, info in list(projs.items())[:20]:
+for pid, info in list(projs.items())[:100]:
     roots = info.get("rootPaths") or []
     wpath = roots[0] if roots else ""
     wname = info.get("name") or os.path.basename(wpath) or pid[:8]
@@ -620,25 +756,71 @@ for pid, info in list(projs.items())[:20]:
     if (r.exit_code == 0) parse_tsv_lines("codex", r.stdout_text);
   }
 
-  // 4. Cursor recent workspace slugs
+  // 4. Grok Build (and legacy Cursor fallback) recent workspaces
   if (want("cursor")) {
-    std::string root = HomeDir() + "/.cursor/projects";
-    if (PathExists(root)) {
-      std::error_code ec;
-      int added = 0;
-      for (const auto& entry : fs::directory_iterator(root, ec)) {
-        if (!entry.is_directory(ec)) continue;
-        std::string slug = entry.path().filename().string();
-        if (slug.rfind("Users-", 0) != 0) continue;
-        if (!fs::is_directory(entry.path() / "agent-transcripts", ec)) continue;
-        ProjectSummary ps;
-        ps.tool_id = "cursor";
-        ps.id = slug;
-        ps.name = slug.size() > 28 ? slug.substr(slug.size() - 28) : slug;
-        ps.path = "/" + slug;
-        std::replace(ps.path.begin(), ps.path.end(), '-', '/');
-        out.push_back(std::move(ps));
-        if (++added >= 10) break;
+    const char* py = R"(
+import json, os
+home = os.path.expanduser("~")
+seen = {}
+# Primary: Grok Build sessions/*/meta.json workspacePaths (ordered by updatedAtMs)
+sess_dir = os.path.join(home, ".grok/agent-host-daemon/sessions")
+if os.path.isdir(sess_dir):
+    for sid in os.listdir(sess_dir):
+        mp = os.path.join(sess_dir, sid, "meta.json")
+        if not os.path.isfile(mp):
+            continue
+        try:
+            m = json.load(open(mp))
+            if m.get("isArchived"):
+                continue
+            ts = int(m.get("updatedAtMs") or m.get("createdAtMs") or 0)
+            for wp in (m.get("workspacePaths") or []):
+                wp = str(wp).rstrip("/")
+                if wp and os.path.isdir(wp) and ts > seen.get(wp, -1):
+                    seen[wp] = ts
+        except Exception:
+            pass
+# Supplement from Grok Build picker-cache.json
+picker = os.path.join(home, ".grok/build-desktop/picker-cache.json")
+if os.path.isfile(picker):
+    try:
+        d = json.load(open(picker))
+        for acc in (d.get("accounts") or {}).values():
+            rem = ((acc.get("slots") or {}).get("remotes") or {}).get("value") or {}
+            for wp, info in rem.items():
+                wp = str(wp).rstrip("/")
+                ts = int((info or {}).get("atMs") or 0)
+                if wp and os.path.isdir(wp) and ts > seen.get(wp, -1):
+                    seen[wp] = ts
+    except Exception:
+        pass
+for wp, _ in sorted(seen.items(), key=lambda kv: kv[1], reverse=True)[:100]:
+    name = (os.path.basename(wp) or wp).replace("\t", " ").replace("\n", " ")
+    print(f"{wp}\t{name}\t{wp}")
+)";
+    auto r = RunCommand(std::string("python3 -c ") + ShellQuote(py), "", 4000);
+    size_t before = out.size();
+    if (r.exit_code == 0) parse_tsv_lines("cursor", r.stdout_text);
+    // Legacy Cursor fallback if Grok Build has no workspaces
+    if (out.size() == before) {
+      std::string root = HomeDir() + "/.cursor/projects";
+      if (PathExists(root)) {
+        std::error_code ec;
+        int added = 0;
+        for (const auto& entry : fs::directory_iterator(root, ec)) {
+          if (!entry.is_directory(ec)) continue;
+          std::string slug = entry.path().filename().string();
+          if (slug.rfind("Users-", 0) != 0) continue;
+          if (!fs::is_directory(entry.path() / "agent-transcripts", ec)) continue;
+          ProjectSummary ps;
+          ps.tool_id = "cursor";
+          ps.id = slug;
+          ps.name = slug.size() > 28 ? slug.substr(slug.size() - 28) : slug;
+          ps.path = "/" + slug;
+          std::replace(ps.path.begin(), ps.path.end(), '-', '/');
+          out.push_back(std::move(ps));
+          if (++added >= 10) break;
+        }
       }
     }
   }
@@ -707,96 +889,347 @@ std::vector<SessionSummary> ListToolSessions(const std::string& tool_filter, int
     }
   }
 
-  // 2. Codex via ~/.codex/session_index.jsonl (tail N)
+  // 2. Codex via ~/.codex/session_index.jsonl (tail N) + cwd from session_meta
   if (want("codex")) {
-    std::ifstream in(HomeDir() + "/.codex/session_index.jsonl");
-    std::vector<std::string> lines;
-    std::string line;
-    while (std::getline(in, line)) {
-      if (!line.empty()) lines.push_back(line);
-    }
-    int start = std::max(0, static_cast<int>(lines.size()) - limit_per_tool);
-    for (int i = static_cast<int>(lines.size()) - 1; i >= start; --i) {
-      SessionSummary s;
-      s.tool_id = "codex";
-      s.session_id = ExtractJsonStringField(lines[i], "id");
-      s.title = ExtractJsonStringField(lines[i], "thread_name");
-      s.updated_at = ExtractJsonStringField(lines[i], "updated_at");
-      s.status = "indexed";
-      if (!s.session_id.empty()) out.push_back(std::move(s));
+    const char* py = R"(
+import json, os, subprocess, sys
+limit = int(sys.argv[1])
+home = os.path.expanduser("~")
+idx_path = os.path.join(home, ".codex/session_index.jsonl")
+if not os.path.isfile(idx_path):
+    raise SystemExit(0)
+lines = [l.strip() for l in open(idx_path, errors="ignore") if l.strip()]
+recent = []
+for raw in reversed(lines[-limit:]):
+    try:
+        d = json.loads(raw)
+        sid = d.get("id", "")
+        if sid:
+            recent.append((sid, d.get("thread_name", ""), d.get("updated_at", "")))
+    except Exception:
+        pass
+if not recent:
+    raise SystemExit(0)
+need = {sid for sid, _, _ in recent}
+cwd_map = {}
+sess_root = os.path.join(home, ".codex/sessions")
+if os.path.isdir(sess_root):
+    for root, _, files in os.walk(sess_root):
+        if not need:
+            break
+        for fn in files:
+            if not (fn.endswith(".jsonl") or fn.endswith(".jsonl.zst")):
+                continue
+            matched = None
+            for sid in list(need):
+                if sid in fn:
+                    matched = sid
+                    break
+            if not matched:
+                continue
+            fp = os.path.join(root, fn)
+            first = ""
+            try:
+                if fn.endswith(".jsonl"):
+                    with open(fp, errors="ignore") as f:
+                        first = f.readline()
+                else:
+                    out = subprocess.check_output(["zstd", "-dc", fp], stderr=subprocess.DEVNULL, timeout=3)
+                    nl = out.find(b"\n")
+                    first = (out[:nl] if nl >= 0 else out).decode("utf-8", errors="ignore")
+                if first:
+                    meta = json.loads(first)
+                    cwd = (meta.get("payload") or {}).get("cwd") or meta.get("cwd") or ""
+                    if cwd:
+                        cwd_map[matched] = cwd
+            except Exception:
+                pass
+            need.discard(matched)
+for sid, title, upd in recent:
+    clean_t = (title or sid).replace("\t", " ").replace("\n", " ")
+    cwd = cwd_map.get(sid, "").replace("\t", " ").replace("\n", " ")
+    upd = (upd or "").replace("\t", " ").replace("\n", " ")
+    print(f"{sid}\t{clean_t}\t{cwd}\t{upd}\tindexed")
+)";
+    auto r = RunCommand(
+        std::string("python3 -c ") + ShellQuote(py) + " " + std::to_string(limit_per_tool), "", 5000);
+    if (r.exit_code == 0) {
+      std::istringstream iss(r.stdout_text);
+      std::string line;
+      while (std::getline(iss, line)) {
+        if (line.empty()) continue;
+        std::vector<std::string> cols;
+        size_t start = 0;
+        while (true) {
+          size_t tab = line.find('\t', start);
+          if (tab == std::string::npos) {
+            cols.push_back(line.substr(start));
+            break;
+          }
+          cols.push_back(line.substr(start, tab - start));
+          start = tab + 1;
+        }
+        if (cols.size() >= 5 && !cols[0].empty()) {
+          SessionSummary s;
+          s.tool_id = "codex";
+          s.session_id = cols[0];
+          s.title = cols[1];
+          s.project_path = cols[2];
+          s.updated_at = cols[3];
+          s.status = cols[4];
+          out.push_back(std::move(s));
+        }
+      }
     }
   }
 
-  // 3. DSH via ~/.dsh/sessions/<workspace>/<session-id>/session.v4.jsonl.zstd
+  // 3. DSH via desktop bridge /sessions (real titles + real cwd), fallback to session_projcache
   if (want("dsh")) {
-    std::string dsh_sessions = HomeDir() + "/.dsh/sessions";
-    if (PathExists(dsh_sessions)) {
-      struct Item {
-        fs::file_time_type mtime;
-        std::string workspace;
-        std::string sid;
-      };
-      std::vector<Item> items;
-      std::error_code ec;
-      for (const auto& ws : fs::directory_iterator(dsh_sessions, ec)) {
-        if (!ws.is_directory(ec)) continue;
-        for (const auto& sess : fs::directory_iterator(ws.path(), ec)) {
-          if (!sess.is_directory(ec)) continue;
-          fs::path data = sess.path() / "session.v4.jsonl.zstd";
-          if (fs::exists(data, ec)) {
-            items.push_back({fs::last_write_time(data, ec),
-                             ws.path().filename().string(),
-                             sess.path().filename().string()});
+    const char* py = R"(
+import datetime, json, os, sys, urllib.request
+limit = int(sys.argv[1])
+home = os.path.expanduser("~")
+rows = []
+
+def fmt_ms(ms):
+    try:
+        v = float(ms)
+        if v <= 0:
+            return ""
+        if v > 1e11:
+            v /= 1000.0
+        return datetime.datetime.fromtimestamp(v, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except Exception:
+        return ""
+
+# Load archived/deleted session IDs and workspace path map from ~/.dsh/storages/workspace.json
+archived_ids = set()
+ws_cwd_by_sid = {}
+ws_json = os.path.join(home, ".dsh/storages/workspace.json")
+if os.path.isfile(ws_json):
+    try:
+        wd = json.load(open(ws_json))
+        archived_ids = set((wd.get("global") or {}).get("archivedSessionIds") or [])
+        for winfo in ((wd.get("tables") or {}).get("workspaces") or {}).values():
+            wpath = (winfo or {}).get("path") or ""
+            if wpath:
+                for wsid in ((winfo or {}).get("sessionIds") or []):
+                    ws_cwd_by_sid[wsid] = wpath
+    except Exception:
+        pass
+
+# Primary: live DSH desktop bridge /sessions
+bp = os.path.join(home, ".agent-pocket/dsh-bridge.json")
+if os.path.isfile(bp):
+    try:
+        b = json.load(open(bp))
+        port = b.get("port")
+        tok = b.get("token", "")
+        if port and tok:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/sessions",
+                headers={"x-agent-pocket-token": tok},
+            )
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                data = json.loads(resp.read())
+            for it in (data.get("items") or []):
+                if it.get("blank"):
+                    continue
+                sid = it.get("sessionId", "")
+                if not sid or sid in archived_ids:
+                    continue
+                vals = (it.get("projections") or {}).get("values") or {}
+                title = (vals.get("title") or "").strip()
+                cwd = (vals.get("workingDirectory") or it.get("cwd") or ws_cwd_by_sid.get(sid) or "").strip()
+                upd_ms = int(it.get("updatedAt") or 0)
+                st = "RUN_STATE_RUNNING" if it.get("running") else "desktop_live"
+                rows.append((upd_ms, sid, title or sid, cwd, fmt_ms(upd_ms), st))
+    except Exception:
+        pass
+
+# Fallback: ~/.dsh/storages/session_projcache/sessions/<uuid>.json
+if not rows:
+    pc_dir = os.path.join(home, ".dsh/storages/session_projcache/sessions")
+    if os.path.isdir(pc_dir):
+        for fn in os.listdir(pc_dir):
+            if not fn.endswith(".json"):
+                continue
+            fp = os.path.join(pc_dir, fn)
+            try:
+                d = json.load(open(fp))
+                rec = d.get("record") or {}
+                r = rec.get("rows") or {}
+                meta = (r.get("sessionListMetadata") or {}).get("val") or {}
+                if meta.get("blank"):
+                    continue
+                sid = "session-" + fn[:-5]
+                if sid in archived_ids:
+                    continue
+                title = str((r.get("title") or {}).get("val") or "").strip()
+                cwd = str((r.get("workingDirectory") or {}).get("val") or (rec.get("identity") or {}).get("cwd") or ws_cwd_by_sid.get(sid) or "").strip()
+                upd_ms = int(meta.get("lastPromptAt") or (os.path.getmtime(fp) * 1000))
+                rows.append((upd_ms, sid, title or sid, cwd, fmt_ms(upd_ms), "projcache_local"))
+            except Exception:
+                pass
+
+rows.sort(key=lambda x: x[0], reverse=True)
+for _, sid, title, cwd, upd, st in rows[:limit]:
+    t = title.replace("\t", " ").replace("\n", " ")
+    c = cwd.replace("\t", " ").replace("\n", " ")
+    print(f"{sid}\t{t}\t{c}\t{upd}\t{st}")
+)";
+    auto r = RunCommand(
+        std::string("python3 -c ") + ShellQuote(py) + " " + std::to_string(limit_per_tool), "", 5000);
+    if (r.exit_code == 0 && !Trim(r.stdout_text).empty()) {
+      std::istringstream iss(r.stdout_text);
+      std::string line;
+      while (std::getline(iss, line)) {
+        if (line.empty()) continue;
+        std::vector<std::string> cols;
+        size_t start = 0;
+        while (true) {
+          size_t tab = line.find('\t', start);
+          if (tab == std::string::npos) {
+            cols.push_back(line.substr(start));
+            break;
           }
+          cols.push_back(line.substr(start, tab - start));
+          start = tab + 1;
         }
-      }
-      std::sort(items.begin(), items.end(),
-                [](const Item& a, const Item& b) { return a.mtime > b.mtime; });
-      for (int i = 0; i < std::min<int>(limit_per_tool, static_cast<int>(items.size())); ++i) {
-        SessionSummary s;
-        s.tool_id = "dsh";
-        s.session_id = items[i].sid;
-        s.project_path = items[i].workspace;
-        s.title = items[i].sid;
-        s.status = "zstd_local";
-        out.push_back(std::move(s));
+        if (cols.size() >= 5 && !cols[0].empty()) {
+          SessionSummary s;
+          s.tool_id = "dsh";
+          s.session_id = cols[0];
+          s.title = cols[1];
+          s.project_path = cols[2];
+          s.updated_at = cols[3];
+          s.status = cols[4];
+          out.push_back(std::move(s));
+        }
       }
     }
   }
 
-  // 4. Cursor via ~/.cursor/projects/*/agent-transcripts/<uuid>/<uuid>.jsonl
+  // 4. Grok Build via ~/.grok/agent-host-daemon/sessions/*/meta.json (fallback to ~/.cursor/projects)
   if (want("cursor")) {
-    std::string cursor_projects = HomeDir() + "/.cursor/projects";
-    if (PathExists(cursor_projects)) {
-      struct Item {
-        fs::file_time_type mtime;
-        std::string project;
-        std::string sid;
-      };
-      std::vector<Item> items;
-      std::error_code ec;
-      for (const auto& proj : fs::directory_iterator(cursor_projects, ec)) {
-        fs::path tr = proj.path() / "agent-transcripts";
-        if (!fs::is_directory(tr, ec)) continue;
-        for (const auto& sess : fs::directory_iterator(tr, ec)) {
-          if (!sess.is_directory(ec)) continue;
-          std::string sid = sess.path().filename().string();
-          fs::path f = sess.path() / (sid + ".jsonl");
-          if (fs::exists(f, ec)) {
-            items.push_back({fs::last_write_time(f, ec), proj.path().filename().string(), sid});
+    const char* py = R"(
+import datetime, json, os, sys
+limit = int(sys.argv[1])
+home = os.path.expanduser("~")
+rows = []
+
+def fmt_ms(ms):
+    try:
+        v = float(ms)
+        if v <= 0:
+            return ""
+        if v > 1e11:
+            v /= 1000.0
+        return datetime.datetime.fromtimestamp(v, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except Exception:
+        return ""
+
+# Primary: Grok Build desktop sessions
+sess_dir = os.path.join(home, ".grok/agent-host-daemon/sessions")
+if os.path.isdir(sess_dir):
+    for sid in os.listdir(sess_dir):
+        mp = os.path.join(sess_dir, sid, "meta.json")
+        if not os.path.isfile(mp):
+            continue
+        try:
+            m = json.load(open(mp))
+            if m.get("isArchived"):
+                continue
+            real_sid = m.get("sessionId") or sid
+            title = (m.get("title") or "").strip()
+            wps = m.get("workspacePaths") or []
+            cwd = str(wps[0]).rstrip("/") if wps else ""
+            upd_ms = int(m.get("updatedAtMs") or m.get("createdAtMs") or 0)
+            rows.append((upd_ms, real_sid, title or real_sid, cwd, fmt_ms(upd_ms), "grok_build"))
+        except Exception:
+            pass
+
+rows.sort(key=lambda x: x[0], reverse=True)
+for _, sid, title, cwd, upd, st in rows[:limit]:
+    t = title.replace("\t", " ").replace("\n", " ")
+    c = cwd.replace("\t", " ").replace("\n", " ")
+    print(f"{sid}\t{t}\t{c}\t{upd}\t{st}")
+)";
+    auto r = RunCommand(
+        std::string("python3 -c ") + ShellQuote(py) + " " + std::to_string(limit_per_tool), "", 5000);
+    size_t before = out.size();
+    if (r.exit_code == 0 && !Trim(r.stdout_text).empty()) {
+      std::istringstream iss(r.stdout_text);
+      std::string line;
+      while (std::getline(iss, line)) {
+        if (line.empty()) continue;
+        std::vector<std::string> cols;
+        size_t start = 0;
+        while (true) {
+          size_t tab = line.find('\t', start);
+          if (tab == std::string::npos) {
+            cols.push_back(line.substr(start));
+            break;
           }
+          cols.push_back(line.substr(start, tab - start));
+          start = tab + 1;
+        }
+        if (cols.size() >= 5 && !cols[0].empty()) {
+          SessionSummary s;
+          s.tool_id = "cursor";
+          s.session_id = cols[0];
+          s.title = cols[1];
+          s.project_path = cols[2];
+          s.updated_at = cols[3];
+          s.status = cols[4];
+          out.push_back(std::move(s));
         }
       }
-      std::sort(items.begin(), items.end(),
-                [](const Item& a, const Item& b) { return a.mtime > b.mtime; });
-      for (int i = 0; i < std::min<int>(limit_per_tool, static_cast<int>(items.size())); ++i) {
-        SessionSummary s;
-        s.tool_id = "cursor";
-        s.session_id = items[i].sid;
-        s.project_path = items[i].project;
-        s.title = items[i].sid;
-        s.status = "transcript_jsonl";
-        out.push_back(std::move(s));
+    }
+    // Legacy Cursor fallback if Grok Build has no sessions
+    if (out.size() == before) {
+      std::string cursor_projects = HomeDir() + "/.cursor/projects";
+      if (PathExists(cursor_projects)) {
+        struct Item {
+          fs::file_time_type mtime;
+          std::string project;
+          std::string sid;
+          std::string file_path;
+        };
+        std::vector<Item> items;
+        std::error_code ec;
+        for (const auto& proj : fs::directory_iterator(cursor_projects, ec)) {
+          fs::path tr = proj.path() / "agent-transcripts";
+          if (!fs::is_directory(tr, ec)) continue;
+          for (const auto& sess : fs::directory_iterator(tr, ec)) {
+            if (!sess.is_directory(ec)) continue;
+            std::string sid = sess.path().filename().string();
+            fs::path f = sess.path() / (sid + ".jsonl");
+            if (fs::exists(f, ec)) {
+              items.push_back({fs::last_write_time(f, ec), proj.path().filename().string(), sid,
+                               f.string()});
+            }
+          }
+        }
+        std::sort(items.begin(), items.end(),
+                  [](const Item& a, const Item& b) { return a.mtime > b.mtime; });
+        for (int i = 0; i < std::min<int>(limit_per_tool, static_cast<int>(items.size())); ++i) {
+          SessionSummary s;
+          s.tool_id = "cursor";
+          s.session_id = items[i].sid;
+          s.project_path = items[i].project;
+          s.title = items[i].sid;
+          std::ifstream in(items[i].file_path);
+          std::string first_line;
+          if (std::getline(in, first_line)) {
+            std::string q = ExtractTagInner(ExtractJsonStringField(first_line, "text"), "user_query");
+            if (!q.empty()) {
+              s.title = q.size() > 60 ? q.substr(0, 60) : q;
+            }
+          }
+          s.status = "transcript_jsonl";
+          out.push_back(std::move(s));
+        }
       }
     }
   }
@@ -862,6 +1295,14 @@ std::vector<SessionMessage> ReadToolSession(const std::string& tool_id,
       if (line.find("\"type\":\"USER_INPUT\"") != std::string::npos) {
         std::string c = ExtractJsonStringField(line, "content");
         push_trimmed("user", ExtractTagInner(c, "USER_REQUEST"));
+      } else if (line.find("\"type\":\"SYSTEM_MESSAGE\"") != std::string::npos) {
+        std::string c = ExtractJsonStringField(line, "content");
+        std::string inner = ExtractTagInner(c, "SYSTEM_MESSAGE");
+        const std::string marker = "用户在手机端继续追问（请直接在当前会话回复并执行）：";
+        size_t pos = inner.find(marker);
+        if (pos != std::string::npos) {
+          push_trimmed("user", inner.substr(pos + marker.size()));
+        }
       } else if (line.find("\"type\":\"PLANNER_RESPONSE\"") != std::string::npos) {
         std::string c = ExtractJsonStringField(line, "content");
         push_trimmed("assistant", c);
@@ -891,7 +1332,7 @@ std::vector<SessionMessage> ReadToolSession(const std::string& tool_id,
       std::string zpath =
           FindSessionFileByPrefix(HomeDir() + "/.codex/sessions", session_id, ".jsonl.zst");
       if (!zpath.empty()) {
-        auto r = RunCommand("zstd -dc " + ShellQuote(zpath), "", 8000);
+        auto r = RunCommand(ShellQuote(FindZstdBin()) + " -dc " + ShellQuote(zpath), "", 8000);
         std::istringstream iss(r.stdout_text);
         parse_codex_stream(iss);
       }
@@ -899,29 +1340,81 @@ std::vector<SessionMessage> ReadToolSession(const std::string& tool_id,
   } else if (tool_id == "dsh") {
     std::string path =
         FindSessionFileByPrefix(HomeDir() + "/.dsh/sessions", session_id, "session.v4.jsonl.zstd");
+    if (path.empty()) {
+      path =
+          FindSessionFileByPrefix(HomeDir() + "/.dsh/sessions", session_id, "session.v3.jsonl.zstd");
+    }
     if (!path.empty()) {
-      auto r = RunCommand("zstd -dc " + ShellQuote(path), "", 8000);
-      std::istringstream iss(r.stdout_text);
-      std::string line;
-      while (std::getline(iss, line)) {
-        if (line.find("\"type\":\"user/message\"") != std::string::npos) {
-          std::string t = ExtractJsonStringField(line, "text");
-          if (t.rfind("<system-reminder>", 0) != 0 &&
-              t.rfind("Time sampled while preparing turn", 0) != 0) {
-            push_trimmed("user", t);
+      const char* py_dsh = R"(
+import json, subprocess, sys
+zstd_bin, path = sys.argv[1], sys.argv[2]
+p = subprocess.run([zstd_bin, "-dc", path], capture_output=True, text=True)
+if p.returncode != 0:
+    raise SystemExit(0)
+out = []
+for line in p.stdout.splitlines():
+    if '"user/message"' not in line and '"assistant/message"' not in line:
+        continue
+    try:
+        d = json.loads(line)
+    except Exception:
+        continue
+    t = d.get("type")
+    if t == "user/message":
+        data = d.get("data") or {}
+        src = (data.get("source") or {}).get("kind")
+        if src and src != "user":
+            continue
+        parts = [
+            (b.get("text") or "").strip()
+            for b in (data.get("content") or [])
+            if isinstance(b, dict) and b.get("type") == "text"
+        ]
+        text = "\n".join(
+            x for x in parts
+            if x and not x.startswith("<system-reminder>")
+            and not x.startswith("Time sampled while preparing turn")
+        )
+        if text:
+            out.append("user\x1f" + text)
+    elif t == "assistant/message":
+        msg = (d.get("data") or {}).get("message") or {}
+        parts = [
+            (b.get("text") or "").strip()
+            for b in (msg.get("content") or [])
+            if isinstance(b, dict) and b.get("type") == "text"
+        ]
+        text = "\n".join(x for x in parts if x)
+        if text:
+            out.append("assistant\x1f" + text)
+sys.stdout.write("\x1e".join(out))
+)";
+      auto r = RunCommand(
+          std::string("python3 -c ") + ShellQuote(py_dsh) + " " +
+              ShellQuote(FindZstdBin()) + " " + ShellQuote(path),
+          "", 8000);
+      if (r.exit_code == 0 && !r.stdout_text.empty()) {
+        size_t start = 0;
+        while (start <= r.stdout_text.size()) {
+          size_t sep = r.stdout_text.find('\x1e', start);
+          std::string rec = (sep == std::string::npos)
+                                ? r.stdout_text.substr(start)
+                                : r.stdout_text.substr(start, sep - start);
+          size_t us = rec.find('\x1f');
+          if (us != std::string::npos) {
+            push_trimmed(rec.substr(0, us), rec.substr(us + 1));
           }
-        } else if (line.find("\"type\":\"assistant/message\"") != std::string::npos &&
-                   line.find("\"type\":\"text\"") != std::string::npos) {
-          std::string t = ExtractTextBlockAfterTypeText(line);
-          if (t != "tool-call" && t != "append") {
-            push_trimmed("assistant", t);
-          }
+          if (sep == std::string::npos) break;
+          start = sep + 1;
         }
       }
     }
   } else if (tool_id == "cursor") {
-    std::string path =
-        FindSessionFileByPrefix(HomeDir() + "/.cursor/projects", session_id, ".jsonl");
+    std::string path = FindSessionFileByPrefix(
+        HomeDir() + "/.grok/agent-host-daemon/projects", session_id, ".jsonl");
+    if (path.empty()) {
+      path = FindSessionFileByPrefix(HomeDir() + "/.cursor/projects", session_id, ".jsonl");
+    }
     std::ifstream in(path);
     std::string line;
     while (std::getline(in, line)) {
@@ -955,7 +1448,8 @@ ActionResult CreateToolSession(const std::string& tool_id,
                                const std::string& cwd,
                                const std::string& prompt,
                                const std::string& title,
-                               const std::string& project_id) {
+                               const std::string& project_id,
+                               const ToolProgressFn& on_progress) {
   ActionResult res;
   res.tool_id = tool_id;
 
@@ -1098,22 +1592,23 @@ ActionResult CreateToolSession(const std::string& tool_id,
     std::string agent_bin = FindCursorAgentBin();
     if (agent_bin.empty()) {
       res.error_code = "TOOL_NOT_READY";
-      res.error_message = "Cursor 命令行工具尚未安装，请先安装并授权";
+      res.error_message = "Grok Build 命令行工具尚未安装，请先安装并授权";
       res.fix_hint = CursorInstallHint();
       return res;
     }
     if (!IsCursorLoggedIn(agent_bin)) {
       res.error_code = "AUTH_REQUIRED";
-      res.error_message = "Cursor 尚未授权登录，请先在电脑完成授权后再发消息";
+      res.error_message = "Grok Build 尚未授权登录，请先在电脑完成授权后再发消息";
       res.fix_hint = CursorLoginHint();
       return res;
     }
+    std::string effective_cwd = ResolveCursorWorkspace(cwd);
     // Use stop_after_first_line=true so `agent create-chat` never hangs after printing UUID.
-    auto cr = RunCommand(ShellQuote(agent_bin) + " create-chat", cwd, 8000, true);
+    auto cr = RunCommand(ShellQuote(agent_bin) + " create-chat", effective_cwd, 8000, true);
     std::string combined = cr.stdout_text + cr.stderr_text;
     if (IsCursorAuthError(combined)) {
       res.error_code = "AUTH_REQUIRED";
-      res.error_message = "Cursor 尚未授权登录，请先在电脑完成授权后再发消息";
+      res.error_message = "Grok Build 尚未授权登录，请先在电脑完成授权后再发消息";
       res.fix_hint = CursorLoginHint();
       return res;
     }
@@ -1123,7 +1618,7 @@ ActionResult CreateToolSession(const std::string& tool_id,
       res.error_message = Trim(cr.stderr_text);
       return res;
     }
-    return SendToolMessage("cursor", res.session_id, cwd, prompt);
+    return SendToolMessage("cursor", res.session_id, effective_cwd, prompt, "", on_progress);
   }
 
   if (tool_id == "pocket") {
@@ -1189,7 +1684,8 @@ ActionResult SendToolMessage(const std::string& tool_id,
                              const std::string& session_id,
                              const std::string& cwd,
                              const std::string& prompt,
-                             const std::string& mode_override) {
+                             const std::string& mode_override,
+                             const ToolProgressFn& on_progress) {
   ActionResult res;
   res.tool_id = tool_id;
   res.session_id = session_id;
@@ -1224,7 +1720,7 @@ ActionResult SendToolMessage(const std::string& tool_id,
     auto r = RunCommand(cmd, cwd, 15000);
     if (r.exit_code == 0) {
       res.ok = true;
-      res.reply_text = Trim(r.stdout_text + "\n" + r.stderr_text);
+      res.reply_text = "已将消息加入 Codex 桌面端队列，等待回复中...";
       return res;
     }
     res.error_code = "QUEUE_FAILED";
@@ -1278,43 +1774,94 @@ ActionResult SendToolMessage(const std::string& tool_id,
     std::string agent_bin = FindCursorAgentBin();
     if (agent_bin.empty()) {
       res.error_code = "TOOL_NOT_READY";
-      res.error_message = "Cursor 命令行工具尚未安装，请先安装并授权";
+      res.error_message = "Grok Build 命令行工具尚未安装，请先安装并授权";
       res.fix_hint = CursorInstallHint();
       return res;
     }
     if (!IsCursorLoggedIn(agent_bin)) {
       res.error_code = "AUTH_REQUIRED";
-      res.error_message = "Cursor 尚未授权登录，请先在电脑完成授权后再发消息";
+      res.error_message = "Grok Build 尚未授权登录，请先在电脑完成授权后再发消息";
       res.fix_hint = CursorLoginHint();
       return res;
     }
-    std::string cmd = ShellQuote(agent_bin) +
-                      " -p --resume " + ShellQuote(session_id) +
-                      " --workspace " + ShellQuote(cwd) +
-                      " --output-format stream-json --stream-partial-output " +
-                      ShellQuote(prompt);
-    auto r = RunCommand(cmd, cwd, 60000);
+    std::string effective_cwd = ResolveCursorWorkspace(cwd);
+    // stream-json: one JSON event per line, so the phone sees progress during long agent turns
+    // instead of waiting silently for the whole turn (which previously hit a 90s hard kill).
+    std::string cmd = ShellQuote(agent_bin) + " -p --trust";
+    if (!session_id.empty()) {
+      cmd += " --resume " + ShellQuote(session_id);
+    }
+    if (!effective_cwd.empty()) {
+      cmd += " --workspace " + ShellQuote(effective_cwd);
+    }
+    cmd += " --output-format stream-json " + ShellQuote(prompt);
+
+    constexpr int kCursorTurnTimeoutMs = 30 * 60 * 1000;
+    std::string accumulated;
+    std::string result_text;
+    std::string runtime_sid = session_id;
+    bool result_is_error = false;
+    bool got_result = false;
+    auto on_line = [&](const std::string& line) {
+      if (line.empty() || line[0] != '{') return;
+      std::string type = ExtractJsonStringField(line, "type");
+      std::string sid = ExtractJsonStringField(line, "session_id");
+      if (!sid.empty()) runtime_sid = sid;
+      if (type == "assistant") {
+        std::string text = ExtractJsonStringField(line, "text");
+        if (Trim(text).empty()) return;
+        if (!accumulated.empty()) accumulated += "\n\n";
+        accumulated += text;
+        if (on_progress) on_progress(runtime_sid, accumulated);
+      } else if (type == "result") {
+        got_result = true;
+        result_text = ExtractJsonStringField(line, "result");
+        result_is_error = ExtractJsonBoolField(line, "is_error", false);
+      }
+    };
+    auto r = RunCommand(cmd, effective_cwd, kCursorTurnTimeoutMs, false, on_line);
+    res.session_id = runtime_sid;
     std::string combined = r.stdout_text + r.stderr_text;
     if (IsCursorAuthError(combined)) {
       res.error_code = "AUTH_REQUIRED";
-      res.error_message = "Cursor 尚未授权登录，请先在电脑完成授权后再发消息";
+      res.error_message = "Grok Build 尚未授权登录，请先在电脑完成授权后再发消息";
       res.fix_hint = CursorLoginHint();
       return res;
     }
-    if (r.exit_code == 0) {
+    std::string reply = !accumulated.empty() ? accumulated : Trim(result_text);
+    if (r.timed_out) {
+      if (!reply.empty()) {
+        res.ok = true;
+        res.reply_text = reply + "\n\n（Grok Build 本轮执行超过 30 分钟，已中止，以上为已产出内容）";
+        return res;
+      }
+      res.error_code = "TIMEOUT";
+      res.error_message = "Grok Build 本轮执行超过 30 分钟仍未结束，已中止";
+      res.fix_hint = "可在电脑端 Grok Build 中继续查看该会话";
+      return res;
+    }
+    if (r.exit_code == 0 && !result_is_error) {
       res.ok = true;
-      res.reply_text = Trim(r.stdout_text);
+      res.reply_text = reply.empty() ? "Grok Build 已执行完成（无文本回复）" : reply;
       return res;
     }
     res.error_code = "SEND_FAILED";
-    res.error_message = Trim(combined);
+    std::string err = got_result && result_is_error ? Trim(result_text) : Trim(r.stderr_text);
+    if (err.empty()) err = Trim(r.stdout_text);
+    if (err.size() > 800) {
+      size_t start = err.size() - 800;
+      while (start < err.size() && (static_cast<unsigned char>(err[start]) & 0xC0) == 0x80) ++start;
+      err = err.substr(start);
+    }
+    res.error_message = err.empty()
+                            ? "Grok Build 进程异常退出（exit=" + std::to_string(r.exit_code) + "）"
+                            : err;
     return res;
   }
 
   if (tool_id == "antigravity") {
     std::string bridge_root = HomeDir() + "/.agent-pocket/agy-bridge";
     std::string pending_q = bridge_root + "/pending/" + session_id + ".question.json";
-    std::string pending_idle = bridge_root + "/pending/" + session_id + ".idle";
     std::string inbox_dir = bridge_root + "/inbox";
     std::error_code ec;
 
@@ -1335,24 +1882,35 @@ ActionResult SendToolMessage(const std::string& tool_id,
       return res;
     }
 
-    // 2. Live Stop hook holding active follow-up window -> stay in SAME session!
-    if (!session_id.empty() && PathExists(pending_idle)) {
-      fs::create_directories(inbox_dir, ec);
-      std::string tmp = inbox_dir + "/" + session_id + ".followup.json.tmp";
-      std::string dst = inbox_dir + "/" + session_id + ".followup.json";
+    // 2. Native Antigravity Sidecar (agentapi send-message --as-user) -> stay in SAME session with NO timeout!
+    if (!session_id.empty()) {
+      std::string sess_dir = bridge_root + "/sessions";
+      std::string active_path = sess_dir + "/" + session_id + ".active";
+      fs::create_directories(sess_dir, ec);
       {
-        std::ofstream out(tmp);
-        out << "{\"prompt\":\"" << JsonEscape(prompt) << "\"}";
+        std::ofstream af(active_path);
+        af << "1\n";
       }
-      fs::rename(tmp, dst, ec);
-      res.ok = true;
-      res.mode = "hook_live_continue";
-      res.session_id = session_id;
-      res.reply_text = "已将追问直接注入原 Antigravity 会话继续执行";
-      return res;
+      std::string sidecar_err;
+      auto st = SendViaAntigravitySidecar(session_id, prompt, &sidecar_err);
+      if (st == SidecarSendStatus::kOk) {
+        res.ok = true;
+        res.mode = "sidecar_live";
+        res.session_id = session_id;
+        res.reply_text = "已将消息直接发回原 Antigravity 会话继续执行";
+        return res;
+      }
+      fs::remove(active_path, ec);
+      if (st == SidecarSendStatus::kFailed) {
+        res.error_code = "SIDECAR_SEND_FAILED";
+        res.error_message = sidecar_err.empty()
+                                ? "向原 Antigravity 会话发送消息失败"
+                                : ("向原 Antigravity 会话发送失败: " + sidecar_err);
+        return res;
+      }
     }
 
-    // 3. Fallback for historical/expired IDLE sessions: handoff in the exact same projectId.
+    // 3. Fallback when Sidecar is unavailable: handoff in the exact same projectId.
     std::string orig_project_id;
     auto ep = ResolveAntigravityEndpoint();
     if (!session_id.empty() && !ep.ls_addr.empty() && !ep.csrf.empty()) {
@@ -1373,7 +1931,17 @@ ActionResult SendToolMessage(const std::string& tool_id,
       full_prompt += "如需回顾上一段对话执行记录，请先读取: " + tr_path + "\n";
     }
     full_prompt += "用户最新决策/指令：\n" + prompt;
-    return CreateToolSession("antigravity", cwd, full_prompt, "接力续聊", orig_project_id);
+    std::string handoff_title = Trim(prompt);
+    for (char& ch : handoff_title) {
+      if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
+    }
+    if (handoff_title.size() > 48) {
+      size_t n = 48;
+      while (n > 0 && (static_cast<unsigned char>(handoff_title[n]) & 0xC0) == 0x80) --n;
+      handoff_title = handoff_title.substr(0, n);
+    }
+    if (handoff_title.empty()) handoff_title = "接力续聊";
+    return CreateToolSession("antigravity", cwd, full_prompt, handoff_title, orig_project_id);
   }
 
   if (tool_id == "pocket") {
@@ -1645,6 +2213,20 @@ std::string BuildGitDiffJson(const std::string& cwd) {
   return "{\"has_changes\":true,\"branch\":\"" + JsonEscape(branch) +
          "\",\"changed_files\":" + std::to_string(changed) +
          ",\"stat\":\"" + JsonEscape(stat) + "\"}";
+}
+
+bool IsAntigravityConversationRunning(const std::string& session_id) {
+  if (session_id.empty()) return false;
+  auto ep = ResolveAntigravityEndpoint();
+  if (ep.ls_addr.empty() || ep.csrf.empty()) return false;
+  std::string q =
+      "curl -sS --max-time 3 -X POST " +
+      ShellQuote("http://" + ep.ls_addr + "/product.v1.ConversationService/GetConversation") +
+      " -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1'" +
+      " -H " + ShellQuote("x-antigravity-csrf-token: " + ep.csrf) +
+      " -d " + ShellQuote("{\"conversationId\":\"" + JsonEscape(session_id) + "\"}");
+  auto st = RunCommand(q, "", 4000);
+  return st.stdout_text.find("RUN_STATE_RUNNING") != std::string::npos;
 }
 
 }  // namespace agent_pocket

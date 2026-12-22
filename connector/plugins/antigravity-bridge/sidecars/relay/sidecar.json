@@ -1,0 +1,7 @@
+{
+  "display_name": "Agent-Pocket Bridge",
+  "description": "Forwards phone follow-up messages directly into existing Antigravity conversations via agentapi and keeps the local endpoint synced.",
+  "command": "python3",
+  "args": ["server.py"],
+  "restart_policy": "always"
+}

@@ -20,12 +20,14 @@ struct OutgoingEnvelope {
 class ConnectorDispatcher {
  public:
   using SendFn = std::function<bool(const OutgoingEnvelope&)>;
-  using ShutdownFn = std::function<void()>;
+  using ShutdownFn = std::function<void(bool uninstall)>;
+  using RestartFn = std::function<void()>;
 
   ConnectorDispatcher(std::string state_dir,
                       PairingCode initial_pairing,
                       SendFn send_fn,
-                      ShutdownFn on_revoke_shutdown = nullptr);
+                      ShutdownFn on_revoke_shutdown = nullptr,
+                      RestartFn on_restart_requested = nullptr);
 
   // Handles one incoming CUSTOM JSON event from im_net_sdk (live or pulled).
   // Returns true if accepted & routed, false if dropped (unauthorized / duplicate / invalid).
@@ -60,6 +62,7 @@ class ConnectorDispatcher {
   std::unordered_set<std::string> seen_cmd_ids_;
   SendFn send_fn_;
   ShutdownFn on_revoke_shutdown_;
+  RestartFn on_restart_requested_;
 
   // Desktop activity watcher state
   std::mutex watch_mu_;
@@ -68,6 +71,7 @@ class ConnectorDispatcher {
   std::unordered_map<std::string, std::string> watch_status_;
   std::unordered_map<std::string, std::string> watch_last_reply_;
   std::unordered_map<std::string, std::string> watch_last_question_;
+  std::unordered_set<std::string> watch_pending_new_;
   std::unordered_map<std::string, int64_t> phone_recent_sec_;
   std::string watch_tools_sig_;
   int watch_poll_count_ = 0;
