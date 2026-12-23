@@ -141,7 +141,26 @@ extension _HomeShellSheets on _HomeShellState {
     _PocketPalette p, {
     required bool isWide,
   }) {
-    String selectedMachineUid = c.pairedNodeUid ?? (c.machines.isNotEmpty ? c.machines.first.nodeUid : '');
+    final activeProj = c.activeProjectFilterGroup;
+    final activeProjMachine = (activeProj != null &&
+            activeProj.machineUid.isNotEmpty &&
+            c.machines.any((m) => m.nodeUid == activeProj.machineUid))
+        ? activeProj.machineUid
+        : '';
+    final filteredMachine = (c.selectedMachineFilter != 'all' &&
+            c.machines.any((m) => m.nodeUid == c.selectedMachineFilter))
+        ? c.selectedMachineFilter
+        : '';
+    String selectedMachineUid = activeProjMachine.isNotEmpty
+        ? activeProjMachine
+        : (filteredMachine.isNotEmpty
+            ? filteredMachine
+            : (c.pairedNodeUid ?? (c.machines.isNotEmpty ? c.machines.first.nodeUid : '')));
+    final bool switchedMachine =
+        selectedMachineUid.isNotEmpty && selectedMachineUid != c.pairedNodeUid;
+    if (switchedMachine) {
+      unawaited(c.selectMachine(selectedMachineUid));
+    }
     final readyToolIds = c.tools.where((t) => t.state == 'ready').map((t) => t.id).toList();
     String selectedTool = readyToolIds.contains('antigravity')
         ? 'antigravity'
@@ -149,8 +168,10 @@ extension _HomeShellSheets on _HomeShellState {
             ? readyToolIds.first
             : (c.tools.isNotEmpty ? c.tools.first.id : 'antigravity'));
 
-    final initialProjects = c.projectsForTool(selectedTool);
-    final activeProj = c.activeProjectFilterGroup;
+    // Never match stale projects from a different machine when we just switched machines.
+    final initialProjects = switchedMachine
+        ? const <ProjectItem>[]
+        : c.projectsForTool(selectedTool);
     ProjectItem? matchedInitial;
     if (activeProj != null && !activeProj.isUnassigned) {
       for (final item in initialProjects) {
@@ -171,9 +192,10 @@ extension _HomeShellSheets on _HomeShellState {
                 ? initialProjects.first.path
                 : '/Users/dylan/workspace/promotion'));
     final cwdCtrl = TextEditingController(text: defaultPath);
-    bool useNewDir = matchedInitial == null &&
-        (initialProjects.isEmpty ||
-            (activeProj != null && !activeProj.isUnassigned && activeProj.path.isNotEmpty));
+    bool useNewDir = switchedMachine ||
+        (matchedInitial == null &&
+            (initialProjects.isEmpty ||
+                (activeProj != null && !activeProj.isUnassigned && activeProj.path.isNotEmpty)));
     final initialToolBadge = _findToolBadge(c, selectedTool);
     String selectedModel = initialToolBadge?.defaultModel ??
         (initialToolBadge != null && initialToolBadge.models.isNotEmpty
@@ -211,8 +233,16 @@ extension _HomeShellSheets on _HomeShellState {
       p: p,
       maxDialogWidth: 580,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheet) {
-          final toolProjects = c.projectsForTool(selectedTool);
+        builder: (ctx, setSheet) => AnimatedBuilder(
+          animation: c,
+          builder: (ctx, _) {
+          final toolProjects = selectedMachineUid == c.pairedNodeUid
+              ? c.projectsForTool(selectedTool)
+              : const <ProjectItem>[];
+          if (selectedProjectId.isNotEmpty &&
+              !toolProjects.any((item) => item.id == selectedProjectId)) {
+            selectedProjectId = '';
+          }
           final padDialog = _isPadLayout(ctx);
           return Padding(
             padding: EdgeInsets.fromLTRB(
@@ -271,7 +301,12 @@ extension _HomeShellSheets on _HomeShellState {
                         final selected = selectedMachineUid == m.nodeUid;
                         return GestureDetector(
                           onTap: () {
-                            setSheet(() => selectedMachineUid = m.nodeUid);
+                            if (selectedMachineUid == m.nodeUid) return;
+                            setSheet(() {
+                              selectedMachineUid = m.nodeUid;
+                              selectedProjectId = '';
+                              useNewDir = true;
+                            });
                             if (m.nodeUid != c.pairedNodeUid) {
                               c.selectMachine(m.nodeUid);
                             }
@@ -673,7 +708,7 @@ extension _HomeShellSheets on _HomeShellState {
                       Navigator.pop(ctx);
                       final sess = await c.createSession(
                         toolId: selectedTool,
-                        projectId: selectedProjectId,
+                        projectId: useNewDir ? '' : selectedProjectId,
                         cwd: cwdCtrl.text.trim(),
                         prompt: promptCtrl.text.trim(),
                         machineUid: selectedMachineUid,
@@ -694,6 +729,7 @@ extension _HomeShellSheets on _HomeShellState {
             ),
           );
         },
+        ),
       ),
     );
   }

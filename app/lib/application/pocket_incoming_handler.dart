@@ -1,6 +1,10 @@
 part of '../src/pocket_controller.dart';
 
 extension PocketIncomingHandlerExtension on PocketController {
+  bool _isPairedMachineUid(String uid) =>
+      uid.isNotEmpty &&
+      (uid == pairedNodeUid || machines.any((m) => m.nodeUid == uid));
+
   void _onIncomingCustom(CustomMessageEvent ev) async {
     if (ev.senderUserId == phoneUid) {
       // Correlate persisted outgoing echo with local ChatEntry to attach IM server messageId.
@@ -117,9 +121,7 @@ extension PocketIncomingHandlerExtension on PocketController {
       return;
     }
 
-    if (kind == 'node.sync' &&
-        (ev.senderUserId == pairedNodeUid ||
-            machines.any((m) => m.nodeUid == ev.senderUserId))) {
+    if (kind == 'node.sync' && _isPairedMachineUid(ev.senderUserId)) {
       final host = (payload['host'] ?? pairedHostName ?? ev.senderUserId).toString();
       _applyMachineMeta(ev.senderUserId, payload);
       if (ev.senderUserId == pairedNodeUid) {
@@ -138,10 +140,8 @@ extension PocketIncomingHandlerExtension on PocketController {
       return;
     }
 
-    if (kind == 'session.config.ack' &&
-        (ev.senderUserId == pairedNodeUid ||
-            machines.any((m) => m.nodeUid == ev.senderUserId))) {
-      final target = _findSession(payload);
+    if (kind == 'session.config.ack' && _isPairedMachineUid(ev.senderUserId)) {
+      final target = _findSession(payload, senderUid: ev.senderUserId);
       if (target != null) {
         final m = (payload['model'] ?? '').toString();
         final pm = (payload['permission_mode'] ?? '').toString();
@@ -153,8 +153,8 @@ extension PocketIncomingHandlerExtension on PocketController {
       return;
     }
 
-    if (kind == 'session.history' && ev.senderUserId == pairedNodeUid) {
-      final target = _findSession(payload);
+    if (kind == 'session.history' && _isPairedMachineUid(ev.senderUserId)) {
+      final target = _findSession(payload, senderUid: ev.senderUserId);
       final rawMsgs = payload['messages'];
       if (target != null) {
         _historyTimers.remove(target.localId)?.cancel();
@@ -202,8 +202,8 @@ extension PocketIncomingHandlerExtension on PocketController {
       return;
     }
 
-    if (kind == 'task.ack' && ev.senderUserId == pairedNodeUid) {
-      final target = _findSession(payload);
+    if (kind == 'task.ack' && _isPairedMachineUid(ev.senderUserId)) {
+      final target = _findSession(payload, senderUid: ev.senderUserId);
       final sid = (payload['runtime_session_id'] ?? '').toString();
       final mode = (payload['mode'] ?? '').toString();
       if (target != null) {
@@ -219,8 +219,8 @@ extension PocketIncomingHandlerExtension on PocketController {
       return;
     }
 
-    if (kind == 'stream.delta' && ev.senderUserId == pairedNodeUid) {
-      final target = _findSession(payload);
+    if (kind == 'stream.delta' && _isPairedMachineUid(ev.senderUserId)) {
+      final target = _findSession(payload, senderUid: ev.senderUserId);
       final md = (payload['markdown'] ?? '').toString();
       final sid = (payload['runtime_session_id'] ?? '').toString();
       if (target != null && md.isNotEmpty) {
@@ -247,8 +247,8 @@ extension PocketIncomingHandlerExtension on PocketController {
       return;
     }
 
-    if (kind == 'stream.final' && ev.senderUserId == pairedNodeUid) {
-      final target = _findSession(payload);
+    if (kind == 'stream.final' && _isPairedMachineUid(ev.senderUserId)) {
+      final target = _findSession(payload, senderUid: ev.senderUserId);
       final md = (payload['markdown'] ?? '').toString();
       final sid = (payload['runtime_session_id'] ?? '').toString();
       if (target != null) {
@@ -293,12 +293,12 @@ extension PocketIncomingHandlerExtension on PocketController {
       return;
     }
 
-    if (kind == 'session.notify' && ev.senderUserId == pairedNodeUid) {
+    if (kind == 'session.notify' && _isPairedMachineUid(ev.senderUserId)) {
       final tool = (payload['tool_id'] ?? payload['tool'] ?? '').toString();
       final rsid = (payload['runtime_session_id'] ?? '').toString();
       final md = (payload['markdown'] ?? '').toString();
       if (tool.isNotEmpty && rsid.isNotEmpty) {
-        var target = _findSessionExact(payload);
+        var target = _findSessionExact(payload, senderUid: ev.senderUserId);
         if (target == null) {
           final title = (payload['title'] ?? rsid).toString();
           final pName = (payload['project_name'] ?? tool).toString();
@@ -339,8 +339,9 @@ extension PocketIncomingHandlerExtension on PocketController {
       return;
     }
 
-    if (kind == 'approval.request' && ev.senderUserId == pairedNodeUid) {
-      var target = _findSessionExact(payload) ?? _findSession(payload);
+    if (kind == 'approval.request' && _isPairedMachineUid(ev.senderUserId)) {
+      var target = _findSessionExact(payload, senderUid: ev.senderUserId) ??
+          _findSession(payload, senderUid: ev.senderUserId);
       if (target == null) {
         final tool = (payload['tool'] ?? 'antigravity').toString();
         final rsid = (payload['runtime_session_id'] ?? '').toString();
@@ -404,8 +405,9 @@ extension PocketIncomingHandlerExtension on PocketController {
       return;
     }
 
-    if (kind == 'approval.ack' && ev.senderUserId == pairedNodeUid) {
-      final target = _findSessionExact(payload) ?? _findSession(payload);
+    if (kind == 'approval.ack' && _isPairedMachineUid(ev.senderUserId)) {
+      final target = _findSessionExact(payload, senderUid: ev.senderUserId) ??
+          _findSession(payload, senderUid: ev.senderUserId);
       final approvalId = (payload['approval_id'] ?? '').toString();
       final decision = (payload['decision'] ?? '').toString();
       if (target != null && approvalId.isNotEmpty) {
@@ -420,8 +422,9 @@ extension PocketIncomingHandlerExtension on PocketController {
       return;
     }
 
-    if (kind == 'question.request' && ev.senderUserId == pairedNodeUid) {
-      var target = _findSessionExact(payload) ?? _findSession(payload);
+    if (kind == 'question.request' && _isPairedMachineUid(ev.senderUserId)) {
+      var target = _findSessionExact(payload, senderUid: ev.senderUserId) ??
+          _findSession(payload, senderUid: ev.senderUserId);
       if (target == null) {
         final tool = (payload['tool'] ?? 'antigravity').toString();
         final rsid = (payload['runtime_session_id'] ?? '').toString();
@@ -501,8 +504,8 @@ extension PocketIncomingHandlerExtension on PocketController {
       return;
     }
 
-    if (kind == 'cli.event' && ev.senderUserId == pairedNodeUid) {
-      final target = _findSession(payload);
+    if (kind == 'cli.event' && _isPairedMachineUid(ev.senderUserId)) {
+      final target = _findSession(payload, senderUid: ev.senderUserId);
       final code = payload['exit_code'];
       final out = (payload['output'] ?? '').toString();
       if (target != null) {
@@ -518,8 +521,8 @@ extension PocketIncomingHandlerExtension on PocketController {
       return;
     }
 
-    if (kind == 'session.updated' && ev.senderUserId == pairedNodeUid) {
-      final target = _findSession(payload);
+    if (kind == 'session.updated' && _isPairedMachineUid(ev.senderUserId)) {
+      final target = _findSession(payload, senderUid: ev.senderUserId);
       final newTitle = (payload['title'] ?? '').toString();
       if (target != null && newTitle.isNotEmpty) {
         target.title = newTitle;
@@ -650,11 +653,14 @@ extension PocketIncomingHandlerExtension on PocketController {
       return;
     }
 
-    if (kind == 'session.deleted' && ev.senderUserId == pairedNodeUid) {
+    if (kind == 'session.deleted' && _isPairedMachineUid(ev.senderUserId)) {
       final sid = (payload['session_id'] ?? '').toString();
       final rsid = (payload['runtime_session_id'] ?? '').toString();
       sessions.removeWhere(
-        (s) => (sid.isNotEmpty && s.localId == sid) || (rsid.isNotEmpty && s.runtimeSessionId == rsid),
+        (s) =>
+            (s.machineUid.isEmpty || s.machineUid == ev.senderUserId) &&
+            ((sid.isNotEmpty && s.localId == sid) ||
+                (rsid.isNotEmpty && s.runtimeSessionId == rsid)),
       );
       if (activeSession != null && !sessions.contains(activeSession)) {
         activeSession = null;
@@ -665,7 +671,7 @@ extension PocketIncomingHandlerExtension on PocketController {
     }
 
     if (kind == 'error') {
-      final target = _findSession(payload);
+      final target = _findSession(payload, senderUid: ev.senderUserId);
       final code = (payload['code'] ?? '').toString();
       final msg = (payload['message'] ?? payload['code'] ?? '未知错误').toString();
       final hint = (payload['fix_hint'] ?? '').toString();

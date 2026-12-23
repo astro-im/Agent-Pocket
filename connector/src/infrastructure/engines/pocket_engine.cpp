@@ -117,10 +117,20 @@ ActionResult PocketEngine::CreateSession(const std::string& cwd,
     res.error_message = "未找到 codex CLI 作为托管线程执行后端";
     return res;
   }
-  std::string model = options.model.empty() ? CodexEngine::DetectCodexModel() : options.model;
-  auto r = RunCommand(cmd_bin + " exec --skip-git-repo-check --json -m " +
-                          ShellQuote(model) + " " + ShellQuote(prompt),
+  std::string model_flag = CodexEngine::BuildModelFlag(options.model);
+  auto run_exec = [&](const std::string& mflag) {
+    return RunCommand(cmd_bin + " exec --skip-git-repo-check --json" + mflag + " " +
+                          ShellQuote(prompt),
                       cwd, 90000);
+  };
+  auto r = run_exec(model_flag);
+  if (r.exit_code != 0 && model_flag.empty() &&
+      CodexEngine::IsModelUnsupportedError(r.stdout_text, r.stderr_text)) {
+    auto accessible = CodexEngine::DetectAccessibleModels();
+    if (!accessible.empty()) {
+      r = run_exec(" -m " + ShellQuote(accessible.front()));
+    }
+  }
   std::string tid = ExtractJsonStringField(r.stdout_text, "thread_id");
   std::string reply;
   std::istringstream iss(r.stdout_text);
@@ -151,7 +161,7 @@ ActionResult PocketEngine::CreateSession(const std::string& cwd,
     return res;
   }
   res.error_code = "MANAGED_CREATE_FAILED";
-  res.error_message = Trim(r.stdout_text + " " + r.stderr_text);
+  res.error_message = CodexEngine::FormatCodexError(r.stdout_text, r.stderr_text);
   return res;
 }
 
@@ -181,11 +191,21 @@ ActionResult PocketEngine::SendMessage(const std::string& session_id,
     std::string c = ExtractJsonStringField(first_line, "cwd");
     if (!c.empty()) stored_cwd = c;
   }
-  if (backend_tid.empty()) return CreateSession(stored_cwd, prompt, "", "", nullptr);
-  auto r = RunCommand(cmd_bin + " exec resume --skip-git-repo-check --json -m " +
-                          ShellQuote(CodexEngine::DetectCodexModel()) + " " +
+  if (backend_tid.empty()) return CreateSession(stored_cwd, prompt, "", "", nullptr, options);
+  std::string model_flag = CodexEngine::BuildModelFlag(options.model);
+  auto run_resume = [&](const std::string& mflag) {
+    return RunCommand(cmd_bin + " exec resume --skip-git-repo-check --json" + mflag + " " +
                           ShellQuote(backend_tid) + " " + ShellQuote(prompt),
                       stored_cwd, 90000);
+  };
+  auto r = run_resume(model_flag);
+  if (r.exit_code != 0 && model_flag.empty() &&
+      CodexEngine::IsModelUnsupportedError(r.stdout_text, r.stderr_text)) {
+    auto accessible = CodexEngine::DetectAccessibleModels();
+    if (!accessible.empty()) {
+      r = run_resume(" -m " + ShellQuote(accessible.front()));
+    }
+  }
   std::string reply;
   std::istringstream iss(r.stdout_text);
   std::string line;
@@ -206,7 +226,7 @@ ActionResult PocketEngine::SendMessage(const std::string& session_id,
     return res;
   }
   res.error_code = "MANAGED_RESUME_FAILED";
-  res.error_message = Trim(r.stdout_text + " " + r.stderr_text);
+  res.error_message = CodexEngine::FormatCodexError(r.stdout_text, r.stderr_text);
   return res;
 }
 

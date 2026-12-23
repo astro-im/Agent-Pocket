@@ -2,6 +2,7 @@ part of '../../main.dart';
 
 class _SessionCard extends StatefulWidget {
   final PocketSession session;
+  final String machineLabel;
   final bool selected;
   final _PocketPalette p;
   final VoidCallback onTap;
@@ -10,6 +11,7 @@ class _SessionCard extends StatefulWidget {
 
   const _SessionCard({
     required this.session,
+    this.machineLabel = '',
     this.selected = false,
     required this.p,
     required this.onTap,
@@ -33,11 +35,14 @@ class _SessionCardState extends State<_SessionCard> {
   Widget build(BuildContext context) {
     final s = widget.session;
     final p = widget.p;
-    final proj = s.projectName.isNotEmpty
-        ? s.projectName
-        : (s.cwd.isNotEmpty ? s.cwd.split(RegExp(r'[/\\]')).where((e) => e.isNotEmpty).last : '');
-    final hasProj = proj.isNotEmpty && proj != s.toolId;
-    final hasMetaRow = s.running || hasProj || s.updatedAt.isNotEmpty;
+    final proj = s.effectiveProjectName;
+    final hasProj = proj.isNotEmpty;
+    final machineLabel = widget.machineLabel.trim();
+    final hasTag = hasProj || machineLabel.isNotEmpty;
+    final tagText = hasProj
+        ? (machineLabel.isNotEmpty ? '$machineLabel · $proj' : proj)
+        : machineLabel;
+    final hasMetaRow = s.running || hasTag || s.updatedAt.isNotEmpty;
 
     final selectedBg = Color.alphaBlend(p.accentSoft, p.surface);
     final cardContent = Material(
@@ -163,7 +168,7 @@ class _SessionCardState extends State<_SessionCard> {
                                 ),
                               ),
                             ),
-                          if (hasProj) ...[
+                          if (hasTag) ...[
                             if (s.running) const SizedBox(width: 6),
                             Expanded(
                               child: Align(
@@ -178,11 +183,15 @@ class _SessionCardState extends State<_SessionCard> {
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Icon(Icons.folder_outlined, size: 11.5, color: p.text2),
+                                      Icon(
+                                        hasProj ? Icons.folder_outlined : Icons.laptop_mac_rounded,
+                                        size: 11.5,
+                                        color: p.text2,
+                                      ),
                                       const SizedBox(width: 4),
                                       Flexible(
                                         child: Text(
-                                          proj,
+                                          tagText,
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(

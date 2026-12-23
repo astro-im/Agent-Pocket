@@ -51,7 +51,8 @@ Connector (`connector/src/tools.hpp`, `dispatcher.cpp`) 与 Flutter (`app/lib/sr
 3. **GPT (Codex)**：
    - 登录态 `~/.codex/auth.json` + CLI 存在：若本机安装了桌面端 App（`Codex.app` / `ChatGPT.app`）且 `!app_running` → 必须报 `not_running`，避免 `codex queue` 干等 20s。
 4. **Grok Build (Cursor)**：
-   - `agent status` 已登录即 `ready`（`agent -p` 无头执行不依赖桌面窗口），`app_running` 独立如实反映桌面端是否开启。
+   - 优先直连桌面端守护进程 `~/.grok/agent-host-daemon/daemon.sock`（Connect-RPC HTTP/2 `agent.v1.AgentHostService`：`ListModels` / `ListSessions` / `CreateSession` / `SendMessage` / `AttachSession` / `DeleteSession`），实现 `desktop_live` 手机与桌面窗口实时联动；
+   - 严格区分四态：未授权（`ListModels` 或 `agent status` 报未登录）→ `needs_setup`；已安装桌面端但 `!app_running` / `daemon.sock` 不可达 → `not_running`；桌面端在线且守护进程已就绪 → `ready`。
 5. **WorkBuddy（腾讯）**：
    - 复用 `WorkBuddy.app` 内置 `codebuddy-lite-wb.mjs`（`ELECTRON_RUN_AS_NODE=1` + `CODEBUDDY_CONFIG_DIR=~/.workbuddy`）或独立 `codebuddy` CLI；
    - 检测到非 `$wbEncrypted` 的 CLI 登录态或 `CODEBUDDY_API_KEY` / `CODEBUDDY_AUTH_TOKEN` 即 `ready`（无头 `-p --output-format stream-json` 执行）；未完成 CLI `/login` 时报 `needs_setup`（同时可读 `~/.workbuddy/workbuddy.db` 与 `projects/*/*.jsonl` 桌面历史，并支持 `tool.login` 远程拉起授权终端）。

@@ -1,20 +1,83 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:agent_pocket_app/src/im_sdk_ffi.dart';
 import 'package:agent_pocket_app/src/pocket_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _DummyRelaySdk implements ImRelaySdk {
   final StreamController<CustomMessageEvent> _incoming =
       StreamController<CustomMessageEvent>.broadcast();
   final StreamController<ConnectionSnapshot> _conn =
       StreamController<ConnectionSnapshot>.broadcast();
+  final List<({String toUid, Map<String, dynamic> envelope})> sent = [];
+  int _seq = 1;
+
+  void emitIncoming(String senderUid, Map<String, dynamic> envelope) {
+    final seq = _seq++;
+    _incoming.add(CustomMessageEvent(
+      messageId: 'msg_$seq',
+      conversationId: 'conv_$senderUid',
+      senderUserId: senderUid,
+      targetId: 'u_owner',
+      serverSeq: seq,
+      isPersistent: true,
+      customData: jsonEncode(envelope),
+    ));
+  }
 
   @override
   Stream<CustomMessageEvent> get customMessages => _incoming.stream;
 
   @override
   Stream<ConnectionSnapshot> get connectionSnapshots => _conn.stream;
+
+  @override
+  String sdkVersion() => 'test-1.0.0';
+
+  @override
+  Future<void> initialize({
+    required String storageDir,
+    required String appId,
+    required String clientSecret,
+    required String navUrl,
+  }) async {}
+
+  @override
+  Future<void> openUserDb(String userId) async {}
+
+  @override
+  String loggedInUser() => 'u_owner';
+
+  @override
+  Future<void> connect() async {}
+
+  @override
+  Future<EnsureConnectionOutcome> ensureConnection({
+    int reason = 0,
+    int timeoutMs = 12000,
+  }) async =>
+      EnsureConnectionOutcome.healthy;
+
+  @override
+  Future<void> allowEveryoneMessages() async {}
+
+  @override
+  Future<void> sendCustom({
+    required String toUid,
+    required Map<String, dynamic> envelope,
+    bool needPersist = true,
+  }) async {
+    sent.add((toUid: toUid, envelope: envelope));
+  }
+
+  @override
+  void dispose() {
+    _incoming.close();
+    _conn.close();
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => null;
@@ -94,6 +157,159 @@ void main() {
         ProjectFilterGroup.shortPath('/home/dev/repo'),
         '~/repo',
       );
+    });
+
+    test('keeps same-name and same-path projects separated across machines', () {
+      final ctrl = PocketController(sdk: _DummyRelaySdk());
+      ctrl.machines.addAll([
+        PairedMachine(nodeUid: 'node_mac_work', hostName: 'Work MacBook'),
+        PairedMachine(nodeUid: 'node_mac_home', hostName: 'Home Mac Studio'),
+      ]);
+      ctrl.selectedMachineFilter = 'all';
+
+      ctrl.sessions.addAll([
+        PocketSession(
+          localId: 's_work_1',
+          machineUid: 'node_mac_work',
+          machineName: 'Work MacBook',
+          toolId: 'antigravity',
+          projectName: 'Agent-Pocket',
+          cwd: '/Users/dylan/workspace/Agent-Pocket',
+          title: 'Work session',
+        ),
+        PocketSession(
+          localId: 's_home_1',
+          machineUid: 'node_mac_home',
+          machineName: 'Home Mac Studio',
+          toolId: 'codex',
+          projectName: 'Agent-Pocket',
+          cwd: '/Users/dylan/workspace/Agent-Pocket',
+          title: 'Home session',
+        ),
+        PocketSession(
+          localId: 's_home_2',
+          machineUid: 'node_mac_home',
+          machineName: 'Home Mac Studio',
+          toolId: 'cursor',
+          projectName: 'Agent-Pocket',
+          cwd: '/Users/dylan/workspace/Agent-Pocket/',
+          title: 'Home session 2',
+        ),
+      ]);
+
+      expect(ctrl.isAllMachinesMultiView, isTrue);
+
+      final groups = ctrl.projectFilterGroups;
+      expect(groups.length, 2);
+
+      final workGroup = groups.firstWhere((g) => g.machineUid == 'node_mac_work');
+      final homeGroup = groups.firstWhere((g) => g.machineUid == 'node_mac_home');
+
+      expect(workGroup.name, 'Agent-Pocket');
+      expect(workGroup.machineName, 'Work MacBook');
+      expect(workGroup.sessionCount, 1);
+      expect(
+        workGroup.displaySubtitle(showMachine: true),
+        'Work MacBook · ~/workspace/Agent-Pocket',
+      );
+      expect(
+        workGroup.displaySubtitle(showMachine: false),
+        '~/workspace/Agent-Pocket',
+      );
+
+      expect(homeGroup.name, 'Agent-Pocket');
+      expect(homeGroup.machineName, 'Home Mac Studio');
+      expect(homeGroup.sessionCount, 2);
+      expect(workGroup.key, isNot(homeGroup.key));
+
+      // Selecting Work MacBook's project only shows its session.
+      ctrl.setProjectFilter(workGroup.key);
+      expect(
+        ctrl.sessionsForSelectedContext.map((s) => s.localId).toList(),
+        ['s_work_1'],
+      );
+
+      // Selecting Home Mac Studio's project shows both of its sessions.
+      ctrl.setProjectFilter(homeGroup.key);
+      expect(
+        ctrl.sessionsForSelectedContext.map((s) => s.localId).toList(),
+        ['s_home_1', 's_home_2'],
+      );
+    });
+
+    test('routes send and incoming events for non-primary machine sessions', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final futureExp = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 7200;
+      SharedPreferences.setMockInitialValues({
+        'phone_account': 'owner',
+        'phone_password': 'secret',
+        'phone_uid': 'u_owner',
+        'im_access_token': 'at_cached',
+        'im_refresh_token': 'rt_cached',
+        'im_token_expires_at': futureExp,
+        'im_allow_everyone_done_u_owner': true,
+        'paired_machines_u_owner': jsonEncode([
+          {'node_uid': 'node_mac_work', 'host_name': 'Work MacBook'},
+          {'node_uid': 'node_mac_home', 'host_name': 'Home Mac Studio'},
+        ]),
+        'paired_node_uid_u_owner': 'node_mac_work',
+      });
+      final tmpDir = await Directory.systemTemp.createTemp('ap_multi_machine_test_');
+      addTearDown(() async {
+        if (await tmpDir.exists()) await tmpDir.delete(recursive: true);
+      });
+
+      final sdk = _DummyRelaySdk();
+      final ctrl = PocketController(
+        sdk: sdk,
+        docsDirProvider: () async => tmpDir,
+        clientSecretOverride: 'test-secret',
+      );
+      addTearDown(ctrl.dispose);
+      await ctrl.bootstrap();
+
+      final workSess = PocketSession(
+        localId: 's_work',
+        runtimeSessionId: 'rt_shared_id',
+        machineUid: 'node_mac_work',
+        machineName: 'Work MacBook',
+        toolId: 'codex',
+        projectName: 'Agent-Pocket',
+        cwd: '/Users/dylan/workspace/Agent-Pocket',
+        title: 'Work session',
+      );
+      final homeSess = PocketSession(
+        localId: 's_home',
+        runtimeSessionId: 'rt_shared_id',
+        machineUid: 'node_mac_home',
+        machineName: 'Home Mac Studio',
+        toolId: 'codex',
+        projectName: 'Agent-Pocket',
+        cwd: '/Users/dylan/workspace/Agent-Pocket',
+        title: 'Home session',
+      );
+      ctrl.sessions.addAll([workSess, homeSess]);
+
+      // Open and send message in Home Mac Studio session while pairedNodeUid is Work MacBook.
+      await ctrl.openSession(homeSess);
+      await ctrl.sendInActiveSession('ping home');
+
+      final submit = sdk.sent.firstWhere((e) => e.envelope['kind'] == 'task.submit');
+      expect(submit.toUid, 'node_mac_home');
+
+      // Incoming stream.final from Home Mac Studio updates homeSess (not workSess).
+      sdk.emitIncoming('node_mac_home', {
+        'v': 1,
+        'kind': 'stream.final',
+        'payload': {
+          'runtime_session_id': 'rt_shared_id',
+          'markdown': 'pong from home',
+        },
+      });
+      await Future<void>.delayed(Duration.zero);
+
+      expect(homeSess.messages.any((m) => m.text == 'pong from home'), isTrue);
+      expect(workSess.messages.any((m) => m.text == 'pong from home'), isFalse);
     });
   });
 }

@@ -36,7 +36,13 @@ class CodexEngine final : public IAgentEngine {
   PendingInteraction DetectPendingQuestion(const std::string& session_id) override;
 
   static std::string FindCodexCommand();
+  static std::vector<std::string> DetectAccessibleModels();
   static std::string DetectCodexModel();
+  static std::string BuildModelFlag(const std::string& requested_model);
+  static bool IsModelUnsupportedError(const std::string& stdout_text,
+                                      const std::string& stderr_text);
+  static std::string FormatCodexError(const std::string& stdout_text,
+                                      const std::string& stderr_text);
 };
 
 }  // namespace agent_pocket

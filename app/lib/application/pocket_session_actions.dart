@@ -1,8 +1,13 @@
 part of '../src/pocket_controller.dart';
 
 extension PocketSessionActionsExtension on PocketController {
+  String _targetNodeUidFor(PocketSession? sess) {
+    final uid = sess?.machineUid.trim() ?? '';
+    return uid.isNotEmpty ? uid : (pairedNodeUid ?? '');
+  }
+
   Future<void> _requestSessionHistory(PocketSession sess, {required bool showLoading}) async {
-    final targetNodeUid = sess.machineUid.isNotEmpty ? sess.machineUid : (pairedNodeUid ?? '');
+    final targetNodeUid = _targetNodeUidFor(sess);
     if (!relayReady || targetNodeUid.isEmpty || sess.runtimeSessionId.isEmpty) return;
     _historyTimers.remove(sess.localId)?.cancel();
     if (showLoading) {
@@ -53,24 +58,42 @@ extension PocketSessionActionsExtension on PocketController {
     }
   }
 
-  PocketSession? _findSessionExact(Map<String, dynamic> payload) {
+  PocketSession? _findSessionExact(
+    Map<String, dynamic> payload, {
+    String? senderUid,
+  }) {
     final sid = (payload['session_id'] ?? '').toString();
     final rsid = (payload['runtime_session_id'] ?? '').toString();
+    final sender = senderUid?.trim() ?? '';
+    bool matchesSender(PocketSession s) =>
+        sender.isEmpty || s.machineUid.isEmpty || s.machineUid == sender;
+
     if (sid.isNotEmpty) {
       for (final s in sessions) {
-        if (s.localId == sid) return s;
+        if (s.localId == sid && matchesSender(s)) return s;
       }
     }
     if (rsid.isNotEmpty) {
       for (final s in sessions) {
-        if (s.runtimeSessionId == rsid) return s;
+        if (s.runtimeSessionId == rsid && matchesSender(s)) return s;
       }
     }
     return null;
   }
 
-  PocketSession? _findSession(Map<String, dynamic> payload) {
-    return _findSessionExact(payload) ?? activeSession;
+  PocketSession? _findSession(
+    Map<String, dynamic> payload, {
+    String? senderUid,
+  }) {
+    final exact = _findSessionExact(payload, senderUid: senderUid);
+    if (exact != null) return exact;
+    final active = activeSession;
+    if (active == null) return null;
+    final sender = senderUid?.trim() ?? '';
+    if (sender.isNotEmpty && active.machineUid.isNotEmpty && active.machineUid != sender) {
+      return null;
+    }
+    return active;
   }
 
   Future<PocketSession?> createSession({
@@ -224,10 +247,13 @@ extension PocketSessionActionsExtension on PocketController {
     _scheduleSaveWorkspaceCache(immediate: true);
     _emitChange();
 
+    final targetNodeUid = _targetNodeUidFor(sess);
+    if (targetNodeUid.isEmpty) return;
+
     final envId = 'apr_dec_${DateTime.now().millisecondsSinceEpoch}';
     try {
       await _sdk.sendCustom(
-        toUid: pairedNodeUid!,
+        toUid: targetNodeUid,
         envelope: {
           'v': 1,
           'kind': 'approval.decision',
@@ -255,7 +281,8 @@ extension PocketSessionActionsExtension on PocketController {
 
   Future<void> sendInActiveSession(String text) async {
     final sess = activeSession;
-    if (!isPaired || sess == null || text.trim().isEmpty) return;
+    final targetNodeUid = _targetNodeUidFor(sess);
+    if (targetNodeUid.isEmpty || sess == null || text.trim().isEmpty) return;
     final clean = text.trim();
 
     final envId = '${clean.startsWith('/run ') ? 'cli' : (sess.runtimeSessionId.isEmpty ? 'create' : 'submit')}_${DateTime.now().millisecondsSinceEpoch}';
@@ -273,7 +300,7 @@ extension PocketSessionActionsExtension on PocketController {
       _emitChange();
       try {
         await _sdk.sendCustom(
-          toUid: pairedNodeUid!,
+          toUid: targetNodeUid,
           envelope: {
             'v': 1,
             'kind': 'cli.exec',
@@ -307,7 +334,7 @@ extension PocketSessionActionsExtension on PocketController {
     try {
       if (sess.runtimeSessionId.isEmpty) {
         await _sdk.sendCustom(
-          toUid: pairedNodeUid!,
+          toUid: targetNodeUid,
           envelope: {
             'v': 1,
             'kind': 'session.create',
@@ -322,7 +349,7 @@ extension PocketSessionActionsExtension on PocketController {
         );
       } else {
         await _sdk.sendCustom(
-          toUid: pairedNodeUid!,
+          toUid: targetNodeUid,
           envelope: {
             'v': 1,
             'kind': 'task.submit',
@@ -381,8 +408,16 @@ extension PocketSessionActionsExtension on PocketController {
           ? entry.clientNonce
           : 'resend_${DateTime.now().millisecondsSinceEpoch}';
       entry.clientNonce = envId;
+      final targetNodeUid = _targetNodeUidFor(sess);
+      if (targetNodeUid.isEmpty) {
+        entry.status = 3;
+        sess.running = false;
+        _scheduleSaveWorkspaceCache(immediate: true);
+        _emitChange();
+        return;
+      }
       await _sdk.sendCustom(
-        toUid: pairedNodeUid!,
+        toUid: targetNodeUid,
         envelope: sess.runtimeSessionId.isEmpty
             ? {
                 'v': 1,
@@ -464,9 +499,10 @@ extension PocketSessionActionsExtension on PocketController {
     sess.title = clean;
     _scheduleSaveWorkspaceCache(immediate: true);
     _emitChange();
-    if (!isPaired || sess.runtimeSessionId.isEmpty) return;
+    final targetNodeUid = _targetNodeUidFor(sess);
+    if (targetNodeUid.isEmpty || sess.runtimeSessionId.isEmpty) return;
     await _sdk.sendCustom(
-      toUid: pairedNodeUid!,
+      toUid: targetNodeUid,
       envelope: {
         'v': 1,
         'kind': 'session.update',
@@ -486,9 +522,10 @@ extension PocketSessionActionsExtension on PocketController {
     }
     _scheduleSaveWorkspaceCache(immediate: true);
     _emitChange();
-    if (!isPaired || sess.runtimeSessionId.isEmpty) return;
+    final targetNodeUid = _targetNodeUidFor(sess);
+    if (targetNodeUid.isEmpty || sess.runtimeSessionId.isEmpty) return;
     await _sdk.sendCustom(
-      toUid: pairedNodeUid!,
+      toUid: targetNodeUid,
       envelope: {
         'v': 1,
         'kind': 'session.delete',

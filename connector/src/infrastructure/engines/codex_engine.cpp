@@ -1,5 +1,6 @@
 #include "infrastructure/engines/codex_engine.hpp"
 
+#include "infrastructure/engines/codex_model_resolver.hpp"
 #include "infrastructure/os/engine_helpers.hpp"
 #include "infrastructure/storage/jsonl_mirror_store.hpp"
 #include "shell_util.hpp"
@@ -21,13 +22,28 @@ std::string CodexEngine::FindCodexCommand() {
   return "";
 }
 
+std::vector<std::string> CodexEngine::DetectAccessibleModels() {
+  return CodexModelResolver::LoadAccessibleModels(HomeDir() + "/.codex");
+}
+
 std::string CodexEngine::DetectCodexModel() {
-  auto r = RunCommand(
-      "find \"$HOME/.codex/sessions\" -name '*.jsonl' -type f 2>/dev/null | sort | tail -n 5 | "
-      "xargs grep -oh '\"model\":\"[^\"]*\"' 2>/dev/null | grep -v 'gpt-6.2-sol' | tail -n 1 | cut -d'\"' -f4",
-      "", 3000);
-  std::string m = Trim(r.stdout_text);
-  return m.empty() ? "gpt-6-luna" : m;
+  auto models = DetectAccessibleModels();
+  if (!models.empty()) return models.front();
+  return CodexModelResolver::ReadConfigModel(HomeDir() + "/.codex");
+}
+
+std::string CodexEngine::BuildModelFlag(const std::string& requested_model) {
+  return CodexModelResolver::BuildModelFlag(requested_model);
+}
+
+bool CodexEngine::IsModelUnsupportedError(const std::string& stdout_text,
+                                          const std::string& stderr_text) {
+  return CodexModelResolver::IsModelUnsupportedError(stdout_text, stderr_text);
+}
+
+std::string CodexEngine::FormatCodexError(const std::string& stdout_text,
+                                          const std::string& stderr_text) {
+  return CodexModelResolver::FormatCodexError(stdout_text, stderr_text, DetectAccessibleModels());
 }
 
 bool CodexEngine::IsDesktopAppRunning() {
@@ -60,11 +76,18 @@ ToolCheckResult CodexEngine::Check() {
   bool app_installed = false;
 #endif
   r.app_running = IsDesktopAppRunning();
-  std::string detected_model = DetectCodexModel();
-  r.default_model = detected_model;
-  r.models = {detected_model};
-  for (const char* m : {"o3", "o4-mini", "gpt-5-codex"}) {
-    if (detected_model != m) r.models.emplace_back(m);
+  r.default_model = "auto";
+  r.models = {"auto"};
+  auto accessible_models = DetectAccessibleModels();
+  if (!accessible_models.empty()) {
+    for (const auto& m : accessible_models) {
+      if (m != "auto") r.models.push_back(m);
+    }
+  } else {
+    std::string cfg_model = CodexModelResolver::ReadConfigModel(HomeDir() + "/.codex");
+    if (!cfg_model.empty() && !CodexModelResolver::IsAutoModel(cfg_model)) {
+      r.models.push_back(cfg_model);
+    }
   }
   r.permission_modes = {"auto", "plan"};
   r.default_permission_mode = "auto";
@@ -243,11 +266,14 @@ ActionResult CodexEngine::CreateSession(const std::string& cwd,
     res.fix_hint = "执行: npm i -g @openai/codex";
     return res;
   }
-  std::string model = options.model.empty() ? DetectCodexModel() : options.model;
   std::string perm_flag = (options.permission_mode == "plan") ? " -s read-only" : "";
-  std::string cmd = cmd_bin + " exec --skip-git-repo-check --json" + perm_flag + " -m " +
-                    ShellQuote(model) + " " + ShellQuote(prompt);
-  auto r = RunCommand(cmd, cwd, 60000);
+  auto run_exec = [&](const std::string& mflag) {
+    std::string cmd = cmd_bin + " exec --skip-git-repo-check --json" + perm_flag + mflag + " " +
+                      ShellQuote(prompt);
+    return RunCommand(cmd, cwd, 60000);
+  };
+  auto fb = CodexModelResolver::RunWithFallback(HomeDir() + "/.codex", options.model, run_exec);
+  const auto& r = fb.exec;
   res.session_id = ExtractJsonStringField(r.stdout_text, "thread_id");
   std::string msg = ExtractJsonStringField(r.stdout_text, "text");
   if (r.exit_code == 0 && !res.session_id.empty()) {
@@ -256,7 +282,7 @@ ActionResult CodexEngine::CreateSession(const std::string& cwd,
     return res;
   }
   res.error_code = "EXEC_FAILED";
-  res.error_message = Trim(r.stdout_text + " " + r.stderr_text);
+  res.error_message = FormatCodexError(r.stdout_text, r.stderr_text);
   return res;
 }
 
@@ -277,12 +303,14 @@ ActionResult CodexEngine::SendMessage(const std::string& session_id,
   }
   if (mode_override == "exec") {
     res.mode = "cli_native";
-    std::string model = options.model.empty() ? DetectCodexModel() : options.model;
     std::string perm_flag = (options.permission_mode == "plan") ? " -s read-only" : "";
-    std::string cmd = cmd_bin + " exec resume --skip-git-repo-check --json" + perm_flag + " -m " +
-                      ShellQuote(model) + " " + ShellQuote(session_id) + " " +
-                      ShellQuote(prompt);
-    auto r = RunCommand(cmd, cwd, 60000);
+    auto run_resume = [&](const std::string& mflag) {
+      std::string cmd = cmd_bin + " exec resume --skip-git-repo-check --json" + perm_flag + mflag +
+                        " " + ShellQuote(session_id) + " " + ShellQuote(prompt);
+      return RunCommand(cmd, cwd, 60000);
+    };
+    auto fb = CodexModelResolver::RunWithFallback(HomeDir() + "/.codex", options.model, run_resume);
+    const auto& r = fb.exec;
     std::string msg = ExtractJsonStringField(r.stdout_text, "text");
     if (r.exit_code == 0) {
       res.ok = true;
@@ -290,7 +318,7 @@ ActionResult CodexEngine::SendMessage(const std::string& session_id,
       return res;
     }
     res.error_code = "RESUME_FAILED";
-    res.error_message = Trim(r.stdout_text + " " + r.stderr_text);
+    res.error_message = FormatCodexError(r.stdout_text, r.stderr_text);
     return res;
   }
   res.mode = "desktop_live";

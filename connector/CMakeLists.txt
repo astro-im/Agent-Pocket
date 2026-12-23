@@ -87,8 +87,10 @@ add_executable(agent-pocket
   src/infrastructure/engines/stream_cli_engine_base.cpp
   src/infrastructure/engines/antigravity_engine.cpp
   src/infrastructure/engines/codex_engine.cpp
+  src/infrastructure/engines/codex_model_resolver.cpp
   src/infrastructure/engines/dsh_engine.cpp
   src/infrastructure/engines/cursor_engine.cpp
+  src/infrastructure/engines/grok_daemon_client.cpp
   src/infrastructure/engines/workbuddy_engine.cpp
   src/infrastructure/engines/qwen_engine.cpp
   src/infrastructure/engines/pocket_engine.cpp
@@ -121,7 +123,7 @@ execute_process(
 if(_ap_git_tag)
   string(REGEX REPLACE "^v" "" AGENT_POCKET_VERSION "${_ap_git_tag}")
 else()
-  set(AGENT_POCKET_VERSION "0.3.1")
+  set(AGENT_POCKET_VERSION "0.3.2")
 endif()
 get_filename_component(AGENT_POCKET_REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 

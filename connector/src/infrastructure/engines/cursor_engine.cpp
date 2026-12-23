@@ -1,10 +1,13 @@
 #include "infrastructure/engines/cursor_engine.hpp"
 
+#include "infrastructure/engines/grok_daemon_client.hpp"
 #include "infrastructure/os/engine_helpers.hpp"
 #include "infrastructure/storage/jsonl_mirror_store.hpp"
 #include "shell_util.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -88,10 +91,87 @@ std::string FindCursorAgentBin() {
 #endif
 }
 
-bool IsCursorLoggedIn(const std::string& agent_bin) {
-  if (agent_bin.empty()) return false;
-  auto st = RunCommand(ShellQuote(agent_bin) + " status 2>&1", "", 4000);
-  return st.exit_code == 0 && !IsCursorAuthError(st.stdout_text + st.stderr_text);
+enum class CursorAuthState { kLoggedIn, kNotLoggedIn, kUnknown };
+
+CursorAuthState CheckCursorAuth(const std::string& agent_bin, bool allow_cache = true) {
+  if (agent_bin.empty()) return CursorAuthState::kNotLoggedIn;
+  static std::mutex auth_mu;
+  static CursorAuthState cached_state = CursorAuthState::kUnknown;
+  static std::chrono::steady_clock::time_point cached_at{};
+
+  const auto now = std::chrono::steady_clock::now();
+  if (allow_cache) {
+    std::lock_guard<std::mutex> lk(auth_mu);
+    if (cached_state == CursorAuthState::kLoggedIn &&
+        (now - cached_at) < std::chrono::seconds(60)) {
+      return cached_state;
+    }
+  }
+
+  auto st = RunCommand(ShellQuote(agent_bin) + " status 2>&1", "", 8000);
+  const std::string combined = st.stdout_text + "\n" + st.stderr_text;
+  if (st.timed_out) {
+    std::lock_guard<std::mutex> lk(auth_mu);
+    return cached_state == CursorAuthState::kLoggedIn ? CursorAuthState::kLoggedIn
+                                                      : CursorAuthState::kUnknown;
+  }
+  CursorAuthState result =
+      (!IsCursorAuthError(combined) && st.exit_code == 0)
+          ? CursorAuthState::kLoggedIn
+          : CursorAuthState::kNotLoggedIn;
+  {
+    std::lock_guard<std::mutex> lk(auth_mu);
+    cached_state = result;
+    cached_at = now;
+  }
+  return result;
+}
+
+bool IsCursorDesktopInstalled() {
+#ifdef _WIN32
+  std::string local_app = GetEnvString("LOCALAPPDATA");
+  return !local_app.empty() &&
+         (PathExists(local_app + "\\Programs\\grok-build\\Grok Build.exe") ||
+          PathExists(local_app + "\\Programs\\cursor\\Cursor.exe"));
+#else
+  return PathExists("/Applications/Grok Build.app") ||
+         PathExists("/Applications/Cursor.app") ||
+         PathExists(HomeDir() + "/Applications/Grok Build.app") ||
+         PathExists(HomeDir() + "/Applications/Cursor.app");
+#endif
+}
+
+ActionResult MakeCursorError(const std::string& sid, const std::string& mode,
+                             const std::string& code, const std::string& msg,
+                             const std::string& hint = "") {
+  ActionResult res;
+  res.tool_id = "cursor";
+  res.session_id = sid;
+  res.mode = mode;
+  res.error_code = code;
+  res.error_message = msg;
+  res.fix_hint = hint;
+  return res;
+}
+
+std::vector<std::string> FetchCursorCliModels(const std::string& agent_bin) {
+  static std::mutex models_mu;
+  static std::vector<std::string> cached_models;
+  std::lock_guard<std::mutex> lk(models_mu);
+  if (cached_models.empty()) {
+    auto mr = RunCommand(ShellQuote(agent_bin) + " --list-models 2>/dev/null", "", 5000);
+    std::istringstream iss(mr.stdout_text);
+    std::string line;
+    while (std::getline(iss, line) && cached_models.size() < 12) {
+      std::string t = Trim(line);
+      size_t sep = t.find(" - ");
+      if (sep == std::string::npos || sep == 0) continue;
+      std::string id = Trim(t.substr(0, sep));
+      if (!id.empty() && id.find(' ') == std::string::npos) cached_models.push_back(id);
+    }
+    if (cached_models.empty()) cached_models = {"auto"};
+  }
+  return cached_models;
 }
 
 }  // namespace
@@ -111,17 +191,7 @@ ToolCheckResult CursorEngine::Check() {
   r.id = Id();
   r.display_name = DisplayName();
   r.mode = "summary_handoff";
-#ifdef _WIN32
-  std::string local_app = GetEnvString("LOCALAPPDATA");
-  bool app_installed = !local_app.empty() &&
-      (PathExists(local_app + "\\Programs\\grok-build\\Grok Build.exe") ||
-       PathExists(local_app + "\\Programs\\cursor\\Cursor.exe"));
-#else
-  bool app_installed = PathExists("/Applications/Grok Build.app") ||
-                       PathExists("/Applications/Cursor.app") ||
-                       PathExists(HomeDir() + "/Applications/Grok Build.app") ||
-                       PathExists(HomeDir() + "/Applications/Cursor.app");
-#endif
+  const bool app_installed = IsCursorDesktopInstalled();
   r.app_running = IsDesktopAppRunning();
   int grok_count = CountFilesMatching(HomeDir() + "/.grok/agent-host-daemon/sessions", "meta.json", 2);
   r.session_count = grok_count > 0
@@ -135,47 +205,67 @@ ToolCheckResult CursorEngine::Check() {
     r.fix_hint = CursorInstallHint();
     return r;
   }
+
+  GrokDaemonProbeResult daemon = ProbeGrokDaemon();
+  if (daemon.status == GrokDaemonStatus::kReady) {
+    r.state = ToolState::kReady;
+    r.mode = "desktop_live";
+    r.app_running = true;
+    r.default_model = "auto";
+    r.permission_modes = {"auto", "plan"};
+    r.default_permission_mode = "auto";
+    r.supports_session_config = true;
+    r.supports_model_switch_in_session = true;
+    r.models = daemon.models.empty() ? std::vector<std::string>{"auto"} : daemon.models;
+    r.detail = "Grok Build 桌面端在线（实时联动：手机与桌面窗口同步）";
+    return r;
+  }
+  if (daemon.status == GrokDaemonStatus::kUnauthenticated) {
+    r.state = ToolState::kNeedsSetup;
+    r.detail = "Grok Build 桌面端尚未登录授权，请先在电脑 Grok Build 完成登录";
+    r.fix_hint = "在电脑 Grok Build 窗口登录账号后即可自动就绪";
+    return r;
+  }
+  if (app_installed && !r.app_running) {
+    if (!agent_bin.empty() && CheckCursorAuth(agent_bin, true) == CursorAuthState::kNotLoggedIn) {
+      r.state = ToolState::kNeedsSetup;
+      r.detail = "Grok Build 尚未授权登录（请先完成登录再启动桌面端）";
+      r.fix_hint = CursorLoginHint();
+      return r;
+    }
+    r.state = ToolState::kNotRunning;
+    r.detail = "Grok Build 桌面端未启动（打开桌面端后即可与手机实时联动）";
+    r.fix_hint = "在电脑上打开 Grok Build，或直接点击一键启动";
+    return r;
+  }
   if (agent_bin.empty()) {
     r.state = ToolState::kNeedsSetup;
-    r.detail = "已发现 IDE 历史 transcript（不碰 state.vscdb），尚未安装 agent CLI";
+    r.detail = "Grok Build 桌面端守护进程尚未就绪，且未安装 agent CLI";
     r.fix_hint = CursorInstallHint();
     return r;
   }
-  if (IsCursorLoggedIn(agent_bin)) {
+  CursorAuthState auth = CheckCursorAuth(agent_bin, true);
+  if (auth == CursorAuthState::kNotLoggedIn) {
+    r.state = ToolState::kNeedsSetup;
+    r.detail = "Grok Build 命令行尚未授权登录（直接复用你的账号，免配 API Key）";
+    r.fix_hint = CursorLoginHint();
+    return r;
+  }
+  if (auth == CursorAuthState::kLoggedIn) {
     r.state = ToolState::kReady;
     r.default_model = "auto";
     r.permission_modes = {"auto", "plan"};
     r.default_permission_mode = "auto";
     r.supports_session_config = true;
     r.supports_model_switch_in_session = true;
-    static std::mutex models_mu;
-    static std::vector<std::string> cached_models;
-    {
-      std::lock_guard<std::mutex> lk(models_mu);
-      if (cached_models.empty()) {
-        auto mr = RunCommand(ShellQuote(agent_bin) + " --list-models 2>/dev/null", "", 5000);
-        std::istringstream iss(mr.stdout_text);
-        std::string line;
-        while (std::getline(iss, line) && cached_models.size() < 12) {
-          std::string t = Trim(line);
-          size_t sep = t.find(" - ");
-          if (sep == std::string::npos || sep == 0) continue;
-          std::string id = Trim(t.substr(0, sep));
-          if (!id.empty() && id.find(' ') == std::string::npos) {
-            cached_models.push_back(id);
-          }
-        }
-        if (cached_models.empty()) cached_models = {"auto"};
-      }
-      r.models = cached_models;
-    }
+    r.models = FetchCursorCliModels(agent_bin);
     r.detail = r.app_running
                    ? "Grok Build 桌面端与 CLI 均在线（支持 stream-json 续跑与 IDE 历史摘要接力）"
-                   : "Grok Build CLI 已就绪（无头模式可随时派活；桌面端当前未启动）";
+                   : "Grok Build CLI 已就绪（无头模式可随时派活）";
     return r;
   }
   r.state = ToolState::kNeedsSetup;
-  r.detail = "Grok Build 命令行尚未授权登录（直接复用你的账号，免配 API Key）";
+  r.detail = "Grok Build 登录态检测超时或未完成授权，请检查网络或重新授权";
   r.fix_hint = CursorLoginHint();
   return r;
 }
@@ -200,7 +290,7 @@ ActionResult CursorEngine::TriggerLogin() {
     res.fix_hint = CursorInstallHint();
     return res;
   }
-  if (IsCursorLoggedIn(agent_bin)) {
+  if (CheckCursorAuth(agent_bin, false) == CursorAuthState::kLoggedIn) {
     res.ok = true;
     res.reply_text = "Grok Build 已完成登录授权，正在刷新状态…";
     return res;
@@ -291,11 +381,16 @@ for wp, _ in sorted(seen.items(), key=lambda kv: kv[1], reverse=True)[:100]:
 }
 
 std::vector<SessionSummary> CursorEngine::ListSessions(int limit) {
+  std::string sock = FindGrokDaemonSocket();
+  if (!sock.empty()) {
+    auto live = ListGrokDaemonSessions(sock, limit);
+    if (!live.empty()) return live;
+  }
   const char* py = R"PY(
-import datetime, json, os, sys
+import datetime, json, os, re, sys
 limit = int(sys.argv[1])
 home = os.path.expanduser("~")
-rows = []
+by_sid = {}
 def fmt_ms(ms):
     try:
         v = float(ms)
@@ -317,60 +412,53 @@ if os.path.isdir(sess_dir):
             wps = m.get("workspacePaths") or []
             cwd = str(wps[0]).rstrip("/") if wps else ""
             upd_ms = int(m.get("updatedAtMs") or m.get("createdAtMs") or 0)
-            rows.append((upd_ms, real_sid, title or real_sid, cwd, fmt_ms(upd_ms), "grok_build"))
+            by_sid[real_sid] = (upd_ms, real_sid, title or real_sid, cwd, fmt_ms(upd_ms), "grok_build")
         except Exception:
             pass
-for _, sid, title, cwd, upd, st in sorted(rows, key=lambda x: x[0], reverse=True)[:limit]:
+cur_proj = os.path.join(home, ".cursor/projects")
+if os.path.isdir(cur_proj):
+    for slug in os.listdir(cur_proj):
+        tr = os.path.join(cur_proj, slug, "agent-transcripts")
+        if not os.path.isdir(tr): continue
+        for sid in os.listdir(tr):
+            fp = os.path.join(tr, sid, f"{sid}.jsonl")
+            if not os.path.isfile(fp): continue
+            try:
+                upd_ms = int(os.path.getmtime(fp) * 1000)
+                prev = by_sid.get(sid)
+                if prev and prev[0] >= upd_ms: continue
+                title = prev[2] if prev else sid
+                if not prev:
+                    first = open(fp, encoding="utf-8", errors="ignore").readline()
+                    m_q = re.search(r"<user_query>\s*(.*?)\s*</user_query>", first, re.S)
+                    if m_q and m_q.group(1).strip():
+                        title = m_q.group(1).strip()[:60]
+                cwd = prev[3] if (prev and prev[3]) else slug
+                by_sid[sid] = (upd_ms, sid, title, cwd, fmt_ms(upd_ms), "cursor_cli")
+            except Exception:
+                pass
+for _, sid, title, cwd, upd, st in sorted(by_sid.values(), key=lambda x: x[0], reverse=True)[:limit]:
     print(f"{sid}\t{title.replace(chr(9), ' ').replace(chr(10), ' ')}\t{cwd.replace(chr(9), ' ').replace(chr(10), ' ')}\t{upd}\t{st}")
 )PY";
   auto r = RunCommand(std::string("python3 -c ") + ShellQuote(py) + " " + std::to_string(limit), "", 5000);
-  auto out = r.exit_code == 0 ? JsonlMirrorStore::ParseSessionTsv(Id(), r.stdout_text)
-                              : std::vector<SessionSummary>{};
-  if (out.empty()) {
-    std::string cursor_projects = HomeDir() + "/.cursor/projects";
-    if (PathExists(cursor_projects)) {
-      struct Item { fs::file_time_type mtime; std::string project, sid, file_path; };
-      std::vector<Item> items;
-      std::error_code ec;
-      for (const auto& proj : fs::directory_iterator(cursor_projects, ec)) {
-        fs::path tr = proj.path() / "agent-transcripts";
-        if (!fs::is_directory(tr, ec)) continue;
-        for (const auto& sess : fs::directory_iterator(tr, ec)) {
-          if (!sess.is_directory(ec)) continue;
-          std::string sid = sess.path().filename().string();
-          fs::path f = sess.path() / (sid + ".jsonl");
-          if (fs::exists(f, ec)) {
-            items.push_back({fs::last_write_time(f, ec), proj.path().filename().string(), sid, f.string()});
-          }
-        }
-      }
-      std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.mtime > b.mtime; });
-      for (int i = 0; i < std::min<int>(limit, static_cast<int>(items.size())); ++i) {
-        SessionSummary s;
-        s.tool_id = Id();
-        s.session_id = items[i].sid;
-        s.project_path = items[i].project;
-        s.title = items[i].sid;
-        std::ifstream in(items[i].file_path);
-        std::string first_line;
-        if (std::getline(in, first_line)) {
-          std::string q = ExtractTagInner(ExtractJsonStringField(first_line, "text"), "user_query");
-          if (!q.empty()) s.title = JsonlMirrorStore::TruncateUtf8Safe(q, 60);
-        }
-        s.status = "transcript_jsonl";
-        out.push_back(std::move(s));
-      }
-    }
-  }
-  return out;
+  return r.exit_code == 0 ? JsonlMirrorStore::ParseSessionTsv(Id(), r.stdout_text)
+                          : std::vector<SessionSummary>{};
 }
 
 std::vector<SessionMessage> CursorEngine::ReadSession(const std::string& session_id, int max_messages) {
   std::vector<SessionMessage> msgs;
-  std::string path = FindSessionFileByPrefix(
+  std::string grok_path = FindSessionFileByPrefix(
       HomeDir() + "/.grok/agent-host-daemon/projects", session_id, ".jsonl");
+  std::string cursor_path = FindSessionFileByPrefix(
+      HomeDir() + "/.cursor/projects", session_id, ".jsonl");
+  std::string path = grok_path;
   if (path.empty()) {
-    path = FindSessionFileByPrefix(HomeDir() + "/.cursor/projects", session_id, ".jsonl");
+    path = cursor_path;
+  } else if (!cursor_path.empty()) {
+    std::error_code ec1, ec2;
+    auto t1 = fs::last_write_time(grok_path, ec1);
+    auto t2 = fs::last_write_time(cursor_path, ec2);
+    if (!ec1 && !ec2 && t2 > t1) path = cursor_path;
   }
   std::ifstream in(path);
   std::string line;
@@ -395,37 +483,46 @@ ActionResult CursorEngine::CreateSession(const std::string& cwd,
                                          const std::string& /*project_id*/,
                                          const ToolProgressFn& on_progress,
                                          const SessionOptions& options) {
-  ActionResult res;
-  res.tool_id = Id();
-  res.mode = "summary_handoff";
+  std::string effective_cwd = JsonlMirrorStore::ResolveWorkspaceDir(cwd);
+  std::string sock = FindGrokDaemonSocket();
+  if (!sock.empty()) {
+    std::string new_sid, err;
+    bool is_auth = false;
+    if (!CreateGrokDaemonSession(sock, effective_cwd, &new_sid, &err, &is_auth)) {
+      return MakeCursorError(
+          "", "desktop_live", is_auth ? "AUTH_REQUIRED" : "CREATE_FAILED",
+          is_auth ? "Grok Build 桌面端尚未登录授权，请先在电脑 Grok Build 完成登录"
+                  : (err.empty() ? "Grok Build 桌面端创建会话失败" : err));
+    }
+    return SendGrokDaemonMessage(sock, new_sid, prompt, options.model, on_progress);
+  }
+  if (IsCursorDesktopInstalled() && !IsDesktopAppRunning()) {
+    return MakeCursorError(
+        "", "desktop_live", "TOOL_NOT_READY",
+        "Grok Build 桌面端未启动，请先在电脑打开（或点「在电脑上打开」）后再发消息",
+        "在电脑上打开 Grok Build，或直接点击一键启动");
+  }
+
   std::string agent_bin = FindCursorAgentBin();
   if (agent_bin.empty()) {
-    res.error_code = "TOOL_NOT_READY";
-    res.error_message = "Grok Build 命令行工具尚未安装，请先安装并授权";
-    res.fix_hint = CursorInstallHint();
-    return res;
+    return MakeCursorError("", "summary_handoff", "TOOL_NOT_READY",
+                           "Grok Build 命令行工具尚未安装，请先安装并授权", CursorInstallHint());
   }
-  if (!IsCursorLoggedIn(agent_bin)) {
-    res.error_code = "AUTH_REQUIRED";
-    res.error_message = "Grok Build 尚未授权登录，请先在电脑完成授权后再发消息";
-    res.fix_hint = CursorLoginHint();
-    return res;
+  if (CheckCursorAuth(agent_bin, true) == CursorAuthState::kNotLoggedIn) {
+    return MakeCursorError("", "summary_handoff", "AUTH_REQUIRED",
+                           "Grok Build 尚未授权登录，请先在电脑完成授权后再发消息", CursorLoginHint());
   }
-  std::string effective_cwd = JsonlMirrorStore::ResolveWorkspaceDir(cwd);
   auto cr = RunCommand(ShellQuote(agent_bin) + " create-chat", effective_cwd, 8000, true);
-  if (IsCursorAuthError(cr.stdout_text + cr.stderr_text)) {
-    res.error_code = "AUTH_REQUIRED";
-    res.error_message = "Grok Build 尚未授权登录，请先在电脑完成授权后再发消息";
-    res.fix_hint = CursorLoginHint();
-    return res;
+  if (cr.exit_code != 0 && IsCursorAuthError(cr.stdout_text + cr.stderr_text)) {
+    CheckCursorAuth(agent_bin, false);
+    return MakeCursorError("", "summary_handoff", "AUTH_REQUIRED",
+                           "Grok Build 尚未授权登录，请先在电脑完成授权后再发消息", CursorLoginHint());
   }
-  res.session_id = Trim(cr.stdout_text);
-  if (res.session_id.empty()) {
-    res.error_code = "CREATE_FAILED";
-    res.error_message = Trim(cr.stderr_text);
-    return res;
+  std::string new_sid = Trim(cr.stdout_text);
+  if (new_sid.empty()) {
+    return MakeCursorError("", "summary_handoff", "CREATE_FAILED", Trim(cr.stderr_text));
   }
-  return SendMessage(res.session_id, effective_cwd, prompt, "", on_progress, options);
+  return SendMessage(new_sid, effective_cwd, prompt, "", on_progress, options);
 }
 
 ActionResult CursorEngine::SendMessage(const std::string& session_id,
@@ -434,22 +531,29 @@ ActionResult CursorEngine::SendMessage(const std::string& session_id,
                                        const std::string& /*mode_override*/,
                                        const ToolProgressFn& on_progress,
                                        const SessionOptions& options) {
+  std::string sock = FindGrokDaemonSocket();
+  if (!sock.empty()) {
+    return SendGrokDaemonMessage(sock, session_id, prompt, options.model, on_progress);
+  }
+  if (IsCursorDesktopInstalled() && !IsDesktopAppRunning()) {
+    return MakeCursorError(
+        session_id, "desktop_live", "TOOL_NOT_READY",
+        "Grok Build 桌面端未启动，请先在电脑打开（或点「在电脑上打开」）后再发消息",
+        "在电脑上打开 Grok Build，或直接点击一键启动");
+  }
+
   ActionResult res;
   res.tool_id = Id();
   res.session_id = session_id;
   res.mode = "summary_handoff";
   std::string agent_bin = FindCursorAgentBin();
   if (agent_bin.empty()) {
-    res.error_code = "TOOL_NOT_READY";
-    res.error_message = "Grok Build 命令行工具尚未安装，请先安装并授权";
-    res.fix_hint = CursorInstallHint();
-    return res;
+    return MakeCursorError(session_id, "summary_handoff", "TOOL_NOT_READY",
+                           "Grok Build 命令行工具尚未安装，请先安装并授权", CursorInstallHint());
   }
-  if (!IsCursorLoggedIn(agent_bin)) {
-    res.error_code = "AUTH_REQUIRED";
-    res.error_message = "Grok Build 尚未授权登录，请先在电脑完成授权后再发消息";
-    res.fix_hint = CursorLoginHint();
-    return res;
+  if (CheckCursorAuth(agent_bin, true) == CursorAuthState::kNotLoggedIn) {
+    return MakeCursorError(session_id, "summary_handoff", "AUTH_REQUIRED",
+                           "Grok Build 尚未授权登录，请先在电脑完成授权后再发消息", CursorLoginHint());
   }
   std::string effective_cwd = JsonlMirrorStore::ResolveWorkspaceDir(cwd);
   std::string cmd = ShellQuote(agent_bin) + " -p --trust";
@@ -487,11 +591,17 @@ ActionResult CursorEngine::SendMessage(const std::string& session_id,
   };
   auto r = RunCommand(cmd, effective_cwd, kCursorTurnTimeoutMs, false, on_line);
   res.session_id = runtime_sid;
-  if (IsCursorAuthError(r.stdout_text + r.stderr_text)) {
-    res.error_code = "AUTH_REQUIRED";
-    res.error_message = "Grok Build 尚未授权登录，请先在电脑完成授权后再发消息";
-    res.fix_hint = CursorLoginHint();
-    return res;
+  const bool run_failed = (r.exit_code != 0) || result_is_error;
+  if (run_failed) {
+    const std::string err_source =
+        (got_result && result_is_error ? result_text : "") + "\n" + r.stderr_text;
+    if (IsCursorAuthError(err_source.empty() ? r.stdout_text : err_source)) {
+      CheckCursorAuth(agent_bin, false);
+      res.error_code = "AUTH_REQUIRED";
+      res.error_message = "Grok Build 尚未授权登录，请先在电脑完成授权后再发消息";
+      res.fix_hint = CursorLoginHint();
+      return res;
+    }
   }
   std::string reply = !accumulated.empty() ? accumulated : Trim(result_text);
   if (r.timed_out) {
@@ -527,6 +637,16 @@ ActionResult CursorEngine::DeleteSession(const std::string& session_id) {
   ActionResult res;
   res.tool_id = Id();
   res.session_id = session_id;
+  std::string sock = FindGrokDaemonSocket();
+  if (!sock.empty()) {
+    std::string err;
+    if (DeleteGrokDaemonSession(sock, session_id, &err)) {
+      res.ok = true;
+      res.mode = "desktop_live";
+      res.reply_text = "已从 Grok Build 桌面端删除该会话";
+      return res;
+    }
+  }
   std::string trash_dir = HomeDir() + "/.agent-pocket/trash/cursor";
   std::error_code ec;
   fs::create_directories(trash_dir, ec);

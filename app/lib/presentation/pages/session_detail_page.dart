@@ -207,7 +207,12 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
             : (s.cwd.isNotEmpty
                 ? s.cwd.split(RegExp(r'[/\\]')).where((e) => e.isNotEmpty).last
                 : '');
-        final hostName = widget.ctrl.pairedHostName ?? '';
+        final hostName = widget.ctrl.machineDisplayName(
+          s.machineUid,
+          fallback: s.machineName.isNotEmpty
+              ? s.machineName
+              : (widget.ctrl.pairedHostName ?? ''),
+        );
 
         final header = AppBar(
           automaticallyImplyLeading: !widget.embedded,

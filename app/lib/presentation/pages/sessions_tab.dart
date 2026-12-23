@@ -165,6 +165,7 @@ class _SessionsTabState extends State<_SessionsTab> {
           _ActiveProjectBanner(
             group: activeProject,
             visibleCount: filtered.length,
+            showMachine: ctrl.isAllMachinesMultiView,
             p: p,
             l: l,
             onSwitch: () => Scaffold.maybeOf(context)?.openDrawer(),
@@ -246,6 +247,9 @@ class _SessionsTabState extends State<_SessionsTab> {
                         for (final s in needList) ...[
                           _NeedCard(
                             session: s,
+                            machineLabel: ctrl.isAllMachinesMultiView
+                                ? ctrl.machineDisplayName(s.machineUid, fallback: s.machineName)
+                                : '',
                             p: p,
                             onTap: () => _open(context, s),
                           ),
@@ -261,6 +265,9 @@ class _SessionsTabState extends State<_SessionsTab> {
                         for (final s in runningList) ...[
                           _SessionCard(
                             session: s,
+                            machineLabel: ctrl.isAllMachinesMultiView
+                                ? ctrl.machineDisplayName(s.machineUid, fallback: s.machineName)
+                                : '',
                             selected: widget.isWide && ctrl.activeSession?.localId == s.localId,
                             p: p,
                             onTap: () => _open(context, s),
@@ -279,6 +286,9 @@ class _SessionsTabState extends State<_SessionsTab> {
                         for (final s in recentList) ...[
                           _SessionCard(
                             session: s,
+                            machineLabel: ctrl.isAllMachinesMultiView
+                                ? ctrl.machineDisplayName(s.machineUid, fallback: s.machineName)
+                                : '',
                             selected: widget.isWide && ctrl.activeSession?.localId == s.localId,
                             p: p,
                             onTap: () => _open(context, s),
@@ -327,13 +337,24 @@ class _SectionHead extends StatelessWidget {
 
 class _NeedCard extends StatelessWidget {
   final PocketSession session;
+  final String machineLabel;
   final _PocketPalette p;
   final VoidCallback onTap;
-  const _NeedCard({required this.session, required this.p, required this.onTap});
+  const _NeedCard({
+    required this.session,
+    this.machineLabel = '',
+    required this.p,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
     final s = session;
+    final hasProj = s.effectiveProjectName.isNotEmpty;
+    final hasTag = hasProj || machineLabel.isNotEmpty;
+    final tagText = hasProj
+        ? (machineLabel.isNotEmpty ? '$machineLabel · ${s.effectiveProjectName}' : s.effectiveProjectName)
+        : machineLabel;
     return Material(
       color: p.surface,
       borderRadius: BorderRadius.circular(12),
@@ -385,28 +406,42 @@ class _NeedCard extends StatelessWidget {
               const SizedBox(height: 8),
               Row(
                 children: [
-                  if (s.projectName.isNotEmpty && s.projectName != s.toolId) ...[
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: p.surface2,
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: p.border),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.folder_outlined, size: 11.5, color: p.text2),
-                          const SizedBox(width: 4),
-                          Text(
-                            s.projectName,
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w500,
-                              color: p.text2,
-                            ),
+                  if (hasTag) ...[
+                    Flexible(
+                      flex: 0,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 168),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: p.surface2,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: p.border),
                           ),
-                        ],
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                hasProj ? Icons.folder_outlined : Icons.laptop_mac_rounded,
+                                size: 11.5,
+                                color: p.text2,
+                              ),
+                              const SizedBox(width: 4),
+                              Flexible(
+                                child: Text(
+                                  tagText,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w500,
+                                    color: p.text2,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
                     const SizedBox(width: 6),

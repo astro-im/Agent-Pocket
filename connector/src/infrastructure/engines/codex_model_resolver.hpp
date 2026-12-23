@@ -1,0 +1,64 @@
+#pragma once
+
+#include "shell_util.hpp"
+
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace agent_pocket {
+
+struct CodexModelFallbackResult {
+  ExecResult exec;
+  std::string used_model;
+  bool fell_back = false;
+  int attempts = 0;
+};
+
+class CodexModelResolver {
+ public:
+  static bool IsAutoModel(const std::string& model);
+  static std::string BuildModelFlag(const std::string& model);
+
+  // Reads ~/.codex/auth.json (and OPENAI_API_KEY fallback) to identify "chatgpt" or "apikey".
+  static std::string ReadAuthMode(const std::string& codex_dir);
+
+  // Reads top-level `model = "..."` from ~/.codex/config.toml.
+  static std::string ReadConfigModel(const std::string& codex_dir);
+
+  // Strictly parses ~/.codex/models_cache.json `models` array:
+  // - filters visibility == "list" (ignores hidden/internal models)
+  // - for auth_mode == "apikey", also requires supported_in_api != false
+  // - sorts ascending by `priority` and deduplicates
+  static std::vector<std::string> ParseAccessibleModelsJson(
+      const std::string& json_content,
+      const std::string& auth_mode = "");
+
+  static std::vector<std::string> LoadAccessibleModels(const std::string& codex_dir);
+
+  // Builds an ordered, deduplicated list of model candidates ("" means omit -m flag).
+  // Automatically bypasses requested or config.toml models that are not in the account's
+  // accessible model catalog.
+  static std::vector<std::string> BuildCandidateSequence(
+      const std::string& requested_model,
+      const std::string& config_model,
+      const std::vector<std::string>& accessible_models);
+
+  static bool IsModelUnsupportedError(const std::string& stdout_text,
+                                      const std::string& stderr_text);
+
+  static std::string FormatCodexError(const std::string& stdout_text,
+                                      const std::string& stderr_text,
+                                      const std::vector<std::string>& accessible_models = {});
+
+  // Runs `runner(model_flag)` with pre-flight account-model validation and automatic
+  // fallback cascade on model_not_found / model_not_in_accessible_catalog errors.
+  // Re-reads models_cache.json after an unsupported-model failure in case Codex refreshed it.
+  static CodexModelFallbackResult RunWithFallback(
+      const std::string& codex_dir,
+      const std::string& requested_model,
+      const std::function<ExecResult(const std::string& model_flag)>& runner,
+      int max_attempts = 4);
+};
+
+}  // namespace agent_pocket

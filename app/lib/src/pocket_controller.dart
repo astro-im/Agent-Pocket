@@ -321,28 +321,57 @@ class PocketController extends ChangeNotifier {
         .toList();
   }
 
+  bool get isAllMachinesMultiView =>
+      selectedMachineFilter == 'all' && machines.length > 1;
+
+  String machineDisplayName(String uid, {String fallback = ''}) {
+    final trimmed = uid.trim();
+    if (trimmed.isNotEmpty) {
+      for (final m in machines) {
+        if (m.nodeUid == trimmed && m.hostName.trim().isNotEmpty) {
+          return m.hostName.trim();
+        }
+      }
+    }
+    final fb = fallback.trim();
+    if (fb.isNotEmpty) return fb;
+    return trimmed;
+  }
+
   List<ProjectFilterGroup> get projectFilterGroups {
     final source = sessionsForSelectedMachine;
     final order = <String>[];
     final names = <String, String>{};
     final paths = <String, String>{};
+    final machineUids = <String, String>{};
+    final machineNames = <String, String>{};
     final counts = <String, int>{};
     final needs = <String, int>{};
     final runnings = <String, int>{};
 
     for (final s in source) {
       final key = s.projectGroupKey;
+      final isUnassigned = key == ProjectFilterGroup.unassignedKey;
       if (!counts.containsKey(key)) {
         order.add(key);
         counts[key] = 0;
         needs[key] = 0;
         runnings[key] = 0;
-        names[key] = key == ProjectFilterGroup.unassignedKey
+        names[key] = isUnassigned
             ? l10n.t('未归属项目', 'Unassigned')
             : (s.effectiveProjectName.isNotEmpty ? s.effectiveProjectName : key);
         paths[key] = s.normalizedProjectPath;
-      } else if ((paths[key] ?? '').isEmpty && s.normalizedProjectPath.isNotEmpty) {
-        paths[key] = s.normalizedProjectPath;
+        machineUids[key] = isUnassigned ? '' : s.machineUid.trim();
+        machineNames[key] = isUnassigned
+            ? ''
+            : machineDisplayName(s.machineUid, fallback: s.machineName);
+      } else {
+        if ((paths[key] ?? '').isEmpty && s.normalizedProjectPath.isNotEmpty) {
+          paths[key] = s.normalizedProjectPath;
+        }
+        if (!isUnassigned && (machineNames[key] ?? '').isEmpty) {
+          machineNames[key] = machineDisplayName(s.machineUid, fallback: s.machineName);
+        }
       }
       counts[key] = (counts[key] ?? 0) + 1;
       if (s.hasUnansweredQuestion) {
@@ -361,6 +390,8 @@ class PocketController extends ChangeNotifier {
             key: k,
             name: names[k] ?? k,
             path: paths[k] ?? '',
+            machineUid: machineUids[k] ?? '',
+            machineName: machineNames[k] ?? '',
             sessionCount: counts[k] ?? 0,
             needCount: needs[k] ?? 0,
             runningCount: runnings[k] ?? 0,

@@ -58,6 +58,7 @@ class _ProjectDrawerTriggerButton extends StatelessWidget {
 class _ActiveProjectBanner extends StatelessWidget {
   final ProjectFilterGroup group;
   final int visibleCount;
+  final bool showMachine;
   final _PocketPalette p;
   final AppL10n l;
   final VoidCallback onSwitch;
@@ -66,6 +67,7 @@ class _ActiveProjectBanner extends StatelessWidget {
   const _ActiveProjectBanner({
     required this.group,
     required this.visibleCount,
+    this.showMachine = false,
     required this.p,
     required this.l,
     required this.onSwitch,
@@ -74,7 +76,7 @@ class _ActiveProjectBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final short = ProjectFilterGroup.shortPath(group.path);
+    final subtitle = group.displaySubtitle(showMachine: showMachine);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
       child: Container(
@@ -86,7 +88,7 @@ class _ActiveProjectBanner extends StatelessWidget {
         ),
         child: Row(
           children: [
-            Expanded(child: _buildSwitchArea(short)),
+            Expanded(child: _buildSwitchArea(subtitle)),
             InkWell(
               borderRadius: const BorderRadius.horizontal(right: Radius.circular(10)),
               onTap: onClear,
@@ -112,6 +114,7 @@ class _ActiveProjectBanner extends StatelessWidget {
             Icon(group.isUnassigned ? Icons.folder_off_outlined : Icons.folder_rounded, size: 15, color: p.accent),
             const SizedBox(width: 7),
             Flexible(
+              flex: 2,
               child: Text(
                 group.name,
                 maxLines: 1,
@@ -122,6 +125,7 @@ class _ActiveProjectBanner extends StatelessWidget {
             if (short.isNotEmpty && short != group.name) ...[
               const SizedBox(width: 6),
               Flexible(
+                flex: 3,
                 child: Text(short, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: p.text3)),
               ),
             ],
@@ -174,10 +178,16 @@ class _ProjectDrawerState extends State<_ProjectDrawer> {
     final p = widget.p;
     final l = c.l10n;
     final allGroups = c.projectFilterGroups;
+    final showMachine = c.isAllMachinesMultiView;
     final q = _query.trim().toLowerCase();
     final visibleGroups = q.isEmpty
         ? allGroups
-        : allGroups.where((g) => g.name.toLowerCase().contains(q) || g.path.toLowerCase().contains(q)).toList();
+        : allGroups
+            .where((g) =>
+                g.name.toLowerCase().contains(q) ||
+                g.path.toLowerCase().contains(q) ||
+                (showMachine && g.machineName.toLowerCase().contains(q)))
+            .toList();
 
     return Drawer(
       width: 304,
@@ -309,7 +319,7 @@ class _ProjectDrawerState extends State<_ProjectDrawer> {
                 icon: g.isUnassigned ? Icons.folder_off_outlined : Icons.folder_outlined,
                 selectedIcon: g.isUnassigned ? Icons.folder_off_rounded : Icons.folder_rounded,
                 title: g.name,
-                subtitle: ProjectFilterGroup.shortPath(g.path),
+                subtitle: g.displaySubtitle(showMachine: c.isAllMachinesMultiView),
                 sessionCount: g.sessionCount,
                 needCount: g.needCount,
                 runningCount: g.runningCount,

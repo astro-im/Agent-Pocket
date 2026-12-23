@@ -220,6 +220,8 @@ class ProjectFilterGroup {
   final String key;
   final String name;
   final String path;
+  final String machineUid;
+  final String machineName;
   final int sessionCount;
   final int needCount;
   final int runningCount;
@@ -229,11 +231,21 @@ class ProjectFilterGroup {
     required this.key,
     required this.name,
     required this.path,
+    this.machineUid = '',
+    this.machineName = '',
     required this.sessionCount,
     required this.needCount,
     required this.runningCount,
     this.isUnassigned = false,
   });
+
+  String displaySubtitle({bool showMachine = false}) {
+    final short = shortPath(path);
+    if (showMachine && machineName.isNotEmpty) {
+      return short.isNotEmpty ? '$machineName · $short' : machineName;
+    }
+    return short;
+  }
 
   static String normalizePath(String raw) {
     var s = raw.trim();
@@ -490,10 +502,16 @@ class PocketSession {
 
   String get projectGroupKey {
     final normPath = normalizedProjectPath;
-    if (normPath.isNotEmpty) return normPath;
-    final name = effectiveProjectName;
-    if (name.isNotEmpty) return 'name:$name';
-    return ProjectFilterGroup.unassignedKey;
+    final String baseKey;
+    if (normPath.isNotEmpty) {
+      baseKey = normPath;
+    } else {
+      final name = effectiveProjectName;
+      if (name.isEmpty) return ProjectFilterGroup.unassignedKey;
+      baseKey = 'name:$name';
+    }
+    final uid = machineUid.trim();
+    return uid.isEmpty ? baseKey : '$uid::$baseKey';
   }
 
   bool get hasProject => projectGroupKey != ProjectFilterGroup.unassignedKey;
