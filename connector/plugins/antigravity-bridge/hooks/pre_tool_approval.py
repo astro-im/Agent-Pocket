@@ -214,6 +214,29 @@ def main() -> int:
     if info is None:
         return 0
 
+    # Check live per-session permission policy configured from mobile (plan | ask | auto).
+    perm_file = SESSIONS_DIR / f"{cid}.permission"
+    perm_mode = "ask"
+    if perm_file.exists():
+        try:
+            raw_perm = perm_file.read_text(encoding="utf-8").strip().lower()
+            if raw_perm in ("plan", "ask", "auto"):
+                perm_mode = raw_perm
+        except Exception:
+            pass
+
+    if perm_mode == "plan":
+        out = {
+            "decision": "deny",
+            "reason": "当前会话处于「只读规划」权限模式，已禁止修改文件或执行写命令。如需修改，请在手机端切换权限模式。",
+        }
+        sys.stdout.write(json.dumps(out, ensure_ascii=False))
+        sys.stdout.flush()
+        return 0
+
+    if perm_mode == "auto":
+        return 0
+
     # Session-level allowlist applies ONLY to low/medium risk operations.
     allow_session_file = SESSIONS_DIR / f"{cid}.allow_session"
     if info["risk"] != "high" and allow_session_file.exists():

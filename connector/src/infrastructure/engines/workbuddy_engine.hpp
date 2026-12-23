@@ -32,7 +32,8 @@ class WorkBuddyEngine final : public StreamCliEngineBase {
   std::string LoginHint() const override;
   std::string BuildTurnCommand(const std::string& resume_sid,
                                const std::string& effective_cwd,
-                               const std::string& prompt) const override;
+                               const std::string& prompt,
+                               const SessionOptions& options) const override;
   bool IsAuthErrorOutput(const std::string& combined_output) const override;
   bool RetryWithHandoffOnResumeFailure() const override { return true; }
 };

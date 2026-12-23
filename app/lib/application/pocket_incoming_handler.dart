@@ -138,6 +138,21 @@ extension PocketIncomingHandlerExtension on PocketController {
       return;
     }
 
+    if (kind == 'session.config.ack' &&
+        (ev.senderUserId == pairedNodeUid ||
+            machines.any((m) => m.nodeUid == ev.senderUserId))) {
+      final target = _findSession(payload);
+      if (target != null) {
+        final m = (payload['model'] ?? '').toString();
+        final pm = (payload['permission_mode'] ?? '').toString();
+        if (m.isNotEmpty) target.model = m;
+        if (pm.isNotEmpty) target.permissionMode = pm;
+        _scheduleSaveWorkspaceCache();
+        _emitChange();
+      }
+      return;
+    }
+
     if (kind == 'session.history' && ev.senderUserId == pairedNodeUid) {
       final target = _findSession(payload);
       final rawMsgs = payload['messages'];
@@ -582,6 +597,25 @@ extension PocketIncomingHandlerExtension on PocketController {
       return;
     }
 
+    if (kind == 'fs.file') {
+      final reqId = (payload['req_id'] ?? '').toString();
+      final file = RemoteFileContent(
+        ok: payload['ok'] == true,
+        path: (payload['path'] ?? '').toString(),
+        name: (payload['name'] ?? '').toString(),
+        sizeBytes: (payload['size_bytes'] as num?)?.toInt() ?? 0,
+        truncated: payload['truncated'] == true,
+        isBinary: payload['is_binary'] == true,
+        content: (payload['content'] ?? '').toString(),
+        error: (payload['error'] ?? '').toString(),
+      );
+      final waiter = _fileReadPending.remove(reqId);
+      if (waiter != null && !waiter.isCompleted) {
+        waiter.complete(file);
+      }
+      return;
+    }
+
     if (kind == 'fs.entries') {
       final reqId = (payload['req_id'] ?? '').toString();
       final dirsRaw = payload['dirs'];
@@ -729,6 +763,8 @@ extension PocketIncomingHandlerExtension on PocketController {
       final pPath = (item['project_path'] ?? '').toString();
       final updated = (item['updated_at'] ?? '').toString();
       final status = (item['status'] ?? '').toString();
+      final model = (item['model'] ?? '').toString();
+      final permMode = (item['permission_mode'] ?? '').toString();
       final key = '$effUid:$tool:$rsid';
       seenKeys.add(key);
       var existing = existingByKey[key];
@@ -744,6 +780,8 @@ extension PocketIncomingHandlerExtension on PocketController {
         if (title.isNotEmpty) existing.title = title;
         if (pName.isNotEmpty) existing.projectName = pName;
         if (pPath.isNotEmpty) existing.cwd = pPath;
+        if (model.isNotEmpty) existing.model = model;
+        if (permMode.isNotEmpty) existing.permissionMode = permMode;
         final shortUpd = _shortTime(updated);
         if (shortUpd.isNotEmpty) existing.updatedAt = shortUpd;
         existing.running = status == 'RUN_STATE_RUNNING';
@@ -760,6 +798,8 @@ extension PocketIncomingHandlerExtension on PocketController {
         title: title,
         updatedAt: _shortTime(updated),
         running: status == 'RUN_STATE_RUNNING',
+        model: model,
+        permissionMode: permMode,
       );
       existingByKey[key] = created;
       sessions.add(created);

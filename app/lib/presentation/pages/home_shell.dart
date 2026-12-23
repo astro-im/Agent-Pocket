@@ -10,6 +10,7 @@ class _HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<_HomeShell> {
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   int _tab = 0;
   int _settingsSection = 0; // 0: computers, 1: tools, 2: preferences, 3: account
   StreamSubscription<PocketNotice>? _noticeSub;
@@ -374,7 +375,10 @@ class _HomeShellState extends State<_HomeShell> {
     final sidebarWidth = screenW >= 1180 ? 360.0 : 332.0;
 
     return Scaffold(
+      key: _scaffoldKey,
       backgroundColor: p.bg,
+      drawer: _tab == 0 ? _ProjectDrawer(ctrl: c, p: p) : null,
+      drawerEdgeDragWidth: 28,
       body: SafeArea(
         child: Row(
           children: [
@@ -422,11 +426,15 @@ class _HomeShellState extends State<_HomeShell> {
                           ),
                           _ThemeTogglePill(ctrl: c, p: p),
                         ] else ...[
-                          _BrandLogoMark(size: 26, p: p),
+                          _ProjectDrawerTriggerButton(
+                            ctrl: c,
+                            p: p,
+                            onTap: () => _scaffoldKey.currentState?.openDrawer(),
+                          ),
                           const SizedBox(width: 9),
                           Expanded(
                             child: Text(
-                              l.t('会话', 'Sessions'),
+                              l.appName,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -581,15 +589,24 @@ class _HomeShellState extends State<_HomeShell> {
     }
 
     return Scaffold(
+      key: _scaffoldKey,
+      drawer: _ProjectDrawer(ctrl: c, p: p),
+      drawerEdgeDragWidth: 28,
       appBar: AppBar(
-        titleSpacing: 16,
+        automaticallyImplyLeading: false,
+        titleSpacing: 14,
         title: Row(
           children: [
-            _BrandLogoMark(size: 26, p: p),
+            _ProjectDrawerTriggerButton(
+              ctrl: c,
+              p: p,
+              size: 32,
+              onTap: () => _scaffoldKey.currentState?.openDrawer(),
+            ),
             const SizedBox(width: 9),
             Text(
-              l.t('会话', 'Sessions'),
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, letterSpacing: -0.3, color: p.text),
+              l.appName,
+              style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700, letterSpacing: -0.3, color: p.text),
             ),
             const SizedBox(width: 10),
             Flexible(

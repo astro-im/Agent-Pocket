@@ -11,9 +11,10 @@ ActionResult StreamCliEngineBase::CreateSession(const std::string& cwd,
                                                 const std::string& prompt,
                                                 const std::string& title,
                                                 const std::string& /*project_id*/,
-                                                const ToolProgressFn& on_progress) {
+                                                const ToolProgressFn& on_progress,
+                                                const SessionOptions& options) {
   std::string effective_cwd = JsonlMirrorStore::ResolveWorkspaceDir(cwd);
-  ActionResult sr = SendMessage("", effective_cwd, prompt, "", on_progress);
+  ActionResult sr = SendMessage("", effective_cwd, prompt, "", on_progress, options);
   if (sr.ok && !sr.session_id.empty() && !title.empty()) {
     JsonlMirrorStore::AppendTurn(Id(), sr.session_id, sr.session_id, effective_cwd, title,
                                  false, "", "");
@@ -25,7 +26,8 @@ ActionResult StreamCliEngineBase::SendMessage(const std::string& session_id,
                                               const std::string& cwd,
                                               const std::string& prompt,
                                               const std::string& /*mode_override*/,
-                                              const ToolProgressFn& on_progress) {
+                                              const ToolProgressFn& on_progress,
+                                              const SessionOptions& options) {
   ActionResult res;
   res.tool_id = Id();
   res.session_id = session_id;
@@ -65,17 +67,18 @@ ActionResult StreamCliEngineBase::SendMessage(const std::string& session_id,
   }
 
   PrepareBeforeTurn();
-  TurnRunOutput out = RunStreamTurn(session_id, resume_sid, effective_cwd, actual_prompt, on_progress);
+  TurnRunOutput out =
+      RunStreamTurn(session_id, resume_sid, effective_cwd, actual_prompt, options, on_progress);
   if (!out.ok && !out.auth_error && !out.timed_out && !session_id.empty() &&
       meta.cli_sid.empty() && !is_handoff && RetryWithHandoffOnResumeFailure()) {
     is_handoff = true;
     actual_prompt = BuildHandoffPrompt(session_id, prompt);
-    out = RunStreamTurn(session_id, "", effective_cwd, actual_prompt, on_progress);
+    out = RunStreamTurn(session_id, "", effective_cwd, actual_prompt, options, on_progress);
   }
   if (!out.ok && !out.auth_error && !out.timed_out &&
       PrepareRetryAfterTurnFailure(out.error_text)) {
     out = RunStreamTurn(session_id, is_handoff ? "" : resume_sid, effective_cwd, actual_prompt,
-                        on_progress);
+                        options, on_progress);
   }
 
   if (out.auth_error) {
@@ -86,13 +89,17 @@ ActionResult StreamCliEngineBase::SendMessage(const std::string& session_id,
   }
 
   std::string logical_sid = session_id.empty() ? out.cli_sid : session_id;
+  std::string mirror_title =
+      !meta.title.empty()
+          ? meta.title
+          : (session_id.empty() ? JsonlMirrorStore::TruncateUtf8Safe(prompt, 48) : std::string());
   res.session_id = logical_sid;
   if (out.timed_out) {
     if (!out.reply_text.empty()) {
       res.ok = true;
       res.reply_text =
           out.reply_text + "\n\n（" + DisplayName() + " 本轮执行超过 30 分钟，已中止，以上为已产出内容）";
-      JsonlMirrorStore::AppendTurn(Id(), logical_sid, out.cli_sid, effective_cwd, meta.title,
+      JsonlMirrorStore::AppendTurn(Id(), logical_sid, out.cli_sid, effective_cwd, mirror_title,
                                    is_handoff, prompt, res.reply_text);
       return res;
     }
@@ -105,7 +112,7 @@ ActionResult StreamCliEngineBase::SendMessage(const std::string& session_id,
     res.ok = true;
     res.reply_text =
         out.reply_text.empty() ? (DisplayName() + " 已执行完成（无文本回复）") : out.reply_text;
-    JsonlMirrorStore::AppendTurn(Id(), logical_sid, out.cli_sid, effective_cwd, meta.title,
+    JsonlMirrorStore::AppendTurn(Id(), logical_sid, out.cli_sid, effective_cwd, mirror_title,
                                  is_handoff, prompt, res.reply_text);
     return res;
   }
@@ -140,9 +147,10 @@ StreamCliEngineBase::TurnRunOutput StreamCliEngineBase::RunStreamTurn(
     const std::string& resume_sid,
     const std::string& effective_cwd,
     const std::string& actual_prompt,
+    const SessionOptions& options,
     const ToolProgressFn& on_progress) const {
   TurnRunOutput out;
-  std::string cmd = BuildTurnCommand(resume_sid, effective_cwd, actual_prompt);
+  std::string cmd = BuildTurnCommand(resume_sid, effective_cwd, actual_prompt, options);
   constexpr int kTurnTimeoutMs = 30 * 60 * 1000;
 
   std::string accumulated;

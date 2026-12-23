@@ -41,12 +41,24 @@ class IAgentEngine {
                                      const std::string& prompt,
                                      const std::string& title,
                                      const std::string& project_id,
-                                     const ToolProgressFn& on_progress) = 0;
+                                     const ToolProgressFn& on_progress,
+                                     const SessionOptions& options = {}) = 0;
   virtual ActionResult SendMessage(const std::string& session_id,
                                    const std::string& cwd,
                                    const std::string& prompt,
                                    const std::string& mode_override,
-                                   const ToolProgressFn& on_progress) = 0;
+                                   const ToolProgressFn& on_progress,
+                                   const SessionOptions& options = {}) = 0;
+  virtual ActionResult ApplySessionOptions(const std::string& session_id,
+                                           const SessionOptions& /*options*/) {
+    ActionResult res;
+    res.ok = true;
+    res.tool_id = Id();
+    res.session_id = session_id;
+    res.mode = "persisted";
+    res.reply_text = "已更新会话配置，将在下一条消息生效";
+    return res;
+  }
   virtual ActionResult UpdateSession(const std::string& session_id,
                                      const std::string& /*new_title*/,
                                      bool /*archive_flag*/) {

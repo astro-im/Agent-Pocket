@@ -40,6 +40,10 @@ class _FakeMessageActions implements MessageActionCallbacks {
   @override
   void onOpenApprovalSheet(BuildContext context, ChatEntry entry) =>
       log.add('approvalSheet:${entry.approvalId}');
+
+  @override
+  void onOpenLink(BuildContext context, String href, String title) =>
+      log.add('openLink:$href');
 }
 
 Widget _wrapShell(ChatEntry entry, _FakeMessageActions actions) {

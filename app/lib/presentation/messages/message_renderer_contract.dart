@@ -32,6 +32,7 @@ abstract interface class MessageActionCallbacks {
   });
   void onSubmitApproval(ChatEntry entry, String decision);
   void onOpenApprovalSheet(BuildContext context, ChatEntry entry);
+  void onOpenLink(BuildContext context, String href, String title);
 }
 
 /// 4. 不可变渲染上下文。

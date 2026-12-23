@@ -9,6 +9,7 @@
 #include "infrastructure/engines/qwen_engine.hpp"
 #include "infrastructure/engines/workbuddy_engine.hpp"
 #include "infrastructure/os/engine_helpers.hpp"
+#include "infrastructure/storage/session_config_store.hpp"
 #include "shell_util.hpp"
 
 #include <cctype>
@@ -74,11 +75,18 @@ ActionResult CreateToolSession(const std::string& tool_id,
                                const std::string& prompt,
                                const std::string& title,
                                const std::string& project_id,
-                               const ToolProgressFn& on_progress) {
+                               const ToolProgressFn& on_progress,
+                               const SessionOptions& options) {
   EnsureEnginesRegistered();
   auto* engine = EngineRegistry::Instance().Find(tool_id);
-  return engine ? engine->CreateSession(cwd, prompt, title, project_id, on_progress)
-                : UnsupportedToolResult(tool_id, "不支持的工具: ");
+  if (!engine) return UnsupportedToolResult(tool_id, "不支持的工具: ");
+  auto res = engine->CreateSession(cwd, prompt, title, project_id, on_progress, options);
+  if (res.ok && !res.session_id.empty() &&
+      (!options.model.empty() || !options.permission_mode.empty())) {
+    SessionConfigStore::Save(tool_id, res.session_id, options);
+    engine->ApplySessionOptions(res.session_id, options);
+  }
+  return res;
 }
 
 ActionResult SendToolMessage(const std::string& tool_id,
@@ -86,11 +94,41 @@ ActionResult SendToolMessage(const std::string& tool_id,
                              const std::string& cwd,
                              const std::string& prompt,
                              const std::string& mode_override,
-                             const ToolProgressFn& on_progress) {
+                             const ToolProgressFn& on_progress,
+                             const SessionOptions& options) {
   EnsureEnginesRegistered();
   auto* engine = EngineRegistry::Instance().Find(tool_id);
-  return engine ? engine->SendMessage(session_id, cwd, prompt, mode_override, on_progress)
+  if (!engine) return UnsupportedToolResult(tool_id, "不支持的工具: ");
+  SessionOptions effective = SessionConfigStore::Load(tool_id, session_id);
+  if (!options.model.empty()) effective.model = options.model;
+  if (!options.permission_mode.empty()) effective.permission_mode = options.permission_mode;
+  if (!session_id.empty() && (!options.model.empty() || !options.permission_mode.empty())) {
+    SessionConfigStore::Save(tool_id, session_id, effective);
+  }
+  return engine->SendMessage(session_id, cwd, prompt, mode_override, on_progress, effective);
+}
+
+ActionResult ConfigureToolSession(const std::string& tool_id,
+                                  const std::string& session_id,
+                                  const SessionOptions& options) {
+  ActionResult res;
+  res.tool_id = tool_id;
+  res.session_id = session_id;
+  if (session_id.empty()) {
+    res.error_code = "INVALID_SESSION";
+    res.error_message = "缺少 runtime_session_id";
+    return res;
+  }
+  SessionConfigStore::Save(tool_id, session_id, options);
+  SessionOptions merged = SessionConfigStore::Load(tool_id, session_id);
+  EnsureEnginesRegistered();
+  auto* engine = EngineRegistry::Instance().Find(tool_id);
+  return engine ? engine->ApplySessionOptions(session_id, merged)
                 : UnsupportedToolResult(tool_id, "不支持的工具: ");
+}
+
+SessionOptions GetToolSessionOptions(const std::string& tool_id, const std::string& session_id) {
+  return SessionConfigStore::Load(tool_id, session_id);
 }
 
 std::string GetCustomSessionTitle(const std::string& tool_id, const std::string& session_id) {
@@ -126,9 +164,12 @@ ActionResult DeleteToolSession(const std::string& tool_id, const std::string& se
     return res;
   }
   RemoveCustomSessionTitle(tool_id, session_id);
+  SessionConfigStore::Remove(tool_id, session_id);
   std::error_code ec;
   std::string bridge = HomeDir() + "/.agent-pocket/agy-bridge";
   fs::remove(bridge + "/sessions/" + session_id + ".active", ec);
+  fs::remove(bridge + "/sessions/" + session_id + ".permission", ec);
+  fs::remove(bridge + "/sessions/" + session_id + ".allow_session", ec);
   fs::remove(bridge + "/pending/" + session_id + ".question.json", ec);
   fs::remove(bridge + "/pending/" + session_id + ".approval.json", ec);
 

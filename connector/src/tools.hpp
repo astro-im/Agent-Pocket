@@ -15,6 +15,11 @@ enum class ToolState {
   kNotInstalled,
 };
 
+struct SessionOptions {
+  std::string model;            // empty = engine default
+  std::string permission_mode;  // empty | "plan" | "ask" | "auto"
+};
+
 struct ToolCheckResult {
   std::string id;            // "antigravity" | "codex" | "dsh" | "cursor" | "workbuddy" | "qwen"
   std::string display_name;
@@ -24,6 +29,12 @@ struct ToolCheckResult {
   int session_count = 0;
   std::string detail;
   std::string fix_hint;
+  std::vector<std::string> models;
+  std::string default_model;
+  std::vector<std::string> permission_modes;
+  std::string default_permission_mode;
+  bool supports_session_config = false;
+  bool supports_model_switch_in_session = false;
 };
 
 struct SessionSummary {
@@ -84,7 +95,8 @@ ActionResult CreateToolSession(const std::string& tool_id,
                                const std::string& prompt,
                                const std::string& title = "",
                                const std::string& project_id = "",
-                               const ToolProgressFn& on_progress = nullptr);
+                               const ToolProgressFn& on_progress = nullptr,
+                               const SessionOptions& options = {});
 
 // Sends a follow-up message / resumes an existing session in the target tool.
 // For codex: mode="queue" (default, desktop visible) or "exec" (immediate CLI reply).
@@ -93,7 +105,16 @@ ActionResult SendToolMessage(const std::string& tool_id,
                              const std::string& cwd,
                              const std::string& prompt,
                              const std::string& mode_override = "",
-                             const ToolProgressFn& on_progress = nullptr);
+                             const ToolProgressFn& on_progress = nullptr,
+                             const SessionOptions& options = {});
+
+// Updates persisted/live session options (model and/or permission_mode) for an existing session.
+ActionResult ConfigureToolSession(const std::string& tool_id,
+                                  const std::string& session_id,
+                                  const SessionOptions& options);
+
+// Returns persisted session options (model & permission_mode) if any.
+SessionOptions GetToolSessionOptions(const std::string& tool_id, const std::string& session_id);
 
 // Updates a session's title or archived state (Antigravity native UpdateConversation + local title store).
 ActionResult UpdateToolSession(const std::string& tool_id,

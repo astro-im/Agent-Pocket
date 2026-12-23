@@ -297,6 +297,7 @@ class PocketController extends ChangeNotifier {
   String? pairedNodeUid;
   String? pairedHostName;
   String selectedMachineFilter = 'all'; // 'all' or specific nodeUid
+  String selectedProjectFilter = ProjectFilterGroup.allKey; // 'all' or ProjectFilterGroup.key
   List<ToolBadge> tools = [];
   List<ProjectItem> projects = [];
   final List<PocketSession> sessions = [];
@@ -320,8 +321,97 @@ class PocketController extends ChangeNotifier {
         .toList();
   }
 
+  List<ProjectFilterGroup> get projectFilterGroups {
+    final source = sessionsForSelectedMachine;
+    final order = <String>[];
+    final names = <String, String>{};
+    final paths = <String, String>{};
+    final counts = <String, int>{};
+    final needs = <String, int>{};
+    final runnings = <String, int>{};
+
+    for (final s in source) {
+      final key = s.projectGroupKey;
+      if (!counts.containsKey(key)) {
+        order.add(key);
+        counts[key] = 0;
+        needs[key] = 0;
+        runnings[key] = 0;
+        names[key] = key == ProjectFilterGroup.unassignedKey
+            ? l10n.t('未归属项目', 'Unassigned')
+            : (s.effectiveProjectName.isNotEmpty ? s.effectiveProjectName : key);
+        paths[key] = s.normalizedProjectPath;
+      } else if ((paths[key] ?? '').isEmpty && s.normalizedProjectPath.isNotEmpty) {
+        paths[key] = s.normalizedProjectPath;
+      }
+      counts[key] = (counts[key] ?? 0) + 1;
+      if (s.hasUnansweredQuestion) {
+        needs[key] = (needs[key] ?? 0) + 1;
+      } else if (s.running) {
+        runnings[key] = (runnings[key] ?? 0) + 1;
+      }
+    }
+
+    final indexMap = <String, int>{
+      for (var i = 0; i < order.length; i++) order[i]: i,
+    };
+    final groups = order
+        .map(
+          (k) => ProjectFilterGroup(
+            key: k,
+            name: names[k] ?? k,
+            path: paths[k] ?? '',
+            sessionCount: counts[k] ?? 0,
+            needCount: needs[k] ?? 0,
+            runningCount: runnings[k] ?? 0,
+            isUnassigned: k == ProjectFilterGroup.unassignedKey,
+          ),
+        )
+        .toList();
+
+    groups.sort((a, b) {
+      if (a.isUnassigned != b.isUnassigned) return a.isUnassigned ? 1 : -1;
+      if (a.needCount != b.needCount) return b.needCount.compareTo(a.needCount);
+      if (a.runningCount != b.runningCount) return b.runningCount.compareTo(a.runningCount);
+      return (indexMap[a.key] ?? 0).compareTo(indexMap[b.key] ?? 0);
+    });
+    return groups;
+  }
+
+  String get activeProjectFilterKey {
+    if (selectedProjectFilter == ProjectFilterGroup.allKey) {
+      return ProjectFilterGroup.allKey;
+    }
+    final exists = sessionsForSelectedMachine.any((s) => s.projectGroupKey == selectedProjectFilter);
+    return exists ? selectedProjectFilter : ProjectFilterGroup.allKey;
+  }
+
+  ProjectFilterGroup? get activeProjectFilterGroup {
+    final key = activeProjectFilterKey;
+    if (key == ProjectFilterGroup.allKey) return null;
+    for (final g in projectFilterGroups) {
+      if (g.key == key) return g;
+    }
+    return null;
+  }
+
+  List<PocketSession> get sessionsForSelectedContext {
+    final machineSessions = sessionsForSelectedMachine;
+    final key = activeProjectFilterKey;
+    if (key == ProjectFilterGroup.allKey) return machineSessions;
+    return machineSessions.where((s) => s.projectGroupKey == key).toList();
+  }
+
+  void setProjectFilter(String value) {
+    if (selectedProjectFilter == value) return;
+    selectedProjectFilter = value;
+    _scheduleSaveWorkspaceCache();
+    notifyListeners();
+  }
+
   Future<void> setMachineFilter(String value) async {
     selectedMachineFilter = value;
+    selectedProjectFilter = ProjectFilterGroup.allKey;
     if (value != 'all' && value != pairedNodeUid) {
       await selectMachine(value);
       return;
@@ -466,6 +556,7 @@ class PocketController extends ChangeNotifier {
       'v': 1,
       'saved_at_ms': DateTime.now().millisecondsSinceEpoch,
       'selected_machine_filter': selectedMachineFilter,
+      'selected_project_filter': selectedProjectFilter,
       if (activeSession != null) 'active_session_id': activeSession!.localId,
       'tools': tools.map((t) => t.toJson()).toList(),
       'projects': projects.map((p) => p.toJson()).toList(),
@@ -554,6 +645,8 @@ class PocketController extends ChangeNotifier {
       } else {
         selectedMachineFilter = 'all';
       }
+      final projFilter = (data['selected_project_filter'] ?? ProjectFilterGroup.allKey).toString();
+      selectedProjectFilter = projFilter.isNotEmpty ? projFilter : ProjectFilterGroup.allKey;
 
       final rawSessions = data['sessions'];
       if (rawSessions is List && sessions.isEmpty) {
@@ -610,6 +703,7 @@ class PocketController extends ChangeNotifier {
 
 
   final Map<String, Completer<RemoteDirListing>> _fsPending = {};
+  final Map<String, Completer<RemoteFileContent>> _fileReadPending = {};
   final Set<String> _launchingTools = {};
   final Map<String, Timer> _launchTimers = {};
   final Set<String> _loggingInTools = {};

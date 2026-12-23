@@ -60,6 +60,16 @@ ToolCheckResult CodexEngine::Check() {
   bool app_installed = false;
 #endif
   r.app_running = IsDesktopAppRunning();
+  std::string detected_model = DetectCodexModel();
+  r.default_model = detected_model;
+  r.models = {detected_model};
+  for (const char* m : {"o3", "o4-mini", "gpt-5-codex"}) {
+    if (detected_model != m) r.models.emplace_back(m);
+  }
+  r.permission_modes = {"auto", "plan"};
+  r.default_permission_mode = "auto";
+  r.supports_session_config = true;
+  r.supports_model_switch_in_session = true;
 
   std::string codex_dir = HomeDir() + "/.codex";
   bool has_dir = PathExists(codex_dir);
@@ -221,7 +231,8 @@ ActionResult CodexEngine::CreateSession(const std::string& cwd,
                                         const std::string& prompt,
                                         const std::string& /*title*/,
                                         const std::string& /*project_id*/,
-                                        const ToolProgressFn& /*on_progress*/) {
+                                        const ToolProgressFn& /*on_progress*/,
+                                        const SessionOptions& options) {
   ActionResult res;
   res.tool_id = Id();
   res.mode = "cli_native";
@@ -232,8 +243,10 @@ ActionResult CodexEngine::CreateSession(const std::string& cwd,
     res.fix_hint = "执行: npm i -g @openai/codex";
     return res;
   }
-  std::string cmd = cmd_bin + " exec --skip-git-repo-check --json -m " +
-                    ShellQuote(DetectCodexModel()) + " " + ShellQuote(prompt);
+  std::string model = options.model.empty() ? DetectCodexModel() : options.model;
+  std::string perm_flag = (options.permission_mode == "plan") ? " -s read-only" : "";
+  std::string cmd = cmd_bin + " exec --skip-git-repo-check --json" + perm_flag + " -m " +
+                    ShellQuote(model) + " " + ShellQuote(prompt);
   auto r = RunCommand(cmd, cwd, 60000);
   res.session_id = ExtractJsonStringField(r.stdout_text, "thread_id");
   std::string msg = ExtractJsonStringField(r.stdout_text, "text");
@@ -251,7 +264,8 @@ ActionResult CodexEngine::SendMessage(const std::string& session_id,
                                       const std::string& cwd,
                                       const std::string& prompt,
                                       const std::string& mode_override,
-                                      const ToolProgressFn& /*on_progress*/) {
+                                      const ToolProgressFn& /*on_progress*/,
+                                      const SessionOptions& options) {
   ActionResult res;
   res.tool_id = Id();
   res.session_id = session_id;
@@ -263,8 +277,10 @@ ActionResult CodexEngine::SendMessage(const std::string& session_id,
   }
   if (mode_override == "exec") {
     res.mode = "cli_native";
-    std::string cmd = cmd_bin + " exec resume --skip-git-repo-check --json -m " +
-                      ShellQuote(DetectCodexModel()) + " " + ShellQuote(session_id) + " " +
+    std::string model = options.model.empty() ? DetectCodexModel() : options.model;
+    std::string perm_flag = (options.permission_mode == "plan") ? " -s read-only" : "";
+    std::string cmd = cmd_bin + " exec resume --skip-git-repo-check --json" + perm_flag + " -m " +
+                      ShellQuote(model) + " " + ShellQuote(session_id) + " " +
                       ShellQuote(prompt);
     auto r = RunCommand(cmd, cwd, 60000);
     std::string msg = ExtractJsonStringField(r.stdout_text, "text");

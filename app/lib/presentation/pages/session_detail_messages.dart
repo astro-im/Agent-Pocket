@@ -59,6 +59,11 @@ class _SessionMessageActions implements MessageActionCallbacks {
       session: ctrl.activeSession,
     );
   }
+
+  @override
+  void onOpenLink(BuildContext context, String href, String title) {
+    _handleSessionLinkTap(context, ctrl, palette, href, title);
+  }
 }
 
 extension _SessionDetailMessages on _SessionDetailBodyState {

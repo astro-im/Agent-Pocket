@@ -32,13 +32,12 @@ class QwenEngine final : public StreamCliEngineBase {
   std::string LoginHint() const override;
   std::string BuildTurnCommand(const std::string& resume_sid,
                                const std::string& effective_cwd,
-                               const std::string& prompt) const override;
+                               const std::string& prompt,
+                               const SessionOptions& options) const override;
   void PrepareBeforeTurn() const override;
   bool PrepareRetryAfterTurnFailure(const std::string& error_text) const override;
   bool IsAuthErrorOutput(const std::string& combined_output) const override;
-  bool RequiresFirstTurnHandoff(const std::string& session_id) const override {
-    return session_id.rfind("ses_", 0) == 0;
-  }
+  bool RequiresFirstTurnHandoff(const std::string& session_id) const override;
 };
 
 }  // namespace agent_pocket

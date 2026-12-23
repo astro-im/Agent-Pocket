@@ -26,12 +26,14 @@ class CursorEngine final : public IAgentEngine {
                              const std::string& prompt,
                              const std::string& title,
                              const std::string& project_id,
-                             const ToolProgressFn& on_progress) override;
+                             const ToolProgressFn& on_progress,
+                             const SessionOptions& options = {}) override;
   ActionResult SendMessage(const std::string& session_id,
                            const std::string& cwd,
                            const std::string& prompt,
                            const std::string& mode_override,
-                           const ToolProgressFn& on_progress) override;
+                           const ToolProgressFn& on_progress,
+                           const SessionOptions& options = {}) override;
   ActionResult DeleteSession(const std::string& session_id) override;
 };
 

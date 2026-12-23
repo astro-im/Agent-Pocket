@@ -1,6 +1,7 @@
 #include "dispatcher.hpp"
 
 #include "application/dispatcher_payloads.hpp"
+#include "infrastructure/storage/jsonl_mirror_store.hpp"
 #include "shell_util.hpp"
 #include "tools.hpp"
 
@@ -19,6 +20,94 @@ namespace fs = std::filesystem;
 namespace agent_pocket {
 
 using namespace dispatcher_detail;
+
+namespace {
+
+std::string UrlDecodePath(const std::string& in) {
+  std::string out;
+  out.reserve(in.size());
+  for (size_t i = 0; i < in.size(); ++i) {
+    if (in[i] == '%' && i + 2 < in.size()) {
+      auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+      };
+      int hi = hex(in[i + 1]);
+      int lo = hex(in[i + 2]);
+      if (hi >= 0 && lo >= 0) {
+        out.push_back(static_cast<char>((hi << 4) | lo));
+        i += 2;
+        continue;
+      }
+    }
+    out.push_back(in[i]);
+  }
+  return out;
+}
+
+fs::path ResolveRequestedFilePath(std::string raw_path, const std::string& cwd) {
+  raw_path = Trim(raw_path);
+  if (raw_path.rfind("file://", 0) == 0) raw_path = raw_path.substr(7);
+  size_t hash_pos = raw_path.find('#');
+  if (hash_pos != std::string::npos) raw_path = raw_path.substr(0, hash_pos);
+  raw_path = UrlDecodePath(raw_path);
+  std::string home = HomeDir();
+  if (raw_path.rfind("~/", 0) == 0 || raw_path.rfind("~\\", 0) == 0) {
+    return fs::path(home) / raw_path.substr(2);
+  }
+  fs::path p(raw_path);
+  if (p.is_relative() && !cwd.empty()) {
+    return fs::path(cwd) / p;
+  }
+  return p;
+}
+
+std::string BuildFsReadPayload(const std::string& req_id,
+                               const std::string& raw_path,
+                               const std::string& cwd) {
+  std::error_code ec;
+  fs::path target = ResolveRequestedFilePath(raw_path, cwd);
+  fs::path canonical = fs::weakly_canonical(target, ec);
+  if (!ec && !canonical.empty()) target = canonical;
+
+  if (raw_path.empty() || !fs::exists(target, ec)) {
+    return "{\"req_id\":\"" + JsonEscape(req_id) + "\",\"ok\":false,\"path\":\"" +
+           JsonEscape(target.string()) + "\",\"error\":\"文件不存在或已被移动\"}";
+  }
+  if (!fs::is_regular_file(target, ec)) {
+    return "{\"req_id\":\"" + JsonEscape(req_id) + "\",\"ok\":false,\"path\":\"" +
+           JsonEscape(target.string()) + "\",\"error\":\"目标路径不是普通文件\"}";
+  }
+  auto size_bytes = fs::file_size(target, ec);
+  std::ifstream in(target, std::ios::binary);
+  if (!in.is_open()) {
+    return "{\"req_id\":\"" + JsonEscape(req_id) + "\",\"ok\":false,\"path\":\"" +
+           JsonEscape(target.string()) + "\",\"error\":\"无法读取文件（权限不足）\"}";
+  }
+  constexpr size_t kMaxBytes = 40 * 1024;
+  std::string buf(kMaxBytes, '\0');
+  in.read(buf.data(), static_cast<std::streamsize>(kMaxBytes));
+  std::streamsize got = in.gcount();
+  buf.resize(got > 0 ? static_cast<size_t>(got) : 0);
+  bool truncated = !ec && size_bytes > buf.size();
+
+  size_t probe_len = std::min<size_t>(buf.size(), 1024);
+  bool is_binary = buf.substr(0, probe_len).find('\0') != std::string::npos;
+  std::string content = is_binary ? "" : JsonlMirrorStore::TruncateUtf8Safe(buf, kMaxBytes);
+
+  std::ostringstream os;
+  os << "{\"req_id\":\"" << JsonEscape(req_id) << "\",\"ok\":true,\"path\":\""
+     << JsonEscape(target.string()) << "\",\"name\":\"" << JsonEscape(target.filename().string())
+     << "\",\"size_bytes\":" << (ec ? buf.size() : size_bytes)
+     << ",\"truncated\":" << (truncated ? "true" : "false")
+     << ",\"is_binary\":" << (is_binary ? "true" : "false")
+     << ",\"content\":\"" << JsonEscape(content) << "\"}";
+  return os.str();
+}
+
+}  // namespace
 
 bool ConnectorDispatcher::HandleSessionCommand(const std::string& kind,
                                                const IncomingCustomEvent& ev) {
@@ -71,6 +160,29 @@ bool ConnectorDispatcher::HandleSessionCommand(const std::string& kind,
                   true, true);
       }
     }
+    return true;
+  }
+
+  if (kind == "session.config") {
+    std::string client_sid = ExtractJsonStringField(ev.custom_data, "session_id");
+    std::string tool = ExtractJsonStringField(ev.custom_data, "tool");
+    if (tool.empty()) tool = ExtractJsonStringField(ev.custom_data, "tool_id");
+    std::string sid = ExtractJsonStringField(ev.custom_data, "runtime_session_id");
+    SessionOptions opts;
+    opts.model = ExtractJsonStringField(ev.custom_data, "model");
+    opts.permission_mode = ExtractJsonStringField(ev.custom_data, "permission_mode");
+    auto res = ConfigureToolSession(tool, sid, opts);
+    SessionOptions saved = GetToolSessionOptions(tool, sid);
+    SendReply(owner_user_id_, "session.config.ack",
+              "{\"session_id\":\"" + JsonEscape(client_sid) +
+                  "\",\"tool\":\"" + JsonEscape(tool) +
+                  "\",\"runtime_session_id\":\"" + JsonEscape(sid) +
+                  "\",\"model\":\"" + JsonEscape(saved.model) +
+                  "\",\"permission_mode\":\"" + JsonEscape(saved.permission_mode) +
+                  "\",\"ok\":" + (res.ok ? "true" : "false") +
+                  ",\"message\":\"" + JsonEscape(res.ok ? res.reply_text : res.error_message) +
+                  "\"}",
+              true, false);
     return true;
   }
 
@@ -160,8 +272,17 @@ bool ConnectorDispatcher::HandleSessionCommand(const std::string& kind,
     SendReply(owner_user_id_, "session.deleted",
               "{\"ok\":true,\"session_id\":\"" + JsonEscape(client_sid) +
                   "\",\"tool\":\"" + JsonEscape(tool) +
-                  "\",\"runtime_session_id\":\"" + JsonEscape(sid) + "\"}",
+                  "\",\"runtime_session_id\":\"" + JsonEscape(sid) +
+                  "\",\"mode\":\"" + JsonEscape(res.mode) + "\"}",
               true, true);
+    return true;
+  }
+
+  if (kind == "fs.read") {
+    std::string req_id = ExtractJsonStringField(ev.custom_data, "id");
+    std::string req_path = ExtractJsonStringField(ev.custom_data, "path");
+    std::string cwd = ExtractJsonStringField(ev.custom_data, "cwd");
+    SendReply(owner_user_id_, "fs.file", BuildFsReadPayload(req_id, req_path, cwd), false, false);
     return true;
   }
 

@@ -150,13 +150,39 @@ extension _HomeShellSheets on _HomeShellState {
             : (c.tools.isNotEmpty ? c.tools.first.id : 'antigravity'));
 
     final initialProjects = c.projectsForTool(selectedTool);
-    String selectedProjectId = initialProjects.isNotEmpty ? initialProjects.first.id : '';
-    final cwdCtrl = TextEditingController(
-      text: initialProjects.isNotEmpty
-          ? initialProjects.first.path
-          : '/Users/dylan/workspace/promotion',
-    );
-    bool useNewDir = initialProjects.isEmpty;
+    final activeProj = c.activeProjectFilterGroup;
+    ProjectItem? matchedInitial;
+    if (activeProj != null && !activeProj.isUnassigned) {
+      for (final item in initialProjects) {
+        final normItemPath = ProjectFilterGroup.normalizePath(item.path);
+        if ((activeProj.path.isNotEmpty && normItemPath == activeProj.path) ||
+            item.name == activeProj.name) {
+          matchedInitial = item;
+          break;
+        }
+      }
+    }
+    String selectedProjectId = matchedInitial?.id ??
+        (initialProjects.isNotEmpty ? initialProjects.first.id : '');
+    final defaultPath = matchedInitial?.path ??
+        (activeProj != null && !activeProj.isUnassigned && activeProj.path.isNotEmpty
+            ? activeProj.path
+            : (initialProjects.isNotEmpty
+                ? initialProjects.first.path
+                : '/Users/dylan/workspace/promotion'));
+    final cwdCtrl = TextEditingController(text: defaultPath);
+    bool useNewDir = matchedInitial == null &&
+        (initialProjects.isEmpty ||
+            (activeProj != null && !activeProj.isUnassigned && activeProj.path.isNotEmpty));
+    final initialToolBadge = _findToolBadge(c, selectedTool);
+    String selectedModel = initialToolBadge?.defaultModel ??
+        (initialToolBadge != null && initialToolBadge.models.isNotEmpty
+            ? initialToolBadge.models.first
+            : '');
+    String selectedPermission = initialToolBadge?.defaultPermissionMode ??
+        (initialToolBadge != null && initialToolBadge.permissionModes.isNotEmpty
+            ? initialToolBadge.permissionModes.first
+            : '');
     final promptCtrl = TextEditingController();
 
     Future<void> pickWorkspace(
@@ -347,6 +373,15 @@ extension _HomeShellSheets on _HomeShellState {
                         onTap: () {
                           setSheet(() {
                             selectedTool = id;
+                            final nextBadge = _findToolBadge(c, id);
+                            selectedModel = nextBadge?.defaultModel ??
+                                (nextBadge != null && nextBadge.models.isNotEmpty
+                                    ? nextBadge.models.first
+                                    : '');
+                            selectedPermission = nextBadge?.defaultPermissionMode ??
+                                (nextBadge != null && nextBadge.permissionModes.isNotEmpty
+                                    ? nextBadge.permissionModes.first
+                                    : '');
                             final nextProjects = c.projectsForTool(id);
                             if (nextProjects.isNotEmpty) {
                               useNewDir = false;
@@ -598,6 +633,16 @@ extension _HomeShellSheets on _HomeShellState {
                     ),
                   ],
                   const SizedBox(height: 12),
+                  _SessionConfigPickerRow(
+                    tool: _findToolBadge(c, selectedTool),
+                    selectedModel: selectedModel,
+                    selectedPermission: selectedPermission,
+                    p: p,
+                    l: c.l10n,
+                    onModelChanged: (m) => setSheet(() => selectedModel = m),
+                    onPermissionChanged: (pm) => setSheet(() => selectedPermission = pm),
+                  ),
+                  const SizedBox(height: 12),
                   TextField(
                     controller: promptCtrl,
                     maxLines: 3,
@@ -632,6 +677,8 @@ extension _HomeShellSheets on _HomeShellState {
                         cwd: cwdCtrl.text.trim(),
                         prompt: promptCtrl.text.trim(),
                         machineUid: selectedMachineUid,
+                        model: selectedModel,
+                        permissionMode: selectedPermission,
                       );
                       if (sess != null && context.mounted && !isWide) {
                         Navigator.push(

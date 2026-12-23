@@ -180,6 +180,11 @@ class AssistantMarkdownRenderer implements IMessageRenderer {
       child: MarkdownBody(
         data: m.streaming ? '${m.text} ▋' : m.text,
         selectable: true,
+        onTapLink: (text, href, _) {
+          if (href != null && href.isNotEmpty) {
+            ctx.actions.onOpenLink(context, href, text);
+          }
+        },
         styleSheet: MarkdownStyleSheet(
           p: TextStyle(fontSize: 14, height: 1.55, color: p.text),
           h1: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: p.text),

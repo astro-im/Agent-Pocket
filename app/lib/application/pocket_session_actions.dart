@@ -79,6 +79,8 @@ extension PocketSessionActionsExtension on PocketController {
     required String prompt,
     String projectId = '',
     String? machineUid,
+    String model = '',
+    String permissionMode = '',
   }) async {
     final targetNodeUid = (machineUid != null && machineUid.isNotEmpty) ? machineUid : pairedNodeUid;
     if (targetNodeUid == null || targetNodeUid.isEmpty) return null;
@@ -103,6 +105,8 @@ extension PocketSessionActionsExtension on PocketController {
       updatedAt: '刚刚',
       messages: [ChatEntry(kind: MessageKind.user, text: prompt)],
       running: true,
+      model: model,
+      permissionMode: permissionMode,
     );
     sessions.insert(0, sess);
     activeSession = sess;
@@ -120,9 +124,50 @@ extension PocketSessionActionsExtension on PocketController {
         'project_id': projectId,
         'cwd': cwd,
         'prompt': prompt,
+        if (model.isNotEmpty) 'model': model,
+        if (permissionMode.isNotEmpty) 'permission_mode': permissionMode,
       },
     );
     return sess;
+  }
+
+  Future<void> updateSessionConfig(
+    PocketSession sess, {
+    String? model,
+    String? permissionMode,
+  }) async {
+    final nextModel = model?.trim();
+    final nextPerm = permissionMode?.trim();
+    if (nextModel != null && nextModel.isNotEmpty) {
+      sess.model = nextModel;
+    }
+    if (nextPerm != null && nextPerm.isNotEmpty) {
+      sess.permissionMode = nextPerm;
+    }
+    _scheduleSaveWorkspaceCache(immediate: true);
+    _emitChange();
+
+    final targetNodeUid = sess.machineUid.isNotEmpty ? sess.machineUid : pairedNodeUid;
+    if (targetNodeUid == null || targetNodeUid.isEmpty || sess.runtimeSessionId.isEmpty) {
+      return;
+    }
+    try {
+      await _sdk.sendCustom(
+        toUid: targetNodeUid,
+        envelope: {
+          'v': 1,
+          'kind': 'session.config',
+          'id': 'cfg_${DateTime.now().millisecondsSinceEpoch}',
+          'session_id': sess.localId,
+          'tool': sess.toolId,
+          'runtime_session_id': sess.runtimeSessionId,
+          if (sess.model.isNotEmpty) 'model': sess.model,
+          if (sess.permissionMode.isNotEmpty) 'permission_mode': sess.permissionMode,
+        },
+      );
+    } catch (_) {
+      // Persisted locally; will also be sent on next task.submit.
+    }
   }
 
   Future<void> replyToQuestion(
@@ -271,6 +316,8 @@ extension PocketSessionActionsExtension on PocketController {
             'tool': sess.toolId,
             'cwd': sess.cwd,
             'prompt': clean,
+            if (sess.model.isNotEmpty) 'model': sess.model,
+            if (sess.permissionMode.isNotEmpty) 'permission_mode': sess.permissionMode,
           },
         );
       } else {
@@ -285,6 +332,8 @@ extension PocketSessionActionsExtension on PocketController {
             'runtime_session_id': sess.runtimeSessionId,
             'cwd': sess.cwd,
             'prompt': clean,
+            if (sess.model.isNotEmpty) 'model': sess.model,
+            if (sess.permissionMode.isNotEmpty) 'permission_mode': sess.permissionMode,
           },
         );
       }

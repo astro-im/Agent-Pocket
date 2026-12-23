@@ -8,7 +8,9 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <sstream>
+#include <unordered_set>
 
 namespace fs = std::filesystem;
 
@@ -123,6 +125,80 @@ std::string RpcCurl(const AntigravityEndpoint& ep,
          " -d " + ShellQuote(body);
 }
 
+enum class RpcDeleteStatus { kDeleted, kUnreachable, kFailed };
+
+RpcDeleteStatus TryRpcDeleteConversation(const AntigravityEndpoint& ep,
+                                         const std::string& session_id,
+                                         std::string* err_out = nullptr) {
+  if (ep.ls_addr.empty() || ep.csrf.empty()) return RpcDeleteStatus::kUnreachable;
+  auto r = RunCommand(
+      RpcCurl(ep, "DeleteConversation",
+              "{\"conversationId\":\"" + JsonEscape(session_id) + "\"}", 6),
+      "", 7000);
+  if (r.exit_code != 0) {
+    if (err_out) *err_out = Trim(r.stdout_text + " " + r.stderr_text);
+    return RpcDeleteStatus::kUnreachable;
+  }
+  if (r.stdout_text.find("\"code\":") == std::string::npos ||
+      r.stdout_text.find("not_found") != std::string::npos ||
+      r.stdout_text.find("NOT_FOUND") != std::string::npos) {
+    return RpcDeleteStatus::kDeleted;
+  }
+  if (err_out) *err_out = Trim(r.stdout_text + " " + r.stderr_text);
+  return RpcDeleteStatus::kFailed;
+}
+
+int FlushPendingDeletes(const AntigravityEndpoint& ep) {
+  if (ep.ls_addr.empty() || ep.csrf.empty()) return 0;
+  auto pending = JsonlMirrorStore::ListPendingDeletes("antigravity");
+  if (pending.empty()) return 0;
+  int flushed = 0;
+  for (const auto& sid : pending) {
+    auto st = TryRpcDeleteConversation(ep, sid);
+    if (st == RpcDeleteStatus::kDeleted) {
+      JsonlMirrorStore::RemovePendingDelete("antigravity", sid);
+      ++flushed;
+    } else if (st == RpcDeleteStatus::kUnreachable) {
+      break;
+    }
+  }
+  return flushed;
+}
+
+std::vector<std::string> DiscoverAntigravityModels(const AntigravityEndpoint& ep) {
+  static std::mutex mu;
+  static std::string cached_addr;
+  static std::vector<std::string> cached_models;
+  std::lock_guard<std::mutex> lk(mu);
+  if (!cached_models.empty() && cached_addr == ep.ls_addr) return cached_models;
+  if (ep.ls_addr.empty() || ep.csrf.empty()) return {"flash", "pro", "flash_lite"};
+
+  auto r = RunCommand(
+      RpcCurl(ep, "CreateConversation", "{\"model\":\"__agent_pocket_list_models__\"}", 3), "",
+      4000);
+  const std::string marker = "available models:";
+  size_t pos = r.stdout_text.find(marker);
+  if (pos == std::string::npos) return {"flash", "pro", "flash_lite"};
+
+  std::string tail = r.stdout_text.substr(pos + marker.size());
+  size_t end_paren = tail.find(" (error ID:");
+  if (end_paren != std::string::npos) tail = tail.substr(0, end_paren);
+  size_t end_quote = tail.find('"');
+  if (end_quote != std::string::npos) tail = tail.substr(0, end_quote);
+
+  std::vector<std::string> parsed;
+  std::stringstream ss(tail);
+  std::string item;
+  while (std::getline(ss, item, ',')) {
+    std::string m = Trim(item);
+    if (!m.empty()) parsed.push_back(m);
+  }
+  if (parsed.empty()) return {"flash", "pro", "flash_lite"};
+  cached_addr = ep.ls_addr;
+  cached_models = parsed;
+  return cached_models;
+}
+
 }  // namespace
 
 bool AntigravityEngine::IsDesktopAppRunning() {
@@ -140,6 +216,11 @@ ToolCheckResult AntigravityEngine::Check() {
   r.id = Id();
   r.display_name = DisplayName();
   r.mode = "desktop_live";
+  r.models = {"flash", "pro", "flash_lite"};
+  r.default_model = "flash";
+  r.permission_modes = {"ask", "auto", "plan"};
+  r.default_permission_mode = "ask";
+  r.supports_session_config = true;
 
 #ifdef _WIN32
   std::string local_app = GetEnvString("LOCALAPPDATA");
@@ -165,13 +246,24 @@ ToolCheckResult AntigravityEngine::Check() {
   if (!ep.ls_addr.empty() && !ep.csrf.empty()) {
     auto out = RunCommand(RpcCurl(ep, "ListConversations", "{\"pageSize\": 100}", 3), "", 4000);
     if (out.exit_code == 0 && out.stdout_text.find("\"conversations\"") != std::string::npos) {
+      r.models = DiscoverAntigravityModels(ep);
+      if (!r.models.empty()) {
+        r.default_model = r.models.front();
+        for (const auto& m : r.models) {
+          if (m == "gemini-4-neon-medium") {
+            r.default_model = m;
+            break;
+          }
+        }
+      }
+      int flushed = FlushPendingDeletes(ep);
       int count = 0;
       size_t pos = 0;
       while ((pos = out.stdout_text.find("\"rootConversationId\"", pos)) != std::string::npos) {
         ++count;
         pos += 20;
       }
-      r.session_count = count;
+      r.session_count = count > flushed ? (count - flushed) : 0;
       r.state = ToolState::kReady;
       r.app_running = true;
       r.detail = ep.from_env
@@ -293,6 +385,9 @@ std::vector<SessionSummary> AntigravityEngine::ListSessions(int limit) {
   std::vector<SessionSummary> out;
   auto ep = ResolveEndpoint();
   if (ep.ls_addr.empty() || ep.csrf.empty()) return out;
+  FlushPendingDeletes(ep);
+  auto pending_vec = JsonlMirrorStore::ListPendingDeletes(Id());
+  std::unordered_set<std::string> pending_set(pending_vec.begin(), pending_vec.end());
   auto r = RunCommand(
       RpcCurl(ep, "ListConversations", "{\"pageSize\": " + std::to_string(limit) + "}", 4),
       "", 5000);
@@ -311,7 +406,7 @@ std::vector<SessionSummary> AntigravityEngine::ListSessions(int limit) {
     s.status = ExtractJsonStringField(chunk, "runState");
     s.updated_at = ExtractJsonStringField(chunk, "updateTime");
     s.project_path = ExtractJsonStringField(chunk, "projectId");
-    if (!s.session_id.empty()) {
+    if (!s.session_id.empty() && pending_set.find(s.session_id) == pending_set.end()) {
       out.push_back(std::move(s));
       ++added;
     }
@@ -354,7 +449,8 @@ ActionResult AntigravityEngine::CreateSession(const std::string& cwd,
                                               const std::string& prompt,
                                               const std::string& title,
                                               const std::string& project_id,
-                                              const ToolProgressFn& /*on_progress*/) {
+                                              const ToolProgressFn& /*on_progress*/,
+                                              const SessionOptions& options) {
   ActionResult res;
   res.tool_id = Id();
   res.mode = "desktop_live";
@@ -377,8 +473,10 @@ ActionResult AntigravityEngine::CreateSession(const std::string& cwd,
   std::string pid_field =
       resolved_pid.empty() ? "" : ("\"projectId\":\"" + JsonEscape(resolved_pid) + "\",");
   std::string safe_title = title.empty() ? JsonlMirrorStore::TruncateUtf8Safe(prompt, 48) : title;
+  std::string eff_model = options.model.empty() ? "flash" : options.model;
   std::string body = "{" + pid_field + "\"title\":\"" + JsonEscape(safe_title) +
-                     "\",\"model\":\"flash\",\"tags\":[\"agent-pocket\"],\"prompt\":[{\"text\":\"" +
+                     "\",\"model\":\"" + JsonEscape(eff_model) +
+                     "\",\"tags\":[\"agent-pocket\"],\"prompt\":[{\"text\":\"" +
                      JsonEscape(prompt) + "\"}]}";
   auto r = RunCommand(RpcCurl(ep, "CreateConversation", body, 10), cwd, 12000);
   if (r.exit_code == 0) {
@@ -389,6 +487,9 @@ ActionResult AntigravityEngine::CreateSession(const std::string& cwd,
       fs::create_directories(sess_dir, ec);
       std::ofstream af(sess_dir + "/" + res.session_id + ".active");
       af << "1\n";
+      if (!options.permission_mode.empty()) {
+        ApplySessionOptions(res.session_id, options);
+      }
       res.ok = true;
       res.reply_text = "已在 Antigravity 创建会话并启动执行（桌面侧边栏实时可见）";
       return res;
@@ -399,11 +500,36 @@ ActionResult AntigravityEngine::CreateSession(const std::string& cwd,
   return res;
 }
 
+ActionResult AntigravityEngine::ApplySessionOptions(const std::string& session_id,
+                                                    const SessionOptions& options) {
+  ActionResult res;
+  res.ok = true;
+  res.tool_id = Id();
+  res.session_id = session_id;
+  res.mode = "hook_live_permission";
+  if (!session_id.empty() && !options.permission_mode.empty()) {
+    std::string mode = options.permission_mode;
+    if (mode == "plan" || mode == "ask" || mode == "auto") {
+      std::string sess_dir = HomeDir() + "/.agent-pocket/agy-bridge/sessions";
+      std::error_code ec;
+      fs::create_directories(sess_dir, ec);
+      std::ofstream pf(sess_dir + "/" + session_id + ".permission", std::ios::trunc);
+      pf << mode << "\n";
+      if (mode != "auto") {
+        fs::remove(sess_dir + "/" + session_id + ".allow_session", ec);
+      }
+    }
+  }
+  res.reply_text = "已实时更新 Antigravity 会话权限";
+  return res;
+}
+
 ActionResult AntigravityEngine::SendMessage(const std::string& session_id,
                                             const std::string& /*cwd*/,
                                             const std::string& prompt,
                                             const std::string& /*mode_override*/,
-                                            const ToolProgressFn& /*on_progress*/) {
+                                            const ToolProgressFn& /*on_progress*/,
+                                            const SessionOptions& /*options*/) {
   ActionResult res;
   res.tool_id = Id();
   res.session_id = session_id;
@@ -508,23 +634,30 @@ ActionResult AntigravityEngine::DeleteSession(const std::string& session_id) {
   ActionResult res;
   res.tool_id = Id();
   res.session_id = session_id;
-  auto ep = ResolveEndpoint();
-  if (ep.ls_addr.empty() || ep.csrf.empty()) {
-    res.error_code = "TOOL_NOT_READY";
-    res.error_message = "未检测到 Antigravity 服务连接";
+  if (session_id.empty()) {
+    res.error_code = "INVALID_SESSION_ID";
+    res.error_message = "会话 ID 为空";
     return res;
   }
-  auto r = RunCommand(
-      RpcCurl(ep, "DeleteConversation", "{\"conversationId\":\"" + JsonEscape(session_id) + "\"}", 6),
-      "", 7000);
-  if (r.exit_code == 0 && r.stdout_text.find("\"code\":") == std::string::npos) {
+  auto ep = ResolveEndpoint();
+  std::string err;
+  auto st = TryRpcDeleteConversation(ep, session_id, &err);
+  if (st == RpcDeleteStatus::kDeleted) {
+    JsonlMirrorStore::RemovePendingDelete(Id(), session_id);
     res.ok = true;
     res.mode = "desktop_live";
     res.reply_text = "已删除 Antigravity 会话";
     return res;
   }
+  if (st == RpcDeleteStatus::kUnreachable) {
+    JsonlMirrorStore::EnqueuePendingDelete(Id(), session_id);
+    res.ok = true;
+    res.mode = "pending_delete";
+    res.reply_text = "Antigravity 桌面端未运行，已加入待删队列，打开后将自动同步删除";
+    return res;
+  }
   res.error_code = "DELETE_FAILED";
-  res.error_message = Trim(r.stdout_text + " " + r.stderr_text);
+  res.error_message = err;
   return res;
 }
 

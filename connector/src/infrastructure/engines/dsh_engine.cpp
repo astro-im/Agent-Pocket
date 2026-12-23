@@ -68,6 +68,9 @@ ToolCheckResult DshEngine::Check() {
   bool has_cli = IsExecutable(kDshCliPath);
   r.app_running = IsDesktopAppRunning();
   r.session_count = CountFilesMatching(dsh_dir + "/sessions", ".jsonl.zstd", 4);
+  r.permission_modes = {"auto"};
+  r.default_permission_mode = "auto";
+  r.supports_session_config = false;
 
   if (!has_cli && !r.app_running) {
     r.state = ToolState::kNotInstalled;
@@ -269,7 +272,8 @@ ActionResult DshEngine::CreateSession(const std::string& cwd,
                                       const std::string& prompt,
                                       const std::string& /*title*/,
                                       const std::string& /*project_id*/,
-                                      const ToolProgressFn& /*on_progress*/) {
+                                      const ToolProgressFn& /*on_progress*/,
+                                      const SessionOptions& /*options*/) {
   ActionResult res;
   res.tool_id = Id();
   auto bridge = ProbeDshDesktopBridge();
@@ -322,7 +326,8 @@ ActionResult DshEngine::SendMessage(const std::string& session_id,
                                     const std::string& cwd,
                                     const std::string& prompt,
                                     const std::string& /*mode_override*/,
-                                    const ToolProgressFn& /*on_progress*/) {
+                                    const ToolProgressFn& /*on_progress*/,
+                                    const SessionOptions& /*options*/) {
   ActionResult res;
   res.tool_id = Id();
   res.session_id = session_id;

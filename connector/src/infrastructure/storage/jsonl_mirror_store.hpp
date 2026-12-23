@@ -22,6 +22,7 @@ class JsonlMirrorStore {
   static int64_t NowMs();
   static std::string TruncateUtf8Safe(const std::string& s, size_t max_bytes);
   static std::string MirrorDir(const std::string& tool_id);
+  static std::string TrashDir(const std::string& tool_id);
   static std::string SanitizeKey(const std::string& sid);
 
   static MirrorMeta ReadMeta(const std::string& tool_id, const std::string& session_id);
@@ -34,6 +35,11 @@ class JsonlMirrorStore {
                          const std::string& user_text,
                          const std::string& assistant_text);
   static ActionResult SoftDelete(const std::string& tool_id, const std::string& session_id);
+
+  // Persistent pending-delete queue for desktop-RPC engines when the desktop app is offline.
+  static void EnqueuePendingDelete(const std::string& tool_id, const std::string& session_id);
+  static std::vector<std::string> ListPendingDeletes(const std::string& tool_id);
+  static void RemovePendingDelete(const std::string& tool_id, const std::string& session_id);
 
   // Shared TSV / stream-json parsing helpers for engine adapters.
   static std::vector<ProjectSummary> ParseProjectTsv(const std::string& tool_id,

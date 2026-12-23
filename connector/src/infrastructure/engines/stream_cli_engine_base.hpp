@@ -17,13 +17,15 @@ class StreamCliEngineBase : public IAgentEngine {
                              const std::string& prompt,
                              const std::string& title,
                              const std::string& project_id,
-                             const ToolProgressFn& on_progress) override;
+                             const ToolProgressFn& on_progress,
+                             const SessionOptions& options = {}) override;
 
   ActionResult SendMessage(const std::string& session_id,
                            const std::string& cwd,
                            const std::string& prompt,
                            const std::string& mode_override,
-                           const ToolProgressFn& on_progress) override;
+                           const ToolProgressFn& on_progress,
+                           const SessionOptions& options = {}) override;
 
   ActionResult DeleteSession(const std::string& session_id) override;
 
@@ -37,7 +39,8 @@ class StreamCliEngineBase : public IAgentEngine {
   virtual std::string LoginHint() const = 0;
   virtual std::string BuildTurnCommand(const std::string& resume_sid,
                                        const std::string& effective_cwd,
-                                       const std::string& prompt) const = 0;
+                                       const std::string& prompt,
+                                       const SessionOptions& options) const = 0;
   virtual bool IsAuthErrorOutput(const std::string& combined_output) const = 0;
 
   // Handoff & pre-turn recovery policy hooks.
@@ -66,6 +69,7 @@ class StreamCliEngineBase : public IAgentEngine {
                               const std::string& resume_sid,
                               const std::string& effective_cwd,
                               const std::string& actual_prompt,
+                              const SessionOptions& options,
                               const ToolProgressFn& on_progress) const;
 
   std::string BuildHandoffPrompt(const std::string& session_id, const std::string& prompt);

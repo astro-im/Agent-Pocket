@@ -28,6 +28,10 @@ std::string JsonlMirrorStore::MirrorDir(const std::string& tool_id) {
   return HomeDir() + "/.agent-pocket/" + tool_id + "-sessions";
 }
 
+std::string JsonlMirrorStore::TrashDir(const std::string& tool_id) {
+  return HomeDir() + "/.agent-pocket/trash/" + tool_id;
+}
+
 std::string JsonlMirrorStore::SanitizeKey(const std::string& sid) {
   std::string out;
   out.reserve(sid.size());
@@ -80,8 +84,7 @@ void JsonlMirrorStore::AppendTurn(const std::string& tool_id,
   MirrorMeta prev = ReadMeta(tool_id, session_id);
   std::string final_cli_sid = cli_sid.empty() ? prev.cli_sid : cli_sid;
   std::string final_cwd = cwd.empty() ? prev.cwd : cwd;
-  std::string final_title =
-      !title.empty() ? title : (!prev.title.empty() ? prev.title : TruncateUtf8Safe(user_text, 48));
+  std::string final_title = !title.empty() ? title : prev.title;
   bool final_handoff = is_handoff || prev.is_handoff;
 
   std::ofstream out(path, std::ios::app);
@@ -107,7 +110,7 @@ ActionResult JsonlMirrorStore::SoftDelete(const std::string& tool_id,
   ActionResult res;
   res.tool_id = tool_id;
   res.session_id = session_id;
-  std::string trash_dir = HomeDir() + "/.agent-pocket/trash/" + tool_id;
+  std::string trash_dir = TrashDir(tool_id);
   std::error_code ec;
   fs::create_directories(trash_dir, ec);
 
@@ -123,6 +126,51 @@ ActionResult JsonlMirrorStore::SoftDelete(const std::string& tool_id,
   res.mode = "soft_delete";
   res.reply_text = "已从手机会话列表移除（本机原始会话保留）";
   return res;
+}
+
+void JsonlMirrorStore::EnqueuePendingDelete(const std::string& tool_id,
+                                            const std::string& session_id) {
+  if (tool_id.empty() || session_id.empty()) return;
+  std::string trash_dir = TrashDir(tool_id);
+  std::error_code ec;
+  fs::create_directories(trash_dir, ec);
+  std::string path = trash_dir + "/" + SanitizeKey(session_id) + ".pending_delete";
+  std::ofstream out(path, std::ios::trunc);
+  if (out.is_open()) {
+    out << session_id << "\n" << NowMs() << "\n";
+  }
+}
+
+std::vector<std::string> JsonlMirrorStore::ListPendingDeletes(const std::string& tool_id) {
+  std::vector<std::string> out;
+  if (tool_id.empty()) return out;
+  std::string trash_dir = TrashDir(tool_id);
+  if (!PathExists(trash_dir)) return out;
+  std::error_code ec;
+  const std::string suffix = ".pending_delete";
+  for (const auto& entry : fs::directory_iterator(trash_dir, ec)) {
+    if (!entry.is_regular_file(ec)) continue;
+    std::string fn = entry.path().filename().string();
+    if (fn.size() <= suffix.size() ||
+        fn.compare(fn.size() - suffix.size(), suffix.size(), suffix) != 0) {
+      continue;
+    }
+    std::string sid;
+    std::ifstream in(entry.path());
+    if (in.is_open()) std::getline(in, sid);
+    sid = Trim(sid);
+    if (sid.empty()) sid = fn.substr(0, fn.size() - suffix.size());
+    if (!sid.empty()) out.push_back(std::move(sid));
+  }
+  return out;
+}
+
+void JsonlMirrorStore::RemovePendingDelete(const std::string& tool_id,
+                                           const std::string& session_id) {
+  if (tool_id.empty() || session_id.empty()) return;
+  std::error_code ec;
+  std::string path = TrashDir(tool_id) + "/" + SanitizeKey(session_id) + ".pending_delete";
+  fs::remove(path, ec);
 }
 
 std::vector<ProjectSummary> JsonlMirrorStore::ParseProjectTsv(const std::string& tool_id,

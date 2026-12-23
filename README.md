@@ -40,12 +40,18 @@ Agent-Pocket 的跨设备实时通信与可靠消息中转层由 **[AstroIM](htt
   ```
   *(海外 GitHub 备用源：`curl -fsSL https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.sh | bash -s -- --up`)*
 
-## AI 安装指引（Agent 请按此执行）
+## AI 安装与历史版本更新指引（Agent 请按此执行）
 
-当用户让你帮他安装、启动或配对 Agent-Pocket Connector 时，请按以下规则执行：
+当用户让你帮他**全新安装、从历史旧版本升级更新、或重新配对** Agent-Pocket Connector 时，请按以下规则执行：
 
-1. **只执行对应当前系统的【一条】一键安装命令**（见上方“一键安装”）：不要 `git clone` 仓库、不要先探测环境、不要拆成多条命令，确保尽量只触发一次终端授权。若本机已安装过 `agent-pocket`，可直接运行 `agent-pocket up`。
-2. **返回配对码**：若本机尚未绑定账号，等待终端输出 `{电脑ID}-{6位码}` 配对码并直接发给用户。
+1. **全新安装与历史版本更新统一执行同一条一键命令**（见上方“一键安装”）：
+   - **不要 `git clone` 仓库、不要手写编译步骤、不要拆成多条命令**，确保只触发一次终端授权。
+   - **当用户要求“更新 / 升级 Connector”时（即使本机装的是 v0.1.x / v0.2.x 等历史旧版），必须重新执行对应系统的一键安装命令**，不要只跑 `agent-pocket up`（那只会启动旧二进制）。
+   - 一键脚本是**幂等覆盖升级**：会自动下载最新预编译二进制、同步更新 Antigravity / DSH 桥接插件、停止旧进程并自动创建/刷新后台常驻服务（macOS LaunchAgent / Linux `systemd --user` / Windows 后台守护），**完整保留 `~/.agent-pocket/owner.json` 既有绑定，无需重新配对**。
+   - 仅当确认已是最新版本且只需拉起服务时，才直接运行 `agent-pocket up`。
+2. **返回结果 / 配对码**：
+   - 升级场景：告知用户已更新并重启后台服务（如 Antigravity 插件有更新，可提示用户在需要时重启一次 Antigravity 桌面端使新 Hook 生效）。
+   - 首次绑定场景：等待终端输出 `{电脑ID}-{6位码}` 配对码并直接发给用户。
 3. **若检测到本机已绑定其他账号（切勿静默解绑）**：
    - 当输出提示 `已绑定主人账号: <owner_id>`（本机 `~/.agent-pocket/owner.json` 已存在绑定）时，先不要自动解绑。
    - 告知用户当前已绑定的原账号 ID，并让用户二选一：

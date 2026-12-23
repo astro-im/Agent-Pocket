@@ -106,7 +106,8 @@ ActionResult PocketEngine::CreateSession(const std::string& cwd,
                                          const std::string& prompt,
                                          const std::string& title,
                                          const std::string& /*project_id*/,
-                                         const ToolProgressFn& /*on_progress*/) {
+                                         const ToolProgressFn& /*on_progress*/,
+                                         const SessionOptions& options) {
   ActionResult res;
   res.tool_id = Id();
   res.mode = "managed_cli";
@@ -116,8 +117,9 @@ ActionResult PocketEngine::CreateSession(const std::string& cwd,
     res.error_message = "未找到 codex CLI 作为托管线程执行后端";
     return res;
   }
+  std::string model = options.model.empty() ? CodexEngine::DetectCodexModel() : options.model;
   auto r = RunCommand(cmd_bin + " exec --skip-git-repo-check --json -m " +
-                          ShellQuote(CodexEngine::DetectCodexModel()) + " " + ShellQuote(prompt),
+                          ShellQuote(model) + " " + ShellQuote(prompt),
                       cwd, 90000);
   std::string tid = ExtractJsonStringField(r.stdout_text, "thread_id");
   std::string reply;
@@ -157,7 +159,8 @@ ActionResult PocketEngine::SendMessage(const std::string& session_id,
                                        const std::string& cwd,
                                        const std::string& prompt,
                                        const std::string& /*mode_override*/,
-                                       const ToolProgressFn& /*on_progress*/) {
+                                       const ToolProgressFn& /*on_progress*/,
+                                       const SessionOptions& options) {
   ActionResult res;
   res.tool_id = Id();
   res.session_id = session_id;

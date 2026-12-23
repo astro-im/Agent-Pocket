@@ -290,6 +290,13 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
             ],
           ),
           actions: [
+            Center(
+              child: _SessionPermissionBadge(
+                ctrl: widget.ctrl,
+                session: s,
+                p: p,
+              ),
+            ),
             if (s.runtimeSessionId.isNotEmpty)
               IconButton(
                 tooltip: '重新拉取记录',

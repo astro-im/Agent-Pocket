@@ -14,7 +14,7 @@
 namespace fs = std::filesystem;
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.0"
+#define AGENT_POCKET_VERSION "0.3.1"
 #endif
 #ifndef AGENT_POCKET_GIT_SHA
 #define AGENT_POCKET_GIT_SHA "dev"
@@ -57,7 +57,7 @@ std::string HostName() {
 }
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.0"
+#define AGENT_POCKET_VERSION "0.3.1"
 #endif
 #ifndef AGENT_POCKET_GIT_SHA
 #define AGENT_POCKET_GIT_SHA "dev"
@@ -172,7 +172,22 @@ std::string BuildToolsJsonFrom(const std::vector<ToolCheckResult>& results) {
        << "\"mode\":\"" << JsonEscape(t.mode) << "\","
        << "\"session_count\":" << t.session_count << ","
        << "\"detail\":\"" << JsonEscape(t.detail) << "\","
-       << "\"fix_hint\":\"" << JsonEscape(t.fix_hint) << "\"}";
+       << "\"fix_hint\":\"" << JsonEscape(t.fix_hint) << "\","
+       << "\"default_model\":\"" << JsonEscape(t.default_model) << "\","
+       << "\"models\":[";
+    for (size_t j = 0; j < t.models.size(); ++j) {
+      if (j > 0) os << ",";
+      os << "\"" << JsonEscape(t.models[j]) << "\"";
+    }
+    os << "],\"default_permission_mode\":\"" << JsonEscape(t.default_permission_mode) << "\","
+       << "\"permission_modes\":[";
+    for (size_t j = 0; j < t.permission_modes.size(); ++j) {
+      if (j > 0) os << ",";
+      os << "\"" << JsonEscape(t.permission_modes[j]) << "\"";
+    }
+    os << "],\"supports_session_config\":" << (t.supports_session_config ? "true" : "false")
+       << ",\"supports_model_switch_in_session\":"
+       << (t.supports_model_switch_in_session ? "true" : "false") << "}";
   }
   os << "]";
   return os.str();
@@ -290,6 +305,7 @@ std::string BuildSessionsJson(const std::vector<ProjectSummary>& projects) {
     }
     std::string custom_title = GetCustomSessionTitle(s.tool_id, s.session_id);
     std::string eff_title = custom_title.empty() ? s.title : custom_title;
+    SessionOptions opts = GetToolSessionOptions(s.tool_id, s.session_id);
     std::ostringstream item;
     if (emitted > 0) item << ",";
     item << "{\"tool_id\":\"" << JsonEscape(s.tool_id) << "\","
@@ -298,7 +314,14 @@ std::string BuildSessionsJson(const std::vector<ProjectSummary>& projects) {
          << "\"project_name\":\"" << JsonEscape(proj_name) << "\","
          << "\"project_path\":\"" << JsonEscape(proj_path) << "\","
          << "\"updated_at\":\"" << JsonEscape(s.updated_at) << "\","
-         << "\"status\":\"" << JsonEscape(s.status) << "\"}";
+         << "\"status\":\"" << JsonEscape(s.status) << "\"";
+    if (!opts.model.empty()) {
+      item << ",\"model\":\"" << JsonEscape(opts.model) << "\"";
+    }
+    if (!opts.permission_mode.empty()) {
+      item << ",\"permission_mode\":\"" << JsonEscape(opts.permission_mode) << "\"";
+    }
+    item << "}";
     std::string chunk = item.str();
     if (out.size() + chunk.size() + 1 > kMaxSessionsJsonBytes) {
       break;

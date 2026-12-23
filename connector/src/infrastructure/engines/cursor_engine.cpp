@@ -8,6 +8,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
+#include <sstream>
 
 namespace fs = std::filesystem;
 
@@ -141,6 +143,32 @@ ToolCheckResult CursorEngine::Check() {
   }
   if (IsCursorLoggedIn(agent_bin)) {
     r.state = ToolState::kReady;
+    r.default_model = "auto";
+    r.permission_modes = {"auto", "plan"};
+    r.default_permission_mode = "auto";
+    r.supports_session_config = true;
+    r.supports_model_switch_in_session = true;
+    static std::mutex models_mu;
+    static std::vector<std::string> cached_models;
+    {
+      std::lock_guard<std::mutex> lk(models_mu);
+      if (cached_models.empty()) {
+        auto mr = RunCommand(ShellQuote(agent_bin) + " --list-models 2>/dev/null", "", 5000);
+        std::istringstream iss(mr.stdout_text);
+        std::string line;
+        while (std::getline(iss, line) && cached_models.size() < 12) {
+          std::string t = Trim(line);
+          size_t sep = t.find(" - ");
+          if (sep == std::string::npos || sep == 0) continue;
+          std::string id = Trim(t.substr(0, sep));
+          if (!id.empty() && id.find(' ') == std::string::npos) {
+            cached_models.push_back(id);
+          }
+        }
+        if (cached_models.empty()) cached_models = {"auto"};
+      }
+      r.models = cached_models;
+    }
     r.detail = r.app_running
                    ? "Grok Build 桌面端与 CLI 均在线（支持 stream-json 续跑与 IDE 历史摘要接力）"
                    : "Grok Build CLI 已就绪（无头模式可随时派活；桌面端当前未启动）";
@@ -365,7 +393,8 @@ ActionResult CursorEngine::CreateSession(const std::string& cwd,
                                          const std::string& prompt,
                                          const std::string& /*title*/,
                                          const std::string& /*project_id*/,
-                                         const ToolProgressFn& on_progress) {
+                                         const ToolProgressFn& on_progress,
+                                         const SessionOptions& options) {
   ActionResult res;
   res.tool_id = Id();
   res.mode = "summary_handoff";
@@ -396,14 +425,15 @@ ActionResult CursorEngine::CreateSession(const std::string& cwd,
     res.error_message = Trim(cr.stderr_text);
     return res;
   }
-  return SendMessage(res.session_id, effective_cwd, prompt, "", on_progress);
+  return SendMessage(res.session_id, effective_cwd, prompt, "", on_progress, options);
 }
 
 ActionResult CursorEngine::SendMessage(const std::string& session_id,
                                        const std::string& cwd,
                                        const std::string& prompt,
                                        const std::string& /*mode_override*/,
-                                       const ToolProgressFn& on_progress) {
+                                       const ToolProgressFn& on_progress,
+                                       const SessionOptions& options) {
   ActionResult res;
   res.tool_id = Id();
   res.session_id = session_id;
@@ -423,6 +453,14 @@ ActionResult CursorEngine::SendMessage(const std::string& session_id,
   }
   std::string effective_cwd = JsonlMirrorStore::ResolveWorkspaceDir(cwd);
   std::string cmd = ShellQuote(agent_bin) + " -p --trust";
+  if (options.permission_mode == "plan") {
+    cmd += " --mode plan";
+  } else {
+    cmd += " --force";
+  }
+  if (!options.model.empty() && options.model != "auto") {
+    cmd += " --model " + ShellQuote(options.model);
+  }
   if (!session_id.empty()) cmd += " --resume " + ShellQuote(session_id);
   if (!effective_cwd.empty()) cmd += " --workspace " + ShellQuote(effective_cwd);
   cmd += " --output-format stream-json " + ShellQuote(prompt);

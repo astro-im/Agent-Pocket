@@ -63,23 +63,24 @@ class _SessionsTabState extends State<_SessionsTab> {
     final ctrl = widget.ctrl;
     final p = widget.p;
     final l = ctrl.l10n;
-    final machineSessions = ctrl.sessionsForSelectedMachine;
+    final contextSessions = ctrl.sessionsForSelectedContext;
+    final activeProject = ctrl.activeProjectFilterGroup;
     final visibleTools = ctrl.tools
-        .where((t) => !t.isNotInstalled || machineSessions.any((s) => s.toolId == t.id))
+        .where((t) => !t.isNotInstalled || contextSessions.any((s) => s.toolId == t.id))
         .toList();
     final activeTool = (_selectedTool != 'all' && !visibleTools.any((t) => t.id == _selectedTool))
         ? 'all'
         : _selectedTool;
     final filtered = activeTool == 'all'
-        ? machineSessions
-        : machineSessions.where((s) => s.toolId == activeTool).toList();
+        ? contextSessions
+        : contextSessions.where((s) => s.toolId == activeTool).toList();
 
     final needList = filtered.where((s) => s.hasUnansweredQuestion).toList();
     final runningList = filtered.where((s) => !s.hasUnansweredQuestion && s.running).toList();
     final recentList = filtered.where((s) => !s.hasUnansweredQuestion && !s.running).toList();
 
-    final totalNeedCount = machineSessions.where((s) => s.hasUnansweredQuestion).length;
-    final totalRunningCount = machineSessions.where((s) => !s.hasUnansweredQuestion && s.running).length;
+    final totalNeedCount = contextSessions.where((s) => s.hasUnansweredQuestion).length;
+    final totalRunningCount = contextSessions.where((s) => !s.hasUnansweredQuestion && s.running).length;
     final readyToolsCount = ctrl.tools.where((t) => t.state == 'ready').length;
 
     return Column(
@@ -94,7 +95,7 @@ class _SessionsTabState extends State<_SessionsTab> {
               _ToolAvatarPill(
                 toolId: 'all',
                 label: l.t('全部', 'All'),
-                sessionCount: machineSessions.length,
+                sessionCount: contextSessions.length,
                 runningCount: totalRunningCount,
                 needCount: totalNeedCount,
                 status: totalNeedCount > 0
@@ -111,8 +112,10 @@ class _SessionsTabState extends State<_SessionsTab> {
               ),
               ...visibleTools.map((t) {
                 final ok = t.state == 'ready';
-                final toolSessions = machineSessions.where((s) => s.toolId == t.id).toList();
-                final count = toolSessions.isNotEmpty ? toolSessions.length : t.sessionCount;
+                final toolSessions = contextSessions.where((s) => s.toolId == t.id).toList();
+                final count = activeProject != null
+                    ? toolSessions.length
+                    : (toolSessions.isNotEmpty ? toolSessions.length : t.sessionCount);
                 final toolNeed = toolSessions.where((s) => s.hasUnansweredQuestion).length;
                 final toolRunning = toolSessions.where((s) => !s.hasUnansweredQuestion && s.running).length;
                 final _ToolStatusKind statusKind;
@@ -157,6 +160,17 @@ class _SessionsTabState extends State<_SessionsTab> {
           ),
         ),
 
+        // Active project filter pill (shown only when a specific project is selected)
+        if (activeProject != null)
+          _ActiveProjectBanner(
+            group: activeProject,
+            visibleCount: filtered.length,
+            p: p,
+            l: l,
+            onSwitch: () => Scaffold.maybeOf(context)?.openDrawer(),
+            onClear: () => ctrl.setProjectFilter(ProjectFilterGroup.allKey),
+          ),
+
         // Inline status/setup banner when the selected tool is not ready (not_running / needs_setup / not_installed)
         if (activeTool != 'all' &&
             ctrl.tools.any((t) => t.id == activeTool && t.state != 'ready'))
@@ -195,10 +209,30 @@ class _SessionsTabState extends State<_SessionsTab> {
                       const SizedBox(height: 6),
                       Center(
                         child: Text(
-                          l.t('点右上角 + 开一个新会话，或下拉刷新同步电脑记录', 'Tap + to start a session, or pull down to sync'),
+                          activeProject != null
+                              ? l.t('当前筛选条件下没有会话', 'No sessions match this filter')
+                              : l.t('点右上角 + 开一个新会话，或下拉刷新同步电脑记录', 'Tap + to start a session, or pull down to sync'),
                           style: TextStyle(fontSize: 13, color: p.text3),
                         ),
                       ),
+                      if (activeProject != null) ...[
+                        const SizedBox(height: 14),
+                        Center(
+                          child: OutlinedButton.icon(
+                            onPressed: () {
+                              setState(() => _selectedTool = 'all');
+                              ctrl.setProjectFilter(ProjectFilterGroup.allKey);
+                            },
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: p.accent,
+                              side: BorderSide(color: p.accent.withValues(alpha: 0.45)),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            icon: const Icon(Icons.layers_outlined, size: 16),
+                            label: Text(l.t('查看全部项目', 'Show All Projects')),
+                          ),
+                        ),
+                      ],
                     ],
                   )
                 : ListView(

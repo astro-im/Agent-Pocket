@@ -424,6 +424,7 @@ extension PocketAuthPairingExtension on PocketController {
     relayReady = false;
     sdkAvailability = SdkAvailability.offline;
     selectedMachineFilter = 'all';
+    selectedProjectFilter = ProjectFilterGroup.allKey;
     machines.clear();
     pairedNodeUid = null;
     pairedHostName = null;
@@ -532,6 +533,44 @@ extension PocketAuthPairingExtension on PocketController {
       return await completer.future.timeout(const Duration(seconds: 10));
     } finally {
       _fsPending.remove(reqId);
+    }
+  }
+
+  Future<RemoteFileContent> readRemoteFile({
+    required String path,
+    String cwd = '',
+    String? machineUid,
+  }) async {
+    final targetUid =
+        (machineUid != null && machineUid.isNotEmpty) ? machineUid : pairedNodeUid;
+    if (targetUid == null || targetUid.isEmpty) {
+      return RemoteFileContent(ok: false, path: path, name: '', error: l10n.t('未连接电脑', 'Computer not connected'));
+    }
+    final reqId = 'fsr_${DateTime.now().millisecondsSinceEpoch}';
+    final completer = Completer<RemoteFileContent>();
+    _fileReadPending[reqId] = completer;
+    await _sdk.sendCustom(
+      toUid: targetUid,
+      envelope: {
+        'v': 1,
+        'kind': 'fs.read',
+        'id': reqId,
+        'path': path,
+        if (cwd.isNotEmpty) 'cwd': cwd,
+      },
+      needPersist: false,
+    );
+    try {
+      return await completer.future.timeout(const Duration(seconds: 12));
+    } on TimeoutException {
+      return RemoteFileContent(
+        ok: false,
+        path: path,
+        name: '',
+        error: l10n.t('读取超时，请确认电脑在线', 'Timed out reading file; check computer connection'),
+      );
+    } finally {
+      _fileReadPending.remove(reqId);
     }
   }
 
@@ -668,6 +707,7 @@ extension PocketAuthPairingExtension on PocketController {
     }
     if (selectedMachineFilter == uid) {
       selectedMachineFilter = 'all';
+    selectedProjectFilter = ProjectFilterGroup.allKey;
     }
 
     var switchedToNext = false;
@@ -675,6 +715,7 @@ extension PocketAuthPairingExtension on PocketController {
       pairedNodeUid = null;
       pairedHostName = null;
       selectedMachineFilter = 'all';
+    selectedProjectFilter = ProjectFilterGroup.allKey;
       tools = [];
       projects = [];
       sessions.clear();

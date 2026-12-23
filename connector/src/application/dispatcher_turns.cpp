@@ -29,6 +29,9 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
     std::string project_id = ExtractJsonStringField(ev.custom_data, "project_id");
     std::string prompt = ExtractJsonStringField(ev.custom_data, "prompt");
     std::string title = ExtractJsonStringField(ev.custom_data, "title");
+    SessionOptions options;
+    options.model = ExtractJsonStringField(ev.custom_data, "model");
+    options.permission_mode = ExtractJsonStringField(ev.custom_data, "permission_mode");
     std::string to_uid = owner_user_id_;
     auto send_fn = send_fn_;
 
@@ -43,7 +46,7 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
       send_fn({to_uid, os.str(), need_persist, need_push});
     };
 
-    std::thread([this, client_sid, tool, cwd, project_id, prompt, title, emit]() {
+    std::thread([this, client_sid, tool, cwd, project_id, prompt, title, options, emit]() {
       ToolProgressFn on_progress = nullptr;
       const bool is_streaming_cli = IsStreamingCliTool(tool);
       if (is_streaming_cli) {
@@ -68,7 +71,7 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
                false, false);
         };
       }
-      auto res = CreateToolSession(tool, cwd, prompt, title, project_id, on_progress);
+      auto res = CreateToolSession(tool, cwd, prompt, title, project_id, on_progress, options);
       if (!res.ok) {
         emit("error",
              "{\"session_id\":\"" + JsonEscape(client_sid) +
@@ -205,6 +208,9 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
     std::string cwd = ExtractJsonStringField(ev.custom_data, "cwd");
     std::string prompt = ExtractJsonStringField(ev.custom_data, "prompt");
     std::string mode = ExtractJsonStringField(ev.custom_data, "mode");
+    SessionOptions options;
+    options.model = ExtractJsonStringField(ev.custom_data, "model");
+    options.permission_mode = ExtractJsonStringField(ev.custom_data, "permission_mode");
     std::string to_uid = owner_user_id_;
     auto send_fn = send_fn_;
     MarkPhoneActivity(tool, sid);
@@ -220,7 +226,7 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
       send_fn({to_uid, os.str(), need_persist, need_push});
     };
 
-    std::thread([this, client_sid, tool, sid, cwd, prompt, mode, emit]() {
+    std::thread([this, client_sid, tool, sid, cwd, prompt, mode, options, emit]() {
       // Snapshot previous messages before sending so we detect the new turn's reply.
       std::string prev_assistant;
       size_t prev_assistant_count = 0;
@@ -268,7 +274,7 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
         };
       }
 
-      auto res = SendToolMessage(tool, sid, cwd, prompt, mode, on_progress);
+      auto res = SendToolMessage(tool, sid, cwd, prompt, mode, on_progress, options);
       if (!res.ok) {
         emit("error",
              "{\"session_id\":\"" + JsonEscape(client_sid) +

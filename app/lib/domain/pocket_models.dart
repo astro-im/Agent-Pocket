@@ -70,6 +70,12 @@ class ToolBadge {
   final int sessionCount;
   final String detail;
   final String fixHint;
+  final List<String> models;
+  final String defaultModel;
+  final List<String> permissionModes;
+  final String defaultPermissionMode;
+  final bool supportsSessionConfig;
+  final bool supportsModelSwitchInSession;
 
   ToolBadge({
     required this.id,
@@ -80,6 +86,12 @@ class ToolBadge {
     required this.sessionCount,
     required this.detail,
     required this.fixHint,
+    this.models = const [],
+    this.defaultModel = '',
+    this.permissionModes = const [],
+    this.defaultPermissionMode = '',
+    this.supportsSessionConfig = false,
+    this.supportsModelSwitchInSession = false,
   });
 
   bool get isReady => state == 'ready';
@@ -95,11 +107,19 @@ class ToolBadge {
         'session_count': sessionCount,
         'detail': detail,
         'fix_hint': fixHint,
+        if (models.isNotEmpty) 'models': models,
+        if (defaultModel.isNotEmpty) 'default_model': defaultModel,
+        if (permissionModes.isNotEmpty) 'permission_modes': permissionModes,
+        if (defaultPermissionMode.isNotEmpty) 'default_permission_mode': defaultPermissionMode,
+        if (supportsSessionConfig) 'supports_session_config': true,
+        if (supportsModelSwitchInSession) 'supports_model_switch_in_session': true,
       };
 
   factory ToolBadge.fromJson(Map<String, dynamic> j) {
     final state = (j['state'] ?? '').toString();
     final rawRunning = j['app_running'];
+    final rawModels = j['models'];
+    final rawPerms = j['permission_modes'];
     return ToolBadge(
       id: (j['id'] ?? '').toString(),
       name: (j['name'] ?? '').toString(),
@@ -109,6 +129,12 @@ class ToolBadge {
       sessionCount: (j['session_count'] as num?)?.toInt() ?? 0,
       detail: (j['detail'] ?? '').toString(),
       fixHint: (j['fix_hint'] ?? '').toString(),
+      models: rawModels is List ? rawModels.map((e) => e.toString()).where((e) => e.isNotEmpty).toList() : const [],
+      defaultModel: (j['default_model'] ?? '').toString(),
+      permissionModes: rawPerms is List ? rawPerms.map((e) => e.toString()).where((e) => e.isNotEmpty).toList() : const [],
+      defaultPermissionMode: (j['default_permission_mode'] ?? '').toString(),
+      supportsSessionConfig: j['supports_session_config'] == true,
+      supportsModelSwitchInSession: j['supports_model_switch_in_session'] == true,
     );
   }
 }
@@ -134,6 +160,28 @@ class RemoteDirListing {
     required this.path,
     required this.parent,
     required this.dirs,
+  });
+}
+
+class RemoteFileContent {
+  final bool ok;
+  final String path;
+  final String name;
+  final int sizeBytes;
+  final bool truncated;
+  final bool isBinary;
+  final String content;
+  final String error;
+
+  const RemoteFileContent({
+    required this.ok,
+    required this.path,
+    required this.name,
+    this.sizeBytes = 0,
+    this.truncated = false,
+    this.isBinary = false,
+    this.content = '',
+    this.error = '',
   });
 }
 
@@ -163,6 +211,52 @@ class ProjectItem {
         name: (j['name'] ?? '').toString(),
         path: (j['path'] ?? '').toString(),
       );
+}
+
+class ProjectFilterGroup {
+  static const String allKey = 'all';
+  static const String unassignedKey = '__unassigned__';
+
+  final String key;
+  final String name;
+  final String path;
+  final int sessionCount;
+  final int needCount;
+  final int runningCount;
+  final bool isUnassigned;
+
+  const ProjectFilterGroup({
+    required this.key,
+    required this.name,
+    required this.path,
+    required this.sessionCount,
+    required this.needCount,
+    required this.runningCount,
+    this.isUnassigned = false,
+  });
+
+  static String normalizePath(String raw) {
+    var s = raw.trim();
+    if (s.isEmpty || s == 'outside-of-project') return '';
+    while (s.length > 1 && (s.endsWith('/') || s.endsWith(r'\'))) {
+      s = s.substring(0, s.length - 1);
+    }
+    return s;
+  }
+
+  static String shortPath(String raw) {
+    final normalized = normalizePath(raw);
+    if (normalized.isEmpty) return '';
+    final macMatch = RegExp(r'^/Users/[^/]+').firstMatch(normalized);
+    if (macMatch != null) {
+      return '~${normalized.substring(macMatch.end)}';
+    }
+    final linuxMatch = RegExp(r'^/home/[^/]+').firstMatch(normalized);
+    if (linuxMatch != null) {
+      return '~${normalized.substring(linuxMatch.end)}';
+    }
+    return normalized;
+  }
 }
 
 enum PairState { idle, connecting, timeout, failed }
@@ -342,6 +436,8 @@ class PocketSession {
   int unreadCount;
   String lastPreview;
   bool needsAttention;
+  String model;
+  String permissionMode;
 
   PocketSession({
     required this.localId,
@@ -359,6 +455,8 @@ class PocketSession {
     this.unreadCount = 0,
     this.lastPreview = '',
     this.needsAttention = false,
+    this.model = '',
+    this.permissionMode = '',
   }) : messages = messages ?? [];
 
   bool get hasPendingApproval =>
@@ -368,6 +466,37 @@ class PocketSession {
       needsAttention ||
       hasPendingApproval ||
       messages.any((m) => m.kind == MessageKind.question && m.selectedOption == null);
+
+  String get normalizedProjectPath => ProjectFilterGroup.normalizePath(cwd);
+
+  String get effectiveProjectName {
+    final rawName = projectName.trim();
+    if (rawName.isNotEmpty &&
+        rawName != toolId &&
+        rawName != '未归属项目' &&
+        rawName != 'outside-of-project') {
+      return rawName;
+    }
+    final normPath = normalizedProjectPath;
+    if (normPath.isNotEmpty) {
+      final segments = normPath.split(RegExp(r'[/\\]')).where((e) => e.isNotEmpty);
+      if (segments.isNotEmpty) {
+        final last = segments.last;
+        if (last != toolId) return last;
+      }
+    }
+    return '';
+  }
+
+  String get projectGroupKey {
+    final normPath = normalizedProjectPath;
+    if (normPath.isNotEmpty) return normPath;
+    final name = effectiveProjectName;
+    if (name.isNotEmpty) return 'name:$name';
+    return ProjectFilterGroup.unassignedKey;
+  }
+
+  bool get hasProject => projectGroupKey != ProjectFilterGroup.unassignedKey;
 
   Map<String, dynamic> toJson({int maxMessages = 120}) {
     final slice = messages.length > maxMessages
@@ -386,6 +515,8 @@ class PocketSession {
       if (unreadCount > 0) 'unread_count': unreadCount,
       if (lastPreview.isNotEmpty) 'last_preview': lastPreview,
       if (needsAttention) 'needs_attention': true,
+      if (model.isNotEmpty) 'model': model,
+      if (permissionMode.isNotEmpty) 'permission_mode': permissionMode,
       if (slice.isNotEmpty) 'messages': slice.map((m) => m.toJson()).toList(),
     };
   }
@@ -418,6 +549,8 @@ class PocketSession {
       unreadCount: (j['unread_count'] as num?)?.toInt() ?? 0,
       lastPreview: (j['last_preview'] ?? '').toString(),
       needsAttention: j['needs_attention'] == true,
+      model: (j['model'] ?? '').toString(),
+      permissionMode: (j['permission_mode'] ?? '').toString(),
     );
   }
 }

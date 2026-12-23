@@ -18,6 +18,11 @@ part 'presentation/pages/auth_page.dart';
 part 'presentation/pages/connect_page.dart';
 part 'presentation/pages/home_shell.dart';
 part 'presentation/pages/home_shell_sheets.dart';
+part 'presentation/widgets/project_drawer.dart';
+part 'presentation/widgets/model_picker_sheet.dart';
+part 'presentation/widgets/session_config_picker.dart';
+part 'presentation/widgets/session_config_sheet.dart';
+part 'presentation/widgets/remote_file_viewer.dart';
 part 'presentation/widgets/workspace_pickers.dart';
 part 'presentation/pages/sessions_tab.dart';
 part 'presentation/widgets/session_card.dart';
@@ -44,11 +49,11 @@ const String _kInstallCliUnix =
 const String _kInstallCliWindows =
     'irm https://agent-pocket-9h6wm4-public-bj.oss-cn-beijing.aliyuncs.com/releases/install.ps1 | iex';
 const String _kInstallAgentPrompt =
-    '请直接执行一条命令帮我安装并启动 Agent-Pocket 桌面连接器（不要 git clone，只执行对应当前系统的一条命令）：\n'
+    '请直接执行一条命令帮我安装或更新 Agent-Pocket 桌面连接器（不要 git clone，只执行对应当前系统的一条命令；若是历史旧版本会自动覆盖升级二进制与插件并重启常驻服务，同时保留已有绑定）：\n'
     '• macOS / Linux: curl -fsSL https://agent-pocket-9h6wm4-public-bj.oss-cn-beijing.aliyuncs.com/releases/install.sh | bash -s -- --up\n'
     '• Windows PowerShell: irm https://agent-pocket-9h6wm4-public-bj.oss-cn-beijing.aliyuncs.com/releases/install.ps1 | iex\n'
     '（海外备用源: https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.sh 或 install.ps1）\n'
-    '执行后请把终端输出的配对码发给我；若提示本机已绑定其他账号，请先告诉我原账号 ID 并询问我是否换绑，不要自动解绑。';
+    '执行后若为首次配对请把终端输出的配对码发给我；若为升级请告知新版本已重启生效；若提示本机已绑定其他账号，请先告诉我原账号 ID 并询问我是否换绑，不要自动解绑。';
 
 
 class AgentPocketApp extends StatefulWidget {

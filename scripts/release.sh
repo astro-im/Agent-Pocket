@@ -212,6 +212,8 @@ if $DO_APP && ! $SKIP_TESTS; then
       test/completion_feedback_test.dart \
       test/im_connection_and_messages_test.dart \
       test/message_renderer_registry_test.dart \
+      test/project_filter_test.dart \
+      test/session_config_test.dart \
       test/workspace_cache_test.dart
   )
 fi

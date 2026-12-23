@@ -241,8 +241,13 @@ std::string WorkBuddyEngine::LoginHint() const {
 
 std::string WorkBuddyEngine::BuildTurnCommand(const std::string& resume_sid,
                                               const std::string& /*effective_cwd*/,
-                                              const std::string& prompt) const {
-  std::string args = "-p --permission-mode bypassPermissions --output-format stream-json";
+                                              const std::string& prompt,
+                                              const SessionOptions& options) const {
+  std::string perm = (options.permission_mode == "plan") ? "plan" : "bypassPermissions";
+  std::string args = "-p --permission-mode " + perm + " --output-format stream-json";
+  if (!options.model.empty() && options.model != "auto") {
+    args += " --model " + ShellQuote(options.model);
+  }
   if (!resume_sid.empty()) args += " --resume " + ShellQuote(resume_sid);
   args += " " + ShellQuote(prompt);
   return BuildCliCommand(FindRunner(), args);
@@ -265,6 +270,13 @@ ToolCheckResult WorkBuddyEngine::Check() {
   r.display_name = DisplayName();
   r.mode = "summary_handoff";
   r.app_running = IsDesktopAppRunning();
+  r.models = {"auto",    "glm-5v-turbo", "glm-5.1",      "glm-5.0-turbo",      "glm-5.0",
+              "glm-4.7", "kimi-k2.5",    "minimax-m2.7", "deepseek-v3-2-volc"};
+  r.default_model = "auto";
+  r.permission_modes = {"auto", "plan"};
+  r.default_permission_mode = "auto";
+  r.supports_session_config = true;
+  r.supports_model_switch_in_session = true;
 
   bool app_installed = IsDesktopInstalled();
   auto runner = FindRunner();
