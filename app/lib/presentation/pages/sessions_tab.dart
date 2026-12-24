@@ -46,7 +46,167 @@ class _SessionsTab extends StatefulWidget {
 }
 
 class _SessionsTabState extends State<_SessionsTab> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
   String _selectedTool = 'all';
+  String _searchQuery = '';
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    _searchFocusNode.dispose();
+    super.dispose();
+  }
+
+  void _clearSearch() {
+    _searchCtrl.clear();
+    if (_searchQuery.isNotEmpty) {
+      setState(() => _searchQuery = '');
+    }
+    _searchFocusNode.unfocus();
+  }
+
+  bool _matchesSearch(
+    PocketSession s,
+    String q, {
+    required String machineDisplayName,
+    required AppL10n l,
+  }) {
+    if (q.isEmpty) return true;
+    bool hit(String v) => v.isNotEmpty && v.toLowerCase().contains(q);
+    return hit(s.title) ||
+        hit(s.effectiveProjectName) ||
+        hit(s.toolId) ||
+        hit(_toolDisplayName(s.toolId, l)) ||
+        hit(_toolDisplayName(s.toolId)) ||
+        hit(s.cwd) ||
+        hit(s.machineName) ||
+        hit(machineDisplayName) ||
+        hit(s.lastPreview) ||
+        (s.toolId == 'qwen' && hit('QwenWork')) ||
+        (s.toolId == 'pocket' && hit('Managed Thread'));
+  }
+
+  Widget _buildSearchBar(_PocketPalette p, AppL10n l) {
+    final hPad = widget.isWide ? 12.0 : 16.0;
+    final baseBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(10),
+      borderSide: BorderSide(color: p.border),
+    );
+    return Padding(
+      padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 2),
+      child: TextField(
+        key: const ValueKey('sessions_search_field'),
+        controller: _searchCtrl,
+        focusNode: _searchFocusNode,
+        maxLines: 1,
+        textInputAction: TextInputAction.search,
+        onChanged: (v) => setState(() => _searchQuery = v),
+        style: TextStyle(fontSize: 13.5, color: p.text),
+        decoration: InputDecoration(
+          isDense: true,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+          hintText: l.t('搜索会话、项目或工具…', 'Search sessions, projects, or tools…'),
+          hintStyle: TextStyle(fontSize: 13, color: p.text3),
+          prefixIcon: Icon(Icons.search_rounded, size: 17, color: p.text3),
+          prefixIconConstraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+          suffixIcon: _searchQuery.isNotEmpty
+              ? IconButton(
+                  key: const ValueKey('sessions_search_clear'),
+                  onPressed: _clearSearch,
+                  tooltip: l.t('清空搜索', 'Clear search'),
+                  icon: Icon(Icons.close_rounded, size: 16, color: p.text3),
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                )
+              : null,
+          suffixIconConstraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+          filled: true,
+          fillColor: p.surface,
+          border: baseBorder,
+          enabledBorder: baseBorder,
+          focusedBorder: baseBorder.copyWith(borderSide: BorderSide(color: p.accent)),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSearchEmptyState(
+    PocketController ctrl,
+    _PocketPalette p,
+    AppL10n l,
+    String rawQuery, {
+    required bool hasOtherFilters,
+  }) {
+    final hint = hasOtherFilters
+        ? l.t('可尝试更换关键词，或清空搜索与筛选条件', 'Try another keyword, or clear search and filters')
+        : l.t('试试搜索会话标题、项目名、工具名或电脑名', 'Try searching by title, project, tool, or computer');
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: const EdgeInsets.symmetric(horizontal: 24),
+      children: [
+        const SizedBox(height: 68),
+        Center(
+          child: Container(
+            width: 52,
+            height: 52,
+            decoration: BoxDecoration(
+              color: p.surface2,
+              shape: BoxShape.circle,
+              border: Border.all(color: p.border),
+            ),
+            child: Icon(Icons.search_off_rounded, size: 24, color: p.text3),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Text(
+          l.t('未找到匹配“$rawQuery”的会话', 'No sessions matching "$rawQuery"'),
+          textAlign: TextAlign.center,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: p.text),
+        ),
+        const SizedBox(height: 6),
+        Text(hint, textAlign: TextAlign.center, style: TextStyle(fontSize: 12.5, height: 1.45, color: p.text3)),
+        const SizedBox(height: 14),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          alignment: WrapAlignment.center,
+          children: [
+            OutlinedButton.icon(
+              key: const ValueKey('sessions_search_empty_clear'),
+              onPressed: _clearSearch,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: p.accent,
+                side: BorderSide(color: p.accent.withValues(alpha: 0.45)),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              icon: const Icon(Icons.close_rounded, size: 16),
+              label: Text(l.t('清空搜索', 'Clear Search')),
+            ),
+            if (hasOtherFilters)
+              OutlinedButton.icon(
+                key: const ValueKey('sessions_search_reset_filters'),
+                onPressed: () {
+                  _clearSearch();
+                  setState(() => _selectedTool = 'all');
+                  ctrl.setProjectFilter(ProjectFilterGroup.allKey);
+                },
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: p.text2,
+                  side: BorderSide(color: p.border),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                icon: const Icon(Icons.filter_alt_off_outlined, size: 16),
+                label: Text(l.t('重置全部筛选', 'Reset Filters')),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
 
   void _open(BuildContext context, PocketSession s) {
     _dismissKeyboard();
@@ -98,9 +258,10 @@ class _SessionsTabState extends State<_SessionsTab> {
 
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: const EdgeInsets.symmetric(horizontal: 24),
       children: [
-        const SizedBox(height: 76),
+        const SizedBox(height: 36),
         Center(child: _BrandLogoMark(size: 56, p: p, glow: true)),
         const SizedBox(height: 8),
         Center(
@@ -226,9 +387,21 @@ class _SessionsTabState extends State<_SessionsTab> {
     final activeTool = (_selectedTool != 'all' && !visibleTools.any((t) => t.id == _selectedTool))
         ? 'all'
         : _selectedTool;
-    final filtered = activeTool == 'all'
+    final toolFiltered = activeTool == 'all'
         ? contextSessions
         : contextSessions.where((s) => s.toolId == activeTool).toList();
+    final rawQuery = _searchQuery.trim();
+    final normalizedQuery = rawQuery.toLowerCase();
+    final filtered = normalizedQuery.isEmpty
+        ? toolFiltered
+        : toolFiltered
+            .where((s) => _matchesSearch(
+                  s,
+                  normalizedQuery,
+                  machineDisplayName: ctrl.machineDisplayName(s.machineUid, fallback: s.machineName),
+                  l: l,
+                ))
+            .toList();
 
     final needList = filtered.where((s) => s.hasUnansweredQuestion).toList();
     final runningList = filtered.where((s) => !s.hasUnansweredQuestion && s.running).toList();
@@ -240,6 +413,8 @@ class _SessionsTabState extends State<_SessionsTab> {
 
     return Column(
       children: [
+        _buildSearchBar(p, l),
+
         // Top IDE avatar & live work-status bar
         SizedBox(
           height: 68,
@@ -408,9 +583,18 @@ class _SessionsTabState extends State<_SessionsTab> {
             color: p.accent,
             onRefresh: () => ctrl.syncVisibleMachines(),
             child: filtered.isEmpty
-                ? _buildEmptyState(context, ctrl, p, l, activeProject)
+                ? (normalizedQuery.isNotEmpty
+                    ? _buildSearchEmptyState(
+                        ctrl,
+                        p,
+                        l,
+                        rawQuery,
+                        hasOtherFilters: activeProject != null || activeTool != 'all',
+                      )
+                    : _buildEmptyState(context, ctrl, p, l, activeProject))
                 : ListView(
                     physics: const AlwaysScrollableScrollPhysics(),
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
                     children: [
                       // Section 1: 需要你

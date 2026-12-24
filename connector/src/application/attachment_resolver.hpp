@@ -32,7 +32,27 @@ struct AttachmentSpec {
   int64_t width = 0;
   int64_t height = 0;
   int64_t duration_ms = 0;
+  // Ordinary chat attachment fields (FILE/prepareUpload + CONTACT/send FILE_MESSAGE).
+  std::string file_url;
+  std::string server_msg_id;
+  int64_t conversation_seq = 0;
+  std::string media_role;       // default "fileUrl"
+
+  bool HasChatAttachmentRef() const {
+    return !file_url.empty() && !server_msg_id.empty() && conversation_seq > 0;
+  }
 };
+
+struct ChatAttachmentDownloadRef {
+  std::string server_msg_id;
+  int64_t conversation_seq = 0;
+  std::string media_role;
+  std::string file_url;
+};
+
+// Encodes/decodes a chat_att_v1 token carried over MediaDownloadFn::client_msg_id.
+std::string EncodeChatAttachmentRef(const ChatAttachmentDownloadRef& ref);
+bool DecodeChatAttachmentRef(const std::string& token, ChatAttachmentDownloadRef* out);
 
 struct ResolvedAttachment {
   AttachmentSpec spec;

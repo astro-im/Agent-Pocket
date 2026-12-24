@@ -444,7 +444,7 @@ void main() {
     expect(find.text('重新配对电脑'), findsOneWidget);
 
     sdk.friendRequests.clear();
-    await tester.enterText(find.byType(TextField), 'r4bg5n');
+    await tester.enterText(find.byType(TextField).last, 'r4bg5n');
     await tester.ensureVisible(find.text('确认连接电脑'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('确认连接电脑'));

@@ -29,7 +29,7 @@ namespace fs = std::filesystem;
 using namespace agent_pocket;
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.9"
+#define AGENT_POCKET_VERSION "0.3.10"
 #endif
 #ifndef AGENT_POCKET_DEFAULT_APP_ID
 #define AGENT_POCKET_DEFAULT_APP_ID ""

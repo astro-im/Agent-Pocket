@@ -85,7 +85,9 @@ class RelayClient {
   // Cursor-based forward pull via im_sdk_message_pull_messages (no 200-seq truncation).
   bool PullAfterSeq(const std::string& peer_uid, int64_t last_conv_seq, int32_t limit = 200);
 
-  // Downloads a private-chat media attachment to destination_path via im_sdk_file_download_private.
+  // Downloads a chat media attachment to destination_path.
+  // Supports both ordinary chat attachments (via im_sdk_file_download_chat_attachment
+  // when client_msg_id carries a chat_att_v1 reference) and legacy private E2EE media.
   bool DownloadPrivateMedia(const std::string& peer,
                             const std::string& conversation_id,
                             const std::string& sender_id,
@@ -94,6 +96,17 @@ class RelayClient {
                             const std::string& destination_path,
                             int64_t timeout_ms,
                             std::string* err);
+
+  // Downloads an ordinary chat attachment via im_sdk_file_download_chat_attachment
+  // (refreshes signed GET URL from CHAT/history on HTTP 403) and writes it to destination_path.
+  bool DownloadChatAttachment(const std::string& conversation_id,
+                              const std::string& server_msg_id,
+                              int64_t conversation_seq,
+                              const std::string& role,
+                              const std::string& file_url,
+                              const std::string& destination_path,
+                              int64_t timeout_ms,
+                              std::string* err);
 
   // Friend-request pairing & contact lifecycle primitives.
   void PullPendingFriendRequests();

@@ -21,11 +21,19 @@ class _SessionDetailBody extends StatefulWidget {
   State<_SessionDetailBody> createState() => _SessionDetailBodyState();
 }
 
-class _SessionDetailBodyState extends State<_SessionDetailBody> {
+class _SessionDetailBodyState extends State<_SessionDetailBody>
+    with WidgetsBindingObserver {
+  static const double _kNearBottomThreshold = 120.0;
   final _inputCtrl = TextEditingController();
   final _inputFocusNode = FocusNode();
   final _scrollCtrl = ScrollController();
   final OfflineAsrEngine _asr = OfflineAsrEngine.instance;
+  ui.FlutterView? _flutterView;
+  double _lastBottomInset = 0;
+  double _lastListViewportHeight = 0;
+  bool _wasNearBottom = true;
+  bool _keepBottomOnKeyboard = false;
+  bool _keyboardScrollScheduled = false;
   bool _commandMode = false;
   bool _voiceBarMode = false;
   bool _voicePointerActive = false;
@@ -56,6 +64,7 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     widget.ctrl.isViewingDetail = true;
     final initial = widget.ctrl.activeSession;
     if (initial != null) {
@@ -66,8 +75,105 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
     _inputFocusNode.addListener(_onInputFocusChanged);
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _flutterView = View.maybeOf(context);
+  }
+
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    final view = _flutterView;
+    if (!mounted || view == null || view.devicePixelRatio <= 0) return;
+    _handleBottomInsetChange(view.viewInsets.bottom / view.devicePixelRatio);
+  }
+
   void _onInputFocusChanged() {
+    if (_inputFocusNode.hasFocus) {
+      _keepBottomOnKeyboard = true;
+      if (_lastBottomInset > 0 || _wasNearBottom) _scheduleKeyboardScrollToBottom();
+    } else {
+      _keepBottomOnKeyboard = false;
+    }
     if (mounted) setState(() {});
+  }
+
+  bool _isNearBottom() {
+    if (!_scrollCtrl.hasClients) return true;
+    final pos = _scrollCtrl.position;
+    return !pos.hasContentDimensions ||
+        pos.maxScrollExtent <= 0 ||
+        (pos.maxScrollExtent - pos.pixels) <= _kNearBottomThreshold;
+  }
+
+  double _currentBottomInset(BuildContext context) {
+    final mqInset = MediaQuery.viewInsetsOf(context).bottom;
+    if (mqInset > 0) return mqInset;
+    final view = _flutterView ?? View.maybeOf(context);
+    return (view == null || view.devicePixelRatio <= 0)
+        ? 0
+        : view.viewInsets.bottom / view.devicePixelRatio;
+  }
+
+  void _handleBottomInsetChange(double newInset) {
+    final prevInset = _lastBottomInset;
+    if ((newInset - prevInset).abs() < 0.5) return;
+    _lastBottomInset = newInset;
+    if (newInset > prevInset) {
+      if (_wasNearBottom || _keepBottomOnKeyboard || _isNearBottom()) {
+        _scheduleKeyboardScrollToBottom();
+      }
+    } else if (newInset <= 0.5) {
+      _keepBottomOnKeyboard = false;
+    }
+  }
+
+  void _scheduleKeyboardScrollToBottom({int remainingPasses = 1}) {
+    if (_keyboardScrollScheduled) return;
+    _keyboardScrollScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _keyboardScrollScheduled = false;
+      if (!mounted || !_scrollCtrl.hasClients) return;
+      if (!_wasNearBottom && !_keepBottomOnKeyboard) return;
+      final pos = _scrollCtrl.position;
+      if (!pos.hasContentDimensions || pos.maxScrollExtent <= 0) return;
+      final gap = pos.maxScrollExtent - pos.pixels;
+      if (gap > 1.0) {
+        _scrollCtrl.jumpTo(pos.maxScrollExtent);
+        _wasNearBottom = true;
+        if (remainingPasses > 0 && gap > _kNearBottomThreshold) {
+          _scheduleKeyboardScrollToBottom(remainingPasses: remainingPasses - 1);
+        }
+      } else {
+        _wasNearBottom = true;
+      }
+    });
+  }
+
+  bool _onScrollNotification(ScrollNotification n) {
+    if (n is UserScrollNotification ||
+        (n is ScrollUpdateNotification && n.dragDetails != null)) {
+      _keepBottomOnKeyboard = false;
+      _wasNearBottom = _isNearBottom();
+    } else if (n is ScrollEndNotification) {
+      _wasNearBottom = _isNearBottom();
+    }
+    return false;
+  }
+
+  bool _onScrollMetricsNotification(ScrollMetricsNotification n) {
+    final nextViewport = n.metrics.viewportDimension;
+    final prevViewport = _lastListViewportHeight;
+    _lastListViewportHeight = nextViewport;
+    if (prevViewport > 0 && nextViewport < prevViewport - 0.5) {
+      final prevDist =
+          (n.metrics.maxScrollExtent - n.metrics.pixels) - (prevViewport - nextViewport);
+      if (_wasNearBottom || _keepBottomOnKeyboard || prevDist <= _kNearBottomThreshold) {
+        _scheduleKeyboardScrollToBottom();
+      }
+    }
+    return false;
   }
 
   void _restoreDraftFor(PocketSession session) {
@@ -106,6 +212,7 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (_voiceListening) {
       unawaited(_asr.cancel());
     }
@@ -284,6 +391,9 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
         final initialLoad = _lastMsgCount == 0 && s.messages.isNotEmpty;
         final grew = s.messages.length != _lastMsgCount || tailLen != _lastTailLen;
         if (sessionChanged) {
+          _wasNearBottom = true;
+          _keepBottomOnKeyboard = false;
+          _lastListViewportHeight = 0;
           if (_lastSessionId.isNotEmpty) {
             widget.ctrl.updateSessionDraft(_lastSessionId, _inputCtrl.text);
           }
@@ -472,8 +582,9 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
         );
 
         final timelineItems = _buildSessionTimelineItems(s.messages);
-        final keyboardVisible =
-            MediaQuery.viewInsetsOf(context).bottom > 0 || _inputFocusNode.hasFocus;
+        final bottomInset = _currentBottomInset(context);
+        _handleBottomInsetChange(bottomInset);
+        final keyboardVisible = bottomInset > 0 || _inputFocusNode.hasFocus;
         final pendingAttachments = _attachmentsFor(s.localId);
         final activeUpload = widget.ctrl.activeMediaUpload;
         final sessionUpload =
@@ -486,6 +597,7 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
         return Stack(
           children: [
             Scaffold(
+              resizeToAvoidBottomInset: true,
               backgroundColor: p.bg,
               appBar: header,
               body: Column(
@@ -508,21 +620,27 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                                 constraints: BoxConstraints(
                                   maxWidth: widget.embedded ? 840 : double.infinity,
                                 ),
-                                child: ListView.builder(
-                                  controller: _scrollCtrl,
-                                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-                                  padding: EdgeInsets.fromLTRB(
-                                    widget.embedded ? 24 : 16,
-                                    16,
-                                    widget.embedded ? 24 : 16,
-                                    14,
-                                  ),
-                                  itemCount: timelineItems.length,
-                                  itemBuilder: (_, i) => _buildTimelineItem(
-                                    context,
-                                    timelineItems[i],
-                                    s.toolId,
-                                    p,
+                                child: NotificationListener<ScrollNotification>(
+                                  onNotification: _onScrollNotification,
+                                  child: NotificationListener<ScrollMetricsNotification>(
+                                    onNotification: _onScrollMetricsNotification,
+                                    child: ListView.builder(
+                                      controller: _scrollCtrl,
+                                      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                                      padding: EdgeInsets.fromLTRB(
+                                        widget.embedded ? 24 : 16,
+                                        16,
+                                        widget.embedded ? 24 : 16,
+                                        14,
+                                      ),
+                                      itemCount: timelineItems.length,
+                                      itemBuilder: (_, i) => _buildTimelineItem(
+                                        context,
+                                        timelineItems[i],
+                                        s.toolId,
+                                        p,
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ),

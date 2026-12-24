@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <sstream>
@@ -447,7 +448,7 @@ std::vector<SessionMessage> GrokDaemonInteractionAdapter::ReadTranscriptMessages
       out.push_back({std::move(role), std::move(text)});
     }
   }
-  if (static_cast<int>(out.size()) > max_messages) {
+  if (max_messages > 0 && static_cast<int>(out.size()) > max_messages) {
     out.erase(out.begin(), out.end() - max_messages);
   }
   return out;
@@ -456,6 +457,44 @@ std::vector<SessionMessage> GrokDaemonInteractionAdapter::ReadTranscriptMessages
 IGrokInteractionAdapter& DefaultGrokInteractionAdapter() {
   static GrokDaemonInteractionAdapter instance;
   return instance;
+}
+
+std::string FindLatestGrokTranscriptPath(const std::string& session_id) {
+  if (session_id.empty()) return "";
+  namespace fs = std::filesystem;
+  const std::string home = HomeDir();
+  const std::string exact_name = session_id + ".jsonl";
+  std::string best_path;
+  bool best_exact = false;
+  int64_t best_mt = -1;
+  uintmax_t best_sz = 0;
+  std::error_code ec;
+  for (const std::string& root :
+       {home + "/.grok/agent-host-daemon/projects", home + "/.cursor/projects"}) {
+    if (!fs::is_directory(root, ec)) continue;
+    for (const auto& entry : fs::recursive_directory_iterator(
+             root, fs::directory_options::skip_permission_denied, ec)) {
+      if (!entry.is_regular_file(ec)) continue;
+      if (entry.path().parent_path().filename().string() == "subagents") continue;
+      std::string fn = entry.path().filename().string();
+      bool exact = (fn == exact_name);
+      bool prefix = !exact && fn.size() > 6 && fn.rfind(session_id, 0) == 0 &&
+                    fn.compare(fn.size() - 6, 6, ".jsonl") == 0;
+      if (!exact && !prefix) continue;
+      std::string p = entry.path().string();
+      int64_t mt = FileMtimeMs(p);
+      uintmax_t sz = fs::file_size(entry.path(), ec);
+      if (ec) sz = 0;
+      if (best_path.empty() || (exact && !best_exact) ||
+          (exact == best_exact && (mt > best_mt || (mt == best_mt && sz > best_sz)))) {
+        best_path = std::move(p);
+        best_exact = exact;
+        best_mt = mt;
+        best_sz = sz;
+      }
+    }
+  }
+  return best_path;
 }
 
 }  // namespace agent_pocket

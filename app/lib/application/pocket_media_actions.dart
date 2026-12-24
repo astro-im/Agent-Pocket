@@ -52,6 +52,12 @@ extension PocketMediaActionsExtension on PocketController {
   String _formatMediaError(Object err) {
     final raw = err.toString().replaceFirst(RegExp(r'^Bad state:\s*'), '').trim();
     if (raw.contains('TimeoutException')) return '上传超时，请检查网络后重试';
+    if (raw.contains('encrypted media transfer unavailable')) {
+      return '当前会话不支持端到端加密附件通道，请升级 App 后重试';
+    }
+    if (raw.contains('SocketException') || raw.contains('HandshakeException')) {
+      return '网络连接异常，无法连接附件存储服务，请稍后重试';
+    }
     return raw.isEmpty ? '未知错误' : raw;
   }
 
@@ -89,6 +95,7 @@ extension PocketMediaActionsExtension on PocketController {
     );
     _emitChange();
 
+    UploadedMediaDescriptor? uploaded;
     await _sdk.sendPrivateMedia(
       PrivateMediaUploadRequest(
         kind: item.kind,
@@ -101,10 +108,11 @@ extension PocketMediaActionsExtension on PocketController {
         width: item.width,
         height: item.height,
         durationMs: item.durationMs,
+        onUploaded: (desc) => uploaded = desc,
       ),
       onProgress: (prog) {
         final phase = prog.role == 0
-            ? '加密准备中'
+            ? '准备上传'
             : (prog.role == 2 ? '上传缩略图' : '上传中');
         activeMediaUpload = MediaUploadStatus(
           sessionLocalId: sess.localId,
@@ -118,11 +126,24 @@ extension PocketMediaActionsExtension on PocketController {
       },
     );
 
+    final effectiveConvId = (uploaded?.conversationId.isNotEmpty ?? false)
+        ? uploaded!.conversationId
+        : conversationId;
+    if (effectiveConvId.isNotEmpty && effectiveConvId != conversationId) {
+      for (final m in machines) {
+        if (m.nodeUid == peer && m.conversationId.trim().isEmpty) {
+          m.conversationId = effectiveConvId;
+          unawaited(_saveMachinesToPrefs());
+          break;
+        }
+      }
+    }
+
     return ChatAttachment(
       kind: item.kind.wireName,
       clientMsgId: clientMsgId,
       senderId: senderId,
-      conversationId: conversationId,
+      conversationId: effectiveConvId,
       peer: peer,
       name: item.name,
       mime: item.mime,
@@ -131,6 +152,10 @@ extension PocketMediaActionsExtension on PocketController {
       height: item.height,
       durationMs: item.durationMs,
       localPath: item.localPath,
+      fileUrl: uploaded?.fileUrl ?? '',
+      serverMsgId: uploaded?.serverMsgId ?? '',
+      conversationSeq: uploaded?.conversationSeq ?? 0,
+      mediaRole: (uploaded?.hasChatAttachmentRef ?? false) ? uploaded!.mediaRole : '',
     );
   }
 
@@ -169,12 +194,6 @@ extension PocketMediaActionsExtension on PocketController {
     }
 
     final conversationId = await _resolveConversationIdForMachine(targetNodeUid);
-    if (conversationId.isEmpty) {
-      return const MediaSendResult(
-        ok: false,
-        errorMessage: '尚未获取与该电脑的私聊会话通道，请先同步电脑或发一条文字消息后再发附件',
-      );
-    }
 
     final uploaded = <ChatAttachment>[];
     for (int i = 0; i < attachments.length; i++) {

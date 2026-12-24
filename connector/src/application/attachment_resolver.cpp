@@ -65,7 +65,8 @@ std::string BuildSafeDestPath(const std::string& dir,
                     std::chrono::system_clock::now().time_since_epoch())
                     .count();
   std::string safe_name = SanitizeAttachmentFilename(spec.name, spec.mime, spec.kind);
-  std::string msg_tag = SanitizeToken(spec.client_msg_id, 24);
+  std::string msg_tag = SanitizeToken(
+      spec.client_msg_id.empty() ? spec.server_msg_id : spec.client_msg_id, 24);
   if (msg_tag.empty()) msg_tag = "att";
   std::string filename =
       std::to_string(now_ms) + "_" + msg_tag + "_" + std::to_string(index) + "_" + safe_name;
@@ -85,7 +86,37 @@ std::string KindLabelZh(const std::string& kind) {
   return "文件";
 }
 
+constexpr const char* kChatAttRefPrefix = "chat_att_v1:";
+
 }  // namespace
+
+std::string EncodeChatAttachmentRef(const ChatAttachmentDownloadRef& ref) {
+  nlohmann::json j = {
+      {"server_msg_id", ref.server_msg_id},
+      {"conversation_seq", ref.conversation_seq},
+      {"media_role", ref.media_role.empty() ? "fileUrl" : ref.media_role},
+      {"file_url", ref.file_url},
+  };
+  return std::string(kChatAttRefPrefix) + j.dump();
+}
+
+bool DecodeChatAttachmentRef(const std::string& token, ChatAttachmentDownloadRef* out) {
+  const std::string prefix(kChatAttRefPrefix);
+  if (token.rfind(prefix, 0) != 0) return false;
+  nlohmann::json j;
+  if (!ParseJsonText(token.substr(prefix.size()), &j) || !j.is_object()) return false;
+  ChatAttachmentDownloadRef parsed;
+  parsed.server_msg_id = Trim(JsonString(j, "server_msg_id"));
+  parsed.conversation_seq = JsonInt64(j, "conversation_seq", 0);
+  parsed.media_role = Trim(JsonString(j, "media_role"));
+  if (parsed.media_role.empty()) parsed.media_role = "fileUrl";
+  parsed.file_url = Trim(JsonString(j, "file_url"));
+  if (parsed.server_msg_id.empty() || parsed.conversation_seq <= 0 || parsed.file_url.empty()) {
+    return false;
+  }
+  if (out) *out = std::move(parsed);
+  return true;
+}
 
 std::vector<AttachmentSpec> ParseAttachmentsJson(const std::string& custom_data_json) {
   std::vector<AttachmentSpec> out;
@@ -118,6 +149,11 @@ std::vector<AttachmentSpec> ParseAttachmentsJson(const std::string& custom_data_
     spec.width = JsonInt64(item, "width", 0);
     spec.height = JsonInt64(item, "height", 0);
     spec.duration_ms = JsonInt64(item, "duration_ms", 0);
+    spec.file_url = Trim(JsonString(item, "file_url"));
+    spec.server_msg_id = Trim(JsonString(item, "server_msg_id"));
+    spec.conversation_seq = JsonInt64(item, "conversation_seq", 0);
+    spec.media_role = Trim(JsonString(item, "media_role"));
+    if (spec.media_role.empty() && !spec.file_url.empty()) spec.media_role = "fileUrl";
     out.push_back(std::move(spec));
   }
   return out;
@@ -201,16 +237,26 @@ AttachmentResolveResult ResolveIncomingAttachments(const std::string& state_dir,
     std::string conv_id =
         item.spec.conversation_id.empty() ? ev.conversation_id : item.spec.conversation_id;
 
-    if (item.spec.client_msg_id.empty()) {
-      item.error = "附件缺少 client_msg_id";
+    const bool has_chat_ref = item.spec.HasChatAttachmentRef();
+    if (!has_chat_ref && item.spec.client_msg_id.empty()) {
+      item.error = "附件缺少下载标识（file_url/server_msg_id 或 client_msg_id）";
     } else if (!download_fn) {
       item.error = "当前连接器未启用多媒体下载通道";
     } else if (conv_id.empty()) {
       item.error = "附件缺少 conversation_id（请确认 App 端已透传会话 ID）";
     } else {
       item.local_path = BuildSafeDestPath(att_dir, item.spec, i);
+      std::string dl_key = item.spec.client_msg_id;
+      if (has_chat_ref) {
+        dl_key = EncodeChatAttachmentRef(ChatAttachmentDownloadRef{
+            item.spec.server_msg_id,
+            item.spec.conversation_seq,
+            item.spec.media_role.empty() ? "fileUrl" : item.spec.media_role,
+            item.spec.file_url,
+        });
+      }
       std::string dl_err;
-      item.ok = download_fn(peer, conv_id, sender, item.spec.client_msg_id, false,
+      item.ok = download_fn(peer, conv_id, sender, dl_key, false,
                             item.local_path, timeout_ms, &dl_err);
       if (!item.ok) item.error = dl_err.empty() ? "下载附件失败" : dl_err;
     }
@@ -264,7 +310,7 @@ bool PrepareTurnPromptWithAttachments(const std::string& state_dir,
                            (resolved.first_error.empty() ? "未知错误" : resolved.first_error);
     }
     if (fix_hint_out) {
-      *fix_hint_out = "请检查手机与电脑网络连接后重试发送，或确认端到端私聊会话已同步完成";
+      *fix_hint_out = "请检查手机与电脑网络连接后重试发送，如持续失败请升级电脑端与 App 至最新版本";
     }
     return false;
   }
@@ -287,12 +333,19 @@ bool RunAttachmentResolverSelfTest(std::string* err_out) {
     return false;
   }
 
-  // 2. Uninitialized RelayClient::DownloadPrivateMedia must fail safely without crashing
+  // 2. Uninitialized RelayClient media downloads must fail safely without crashing
   RelayClient uninit;
   std::string dl_err;
   if (uninit.DownloadPrivateMedia("u1", "c1", "u1", "m1", false, "/tmp/unused.jpg", 1000, &dl_err) ||
       dl_err.empty()) {
     if (err_out) *err_out = "uninitialized DownloadPrivateMedia check failed";
+    return false;
+  }
+  dl_err.clear();
+  if (uninit.DownloadChatAttachment("c1", "srv_1", 12, "fileUrl", "https://example.com/a.png",
+                                    "/tmp/unused.png", 1000, &dl_err) ||
+      dl_err.empty()) {
+    if (err_out) *err_out = "uninitialized DownloadChatAttachment check failed";
     return false;
   }
 
@@ -339,6 +392,35 @@ bool RunAttachmentResolverSelfTest(std::string* err_out) {
   fs::remove_all(tmp_state, ec);
   if (fail_ok || emsg.find("附件下载失败") == std::string::npos) {
     if (err_out) *err_out = "attachment failure path check failed";
+    return false;
+  }
+
+  // 5. Ordinary chat attachment (file_url + server_msg_id + conversation_seq) roundtrip
+  IncomingCustomEvent chat_ev;
+  chat_ev.sender_user_id = "phone_owner";
+  chat_ev.conversation_id = "conv_oss_1";
+  chat_ev.custom_data =
+      R"({"v":1,"kind":"task.submit","attachments":[{"kind":"image","client_msg_id":"pm_9","name":"pic.png","mime":"image/png","file_url":"https://oss.example.com/a.png","server_msg_id":"srv_42","conversation_seq":7,"media_role":"fileUrl"}]})";
+  std::string captured_dl_key;
+  std::string chat_prompt;
+  SessionOptions chat_opts;
+  bool chat_ok = PrepareTurnPromptWithAttachments(
+      tmp_state, "104829", chat_ev,
+      [&](const std::string& /*peer*/, const std::string& /*conv*/, const std::string& /*sender*/,
+          const std::string& dl_key, bool /*thumb*/, const std::string& dest,
+          int64_t /*timeout*/, std::string* /*e*/) {
+        captured_dl_key = dl_key;
+        std::ofstream f(dest);
+        f << "png";
+        return true;
+      },
+      &chat_prompt, &chat_opts, &emsg, &hint);
+  fs::remove_all(tmp_state, ec);
+  ChatAttachmentDownloadRef decoded;
+  if (!chat_ok || !DecodeChatAttachmentRef(captured_dl_key, &decoded) ||
+      decoded.server_msg_id != "srv_42" || decoded.conversation_seq != 7 ||
+      decoded.media_role != "fileUrl" || decoded.file_url != "https://oss.example.com/a.png") {
+    if (err_out) *err_out = "chat attachment ref roundtrip check failed";
     return false;
   }
   return true;

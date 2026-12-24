@@ -209,7 +209,28 @@ class MediaUploadProgress {
   double get fraction => total > 0 ? (transferred / total).clamp(0.0, 1.0) : 0.0;
 }
 
-/// Parameters for `ImRelaySdk.sendPrivateMedia` (`im_sdk_file_send_private`).
+/// Remote coordinates returned after uploading an ordinary chat attachment
+/// via `FILE/prepareUpload` + OSS upload + `CONTACT/send` (`FILE_MESSAGE`).
+class UploadedMediaDescriptor {
+  final String fileUrl;
+  final String serverMsgId;
+  final int conversationSeq;
+  final String conversationId;
+  final String mediaRole;
+
+  const UploadedMediaDescriptor({
+    this.fileUrl = '',
+    this.serverMsgId = '',
+    this.conversationSeq = 0,
+    this.conversationId = '',
+    this.mediaRole = 'fileUrl',
+  });
+
+  bool get hasChatAttachmentRef =>
+      fileUrl.isNotEmpty && serverMsgId.isNotEmpty && conversationSeq > 0;
+}
+
+/// Parameters for `ImRelaySdk.sendPrivateMedia` (ordinary chat OSS attachment channel).
 class PrivateMediaUploadRequest {
   final PrivateMediaKind kind;
   final String peer;
@@ -223,6 +244,7 @@ class PrivateMediaUploadRequest {
   final int width;
   final int height;
   final int durationMs;
+  final void Function(UploadedMediaDescriptor uploaded)? onUploaded;
 
   const PrivateMediaUploadRequest({
     required this.kind,
@@ -237,6 +259,7 @@ class PrivateMediaUploadRequest {
     this.width = 0,
     this.height = 0,
     this.durationMs = 0,
+    this.onUploaded,
   });
 }
 
@@ -282,6 +305,10 @@ class ChatAttachment {
   final int height;
   final int durationMs;
   final String localPath;
+  final String fileUrl;
+  final String serverMsgId;
+  final int conversationSeq;
+  final String mediaRole;
 
   const ChatAttachment({
     required this.kind,
@@ -296,6 +323,10 @@ class ChatAttachment {
     this.height = 0,
     this.durationMs = 0,
     this.localPath = '',
+    this.fileUrl = '',
+    this.serverMsgId = '',
+    this.conversationSeq = 0,
+    this.mediaRole = '',
   });
 
   bool get isImage => kind == 'image';
@@ -314,6 +345,10 @@ class ChatAttachment {
         if (width > 0) 'width': width,
         if (height > 0) 'height': height,
         if (durationMs > 0) 'duration_ms': durationMs,
+        if (fileUrl.isNotEmpty) 'file_url': fileUrl,
+        if (serverMsgId.isNotEmpty) 'server_msg_id': serverMsgId,
+        if (conversationSeq > 0) 'conversation_seq': conversationSeq,
+        if (mediaRole.isNotEmpty) 'media_role': mediaRole,
       };
 
   /// Local cache JSON (retains `local_path` for offline thumbnail preview).
@@ -335,6 +370,10 @@ class ChatAttachment {
         height: (j['height'] as num?)?.toInt() ?? 0,
         durationMs: (j['duration_ms'] as num?)?.toInt() ?? 0,
         localPath: (j['local_path'] ?? '').toString(),
+        fileUrl: (j['file_url'] ?? '').toString(),
+        serverMsgId: (j['server_msg_id'] ?? '').toString(),
+        conversationSeq: (j['conversation_seq'] as num?)?.toInt() ?? 0,
+        mediaRole: (j['media_role'] ?? '').toString(),
       );
 }
 
