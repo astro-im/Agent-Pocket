@@ -138,6 +138,9 @@ class _FakeRelaySdk implements ImRelaySdk {
   Future<void> removeContact(String targetUserId) async {}
 
   @override
+  Future<void> setContactRemark(String targetUserId, String remark) async {}
+
+  @override
   Future<List<ContactEntry>> listContacts() async => const [];
 
   @override

@@ -371,25 +371,4 @@ std::string RenderQrTerminalUtf8(const QrMatrix& qr,
   return out.str();
 }
 
-std::string RenderQrSvg(const QrMatrix& qr, int module_px, int quiet_zone) {
-  if (qr.size <= 0) return "";
-  int total = (qr.size + quiet_zone * 2) * module_px;
-  std::ostringstream svg;
-  svg << "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 " << total << ' ' << total
-      << "\" width=\"" << total << "\" height=\"" << total
-      << "\" shape-rendering=\"crispEdges\">"
-      << "<rect width=\"100%\" height=\"100%\" fill=\"#FFFFFF\" rx=\"" << (module_px * 2) << "\"/>"
-      << "<path fill=\"#0F1117\" d=\"";
-  for (int r = 0; r < qr.size; ++r) {
-    for (int c = 0; c < qr.size; ++c) {
-      if (!qr.At(r, c)) continue;
-      int x = (c + quiet_zone) * module_px;
-      int y = (r + quiet_zone) * module_px;
-      svg << 'M' << x << ',' << y << 'h' << module_px << 'v' << module_px << "h-" << module_px << 'z';
-    }
-  }
-  svg << "\"/></svg>";
-  return svg.str();
-}
-
 }  // namespace agent_pocket

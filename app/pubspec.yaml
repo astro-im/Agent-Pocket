@@ -1,7 +1,7 @@
 name: agent_pocket_app
 description: Agent-Pocket Flutter mobile & iPad client powered by im_net_sdk C++ FFI.
 publish_to: 'none'
-version: 0.3.4+9
+version: 0.3.5+10
 environment:
   sdk: '>=3.6.0 <4.0.0'
 

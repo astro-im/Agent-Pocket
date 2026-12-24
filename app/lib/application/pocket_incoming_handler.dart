@@ -89,13 +89,14 @@ extension PocketIncomingHandlerExtension on PocketController {
         ));
       }
       _applyMachineMeta(ev.senderUserId, payload);
+      final effectiveName = _machineNameForUid(ev.senderUserId);
       pairedNodeUid = ev.senderUserId;
-      pairedHostName = host;
-      lastPairedHostName = host;
+      pairedHostName = effectiveName.isNotEmpty ? effectiveName : host;
+      lastPairedHostName = pairedHostName!;
       pairSuccessSeq++;
       _parseTools(payload['tools'], machineUid: ev.senderUserId);
       _parseProjects(payload['projects'], machineUid: ev.senderUserId);
-      _mergeRemoteSessions(payload['sessions'], ev.senderUserId, host, true);
+      _mergeRemoteSessions(payload['sessions'], ev.senderUserId, pairedHostName!, true);
       await _saveMachinesToPrefs();
       busy = false;
       syncing = false;
@@ -115,19 +116,21 @@ extension PocketIncomingHandlerExtension on PocketController {
         }
       }
       _applyMachineMeta(ev.senderUserId, payload);
+      final effectiveName = _machineNameForUid(ev.senderUserId);
+      final displayHost = effectiveName.isNotEmpty ? effectiveName : host;
       _parseTools(payload['tools'], machineUid: ev.senderUserId);
       _parseProjects(payload['projects'], machineUid: ev.senderUserId);
       if (ev.senderUserId == pairedNodeUid) {
-        pairedHostName = host;
+        pairedHostName = displayHost;
       }
-      _mergeRemoteSessions(payload['sessions'], ev.senderUserId, host, true);
+      _mergeRemoteSessions(payload['sessions'], ev.senderUserId, displayHost, true);
       unawaited(_saveMachinesToPrefs());
       _scheduleSaveWorkspaceCache();
       if (selectedMachineFilter == 'all' || ev.senderUserId == pairedNodeUid) {
         syncing = false;
         _syncTimeoutTimer?.cancel();
         lastSyncLabel = '刚同步';
-        statusBanner = '已在线 · $host';
+        statusBanner = '已在线 · $displayHost';
       }
       _emitChange();
       return;
@@ -549,7 +552,7 @@ extension PocketIncomingHandlerExtension on PocketController {
   String _machineNameForUid(String uid) {
     if (uid.isEmpty) return pairedHostName ?? '';
     for (final m in machines) {
-      if (m.nodeUid == uid && m.hostName.isNotEmpty) return m.hostName;
+      if (m.nodeUid == uid && m.displayName.isNotEmpty) return m.displayName;
     }
     if (uid == pairedNodeUid && (pairedHostName ?? '').isNotEmpty) {
       return pairedHostName!;

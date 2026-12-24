@@ -132,6 +132,8 @@ class _PairingSpySdk implements ImRelaySdk {
     removedContacts.add(targetUserId);
   }
   @override
+  Future<void> setContactRemark(String targetUserId, String remark) async {}
+  @override
   Future<List<ContactEntry>> listContacts() async => List<ContactEntry>.from(contacts);
   @override
   Future<List<SentFriendRequestEntry>> listSentFriendRequests({int status = 2}) async =>

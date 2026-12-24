@@ -105,11 +105,28 @@ trap 'rm -rf "$TMP_WORK"' EXIT
 package_local_macos() {
   local mac_stage="$TMP_WORK/_mac_stage"
   mkdir -p "$mac_stage"
-  if [[ ! -x "$ROOT_DIR/connector/build/agent-pocket" ]]; then
-    cmake -S "$ROOT_DIR/connector" -B "$ROOT_DIR/connector/build" -DCMAKE_BUILD_TYPE=Release
-    cmake --build "$ROOT_DIR/connector/build" --target agent-pocket -j
+  # Always reconfigure & rebuild after commit/tag so AGENT_POCKET_VERSION and
+  # AGENT_POCKET_GIT_SHA baked into the binary match the release tag & HEAD.
+  echo "▶ 正在重新配置并编译本机 macOS arm64 Release 二进制（对齐 ${TAG} / ${COMMIT_SHA}）..."
+  cmake -S "$ROOT_DIR/connector" -B "$ROOT_DIR/connector/build" -DCMAKE_BUILD_TYPE=Release
+  cmake --build "$ROOT_DIR/connector/build" --target agent-pocket -j
+
+  local bin_path="$ROOT_DIR/connector/build/agent-pocket"
+  local built_banner
+  built_banner="$("$bin_path" --help 2>&1 | head -n 1 || true)"
+  if [[ "$built_banner" != *"v${VERSION_CLEAN}"* ]]; then
+    echo "✗ 本机编译产物版本号不匹配：期望包含 v${VERSION_CLEAN}，实际: ${built_banner}" >&2
+    exit 1
   fi
-  cp "$ROOT_DIR/connector/build/agent-pocket" "$mac_stage/"
+  if [[ -n "$COMMIT_SHA" && "$COMMIT_SHA" != "unknown" ]]; then
+    if ! strings "$bin_path" | grep -Fqx "$COMMIT_SHA"; then
+      echo "✗ 本机编译产物 commit 不匹配：期望包含 ${COMMIT_SHA}" >&2
+      exit 1
+    fi
+  fi
+  echo "  ✓ 校验通过: ${built_banner} (${COMMIT_SHA})"
+
+  cp "$bin_path" "$mac_stage/"
   chmod 755 "$mac_stage/agent-pocket"
   for libfile in \
     "$ROOT_DIR/connector/build/libim_net_sdk.dylib" \

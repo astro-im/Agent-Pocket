@@ -122,7 +122,7 @@ class _SettingsTab extends StatelessWidget {
                             ),
                             Expanded(
                               child: Text(
-                                m.hostName,
+                                m.displayName,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
@@ -170,7 +170,7 @@ class _SettingsTab extends StatelessWidget {
                           ],
                         ),
                         subtitle: Text(
-                          '${m.os.isNotEmpty ? "${m.os} · " : ""}$verText · ${l.t("端点", "Node")} ${m.nodeUid}',
+                          '${m.remark.trim().isNotEmpty && m.remark.trim() != m.hostName ? "${m.hostName} · " : ""}${m.os.isNotEmpty ? "${m.os} · " : ""}$verText · ${l.t("端点", "Node")} ${m.nodeUid}',
                           style: TextStyle(fontSize: 11.5, color: p.text3),
                         ),
                         trailing: Row(
@@ -180,13 +180,24 @@ class _SettingsTab extends StatelessWidget {
                               Icon(Icons.check_circle_rounded, size: 18, color: p.accent)
                             else
                               Text(l.t('切换', 'Switch'), style: TextStyle(fontSize: 12, color: p.text2)),
-                            const SizedBox(width: 4),
+                            if (!m.unauthorized) ...[
+                              const SizedBox(width: 2),
+                              IconButton(
+                                tooltip: l.t('重命名电脑', 'Rename Computer'),
+                                icon: Icon(Icons.edit_outlined, size: 17, color: p.text2),
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(minWidth: 30, minHeight: 32),
+                                onPressed: () => _showRenameMachineDialog(context, ctrl, p, m),
+                              ),
+                            ],
+                            const SizedBox(width: 2),
                             IconButton(
                               tooltip: l.t('移除电脑', 'Remove Computer'),
                               icon: Icon(Icons.delete_outline_rounded, size: 18, color: p.danger.withValues(alpha: 0.8)),
                               visualDensity: VisualDensity.compact,
                               padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                              constraints: const BoxConstraints(minWidth: 30, minHeight: 32),
                               onPressed: () => _confirmRemoveMachineDialog(context, ctrl, p, m),
                             ),
                           ],
@@ -733,7 +744,7 @@ class _SettingsTab extends StatelessWidget {
                   ],
                 ),
               ),
-              if (AppUpdater.isSupported) ...[
+              if (AppUpdater.canCheckUpdate) ...[
                 Divider(height: 1, color: p.border),
                 _AppUpdateSettingsRow(p: p, l: l),
               ],

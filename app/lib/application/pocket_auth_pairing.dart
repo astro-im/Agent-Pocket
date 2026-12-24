@@ -171,12 +171,14 @@ extension PocketAuthPairingExtension on PocketController {
           sdkAvailability = SdkAvailability.online;
           _emitChange();
         }
+        unawaited(syncMachinesFromContacts());
         return;
       }
       if (outcome == EnsureConnectionOutcome.recovered) {
         relayReady = true;
         sdkAvailability = SdkAvailability.online;
         _emitChange();
+        unawaited(syncMachinesFromContacts());
         if (isPaired) {
           unawaited(syncNode(silent: true));
         }
@@ -349,16 +351,31 @@ extension PocketAuthPairingExtension on PocketController {
         final displayName = c.nickname.startsWith('PC-') && c.nickname.length > 3
             ? c.nickname.substring(3)
             : (c.nickname.isNotEmpty ? c.nickname : '电脑 ${c.userId}');
+        final cleanRemark = c.remark.trim();
         final idx = machines.indexWhere((m) => m.nodeUid == c.userId);
         if (idx >= 0) {
-          if (machines[idx].hostName == '电脑 ${c.userId}' && displayName != machines[idx].hostName) {
-            machines[idx].hostName = displayName;
+          final m = machines[idx];
+          if (m.hostName == '电脑 ${c.userId}' && displayName != m.hostName) {
+            m.hostName = displayName;
             changed = true;
+          }
+          if (m.remark != cleanRemark) {
+            m.remark = cleanRemark;
+            changed = true;
+            for (final s in sessions) {
+              if (s.machineUid == m.nodeUid) {
+                s.machineName = m.displayName;
+              }
+            }
+            if (pairedNodeUid == m.nodeUid) {
+              pairedHostName = m.displayName;
+            }
           }
         } else {
           machines.add(PairedMachine(
             nodeUid: c.userId,
             hostName: displayName,
+            remark: cleanRemark,
             online: c.online,
           ));
           addedUids.add(c.userId);
@@ -369,7 +386,7 @@ extension PocketAuthPairingExtension on PocketController {
       if ((pairedNodeUid == null || pairedNodeUid!.isEmpty) &&
           machines.isNotEmpty) {
         pairedNodeUid = machines.first.nodeUid;
-        pairedHostName = machines.first.hostName;
+        pairedHostName = machines.first.displayName;
         changed = true;
       }
 
@@ -803,12 +820,57 @@ extension PocketAuthPairingExtension on PocketController {
   }
 
 
+  /// Renames a paired computer by updating its IM contact remark (`CONTACT/{uid}/remark`).
+  /// Passing an empty or whitespace-only string clears the remark and restores the original host name.
+  Future<String?> renameMachine(String nodeUid, String rawRemark) async {
+    final uid = nodeUid.trim();
+    if (uid.isEmpty) return l10n.t('无效的电脑标识', 'Invalid computer ID');
+    final idx = machines.indexWhere((m) => m.nodeUid == uid);
+    if (idx < 0) return l10n.t('未找到该电脑', 'Computer not found');
+
+    var cleaned = rawRemark.replaceAll(RegExp(r'[\r\n\t]+'), ' ').trim();
+    if (cleaned.runes.length > 100) {
+      cleaned = String.fromCharCodes(cleaned.runes.take(100)).trim();
+    }
+    final initialHost = machines[idx].hostName.trim();
+    if (cleaned == initialHost) {
+      cleaned = '';
+    }
+
+    try {
+      await _sdk.setContactRemark(uid, cleaned);
+    } catch (e) {
+      return l10n.t('重命名失败：$e', 'Rename failed: $e');
+    }
+
+    final currentIdx = machines.indexWhere((item) => item.nodeUid == uid);
+    if (currentIdx < 0) return null;
+    final m = machines[currentIdx];
+    m.remark = cleaned;
+    final effective = m.displayName;
+    if (pairedNodeUid == uid) {
+      pairedHostName = effective;
+      if (relayReady) {
+        statusBanner = '已在线 · $effective';
+      }
+    }
+    for (final s in sessions) {
+      if (s.machineUid == uid) {
+        s.machineName = effective;
+      }
+    }
+    await _saveMachinesToPrefs();
+    _scheduleSaveWorkspaceCache();
+    _emitChange();
+    return null;
+  }
+
   Future<void> revokePairedComputer([String? targetUid, bool uninstall = false]) async {
     final uid = targetUid ?? pairedNodeUid;
     if (uid == null || uid.isEmpty) return;
     final targetMatch = machines.where((m) => m.nodeUid == uid);
     final removedName = targetMatch.isNotEmpty
-        ? targetMatch.first.hostName
+        ? targetMatch.first.displayName
         : (uid == pairedNodeUid ? (pairedHostName ?? uid) : uid);
     final removedConvId = targetMatch.isNotEmpty ? targetMatch.first.conversationId : '';
     try {
@@ -854,7 +916,7 @@ extension PocketAuthPairingExtension on PocketController {
       activeSession = null;
     } else if (wasCurrent) {
       pairedNodeUid = machines.first.nodeUid;
-      pairedHostName = machines.first.hostName;
+      pairedHostName = machines.first.displayName;
       tools = [];
       projects = [];
       switchedToNext = true;
@@ -883,7 +945,7 @@ extension PocketAuthPairingExtension on PocketController {
     if (uid == null || uid.isEmpty) return;
     final targetMatch = machines.where((m) => m.nodeUid == uid);
     final removedName = targetMatch.isNotEmpty
-        ? targetMatch.first.hostName
+        ? targetMatch.first.displayName
         : (uid == pairedNodeUid ? (pairedHostName ?? uid) : uid);
     final removedConvId = targetMatch.isNotEmpty ? targetMatch.first.conversationId : '';
     if (removedConvId.isNotEmpty) {
@@ -923,7 +985,7 @@ extension PocketAuthPairingExtension on PocketController {
     } else if (wasCurrent) {
       final next = machines.first;
       pairedNodeUid = next.nodeUid;
-      pairedHostName = next.hostName;
+      pairedHostName = next.displayName;
       tools = List<ToolBadge>.from(_toolsByMachine[next.nodeUid] ?? const []);
       projects = List<ProjectItem>.from(_projectsByMachine[next.nodeUid] ?? const []);
       lastSyncLabel = next.unauthorized ? '无权访问（需重新配对）' : '等待同步';

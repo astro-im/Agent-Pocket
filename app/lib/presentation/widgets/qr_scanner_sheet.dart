@@ -124,8 +124,8 @@ class _ScanQrPairButton extends StatelessWidget {
                     const SizedBox(height: 1),
                     Text(
                       l.t(
-                        '对准电脑终端或 pair-qr.html 二维码，识别后自动连接',
-                        'Scan terminal QR or pair-qr.html to connect automatically',
+                        '对准电脑终端输出的二维码，识别后自动连接',
+                        'Scan the QR code in your desktop terminal to connect',
                       ),
                       style: TextStyle(fontSize: 11.5, color: p.text2),
                     ),
@@ -489,8 +489,8 @@ class _PairingQrScannerViewState extends State<_PairingQrScannerView>
         children: [
           Text(
             l.t(
-              '对准电脑终端输出的二维码（或 agent-pocket qr --open 打开的高清卡片）',
-              'Point at the QR code in your desktop terminal or agent-pocket qr --open card',
+              '对准电脑终端输出的配对二维码（可执行 agent-pocket qr 查看）',
+              'Point at the pairing QR code in your desktop terminal (run agent-pocket qr)',
             ),
             textAlign: TextAlign.center,
             style: const TextStyle(fontSize: 12.5, height: 1.4, color: Colors.white70),

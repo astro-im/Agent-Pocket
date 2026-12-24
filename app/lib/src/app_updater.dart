@@ -69,22 +69,37 @@ class AppUpdater {
       'https://agent-pocket-9h6wm4-public-bj.oss-cn-beijing.aliyuncs.com/releases/yudou-android-latest.json';
   static const MethodChannel _ch = MethodChannel('com.agentpocket/updater');
 
+  static const String _compiledVersion =
+      String.fromEnvironment('FLUTTER_BUILD_NAME', defaultValue: '0.3.3');
+  static const int _compiledBuild =
+      int.fromEnvironment('FLUTTER_BUILD_NUMBER', defaultValue: 8);
+
+  /// True when in-app version display and remote release check are supported.
+  static bool get canCheckUpdate => Platform.isAndroid || Platform.isIOS;
+
+  /// True when direct in-app APK download & self-installation OTA is supported.
   static bool get isSupported => Platform.isAndroid;
 
   static Future<AppVersionInfo> getCurrentVersion() async {
-    if (!isSupported) {
-      return const AppVersionInfo(version: '0.1.0', build: 1);
+    if (!canCheckUpdate) {
+      return const AppVersionInfo(
+        version: _compiledVersion,
+        build: _compiledBuild,
+      );
     }
     try {
       final raw = await _ch.invokeMethod<Map<dynamic, dynamic>>('getAppVersion');
       if (raw != null) {
         return AppVersionInfo(
-          version: (raw['version'] ?? '0.1.0').toString(),
-          build: (raw['build'] as num?)?.toInt() ?? 1,
+          version: (raw['version'] ?? _compiledVersion).toString(),
+          build: (raw['build'] as num?)?.toInt() ?? _compiledBuild,
         );
       }
     } catch (_) {}
-    return const AppVersionInfo(version: '0.1.0', build: 1);
+    return const AppVersionInfo(
+      version: _compiledVersion,
+      build: _compiledBuild,
+    );
   }
 
   static int _compareSemver(String a, String b) {
@@ -112,7 +127,7 @@ class AppUpdater {
 
   static Future<OtaCheckResult> checkForUpdate() async {
     final current = await getCurrentVersion();
-    if (!isSupported) {
+    if (!canCheckUpdate) {
       return OtaCheckResult(current: current, hasUpdate: false);
     }
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);

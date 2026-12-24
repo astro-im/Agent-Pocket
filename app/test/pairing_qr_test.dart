@@ -104,6 +104,8 @@ class _QrFakeSdk implements ImRelaySdk {
   @override
   Future<void> removeContact(String targetUserId) async {}
   @override
+  Future<void> setContactRemark(String targetUserId, String remark) async {}
+  @override
   Future<List<ContactEntry>> listContacts() async => const [];
   @override
   Future<List<SentFriendRequestEntry>> listSentFriendRequests({int status = 2}) async => const [];

@@ -145,11 +145,13 @@ class ContactPresenceEvent {
 class ContactEntry {
   final String userId;
   final String nickname;
+  final String remark;
   final bool online;
 
   const ContactEntry({
     required this.userId,
     this.nickname = '',
+    this.remark = '',
     this.online = false,
   });
 }
@@ -214,6 +216,7 @@ abstract interface class ImRelaySdk {
   Future<void> deleteConversation(String conversationId);
   Future<void> sendFriendRequest(String targetUserId, String message);
   Future<void> removeContact(String targetUserId);
+  Future<void> setContactRemark(String targetUserId, String remark);
   Future<List<ContactEntry>> listContacts();
   Future<List<SentFriendRequestEntry>> listSentFriendRequests({int status = 2});
   Future<Map<String, bool>> batchCheckOnlineStatus(List<String> userIds);

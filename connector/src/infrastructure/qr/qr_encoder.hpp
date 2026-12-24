@@ -26,7 +26,4 @@ std::string RenderQrTerminalUtf8(const QrMatrix& qr,
                                  const std::string& indent = "    ",
                                  int quiet_zone = 2);
 
-// Renders a QR matrix as a standalone crisp vector SVG string.
-std::string RenderQrSvg(const QrMatrix& qr, int module_px = 8, int quiet_zone = 3);
-
 }  // namespace agent_pocket

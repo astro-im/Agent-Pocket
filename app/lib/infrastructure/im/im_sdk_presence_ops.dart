@@ -60,6 +60,42 @@ mixin _ImSdkPresenceOps on _ImSdkBase {
     }
   }
 
+  Future<void> setContactRemark(String targetUserId, String remark) async {
+    if (_client == nullptr || targetUserId.isEmpty) {
+      throw StateError('setContactRemark: client not initialized');
+    }
+    final body = _encodeContactRemark(targetUserId, remark);
+    final modPtr = 'CONTACT'.toNativeUtf8();
+    final methodPtr = 'remark'.toNativeUtf8();
+    final targetPtr = targetUserId.toNativeUtf8();
+    final bodyPtr = body.isEmpty ? nullptr : calloc<Uint8>(body.length);
+    if (body.isNotEmpty) {
+      bodyPtr.asTypedList(body.length).setAll(0, body);
+    }
+    try {
+      await _runGuardedOp(
+        opName: 'setContactRemark',
+        timeout: const Duration(seconds: 10),
+        start: (tramp, slot) => _b.clientRequestTo(
+          _client,
+          modPtr,
+          methodPtr,
+          targetPtr,
+          bodyPtr,
+          body.length,
+          8000,
+          tramp,
+          slot,
+        ),
+      );
+    } finally {
+      calloc.free(modPtr);
+      calloc.free(methodPtr);
+      calloc.free(targetPtr);
+      if (bodyPtr != nullptr) calloc.free(bodyPtr);
+    }
+  }
+
   Future<Uint8List?> _rawSelfRequest(String module, String method, List<int> bodyBytes) async {
     if (_client == nullptr) return null;
     final modPtr = module.toNativeUtf8();
@@ -327,9 +363,36 @@ List<ContactEntry> _decodeContactList(Uint8List data) {
   return out;
 }
 
+List<int> _encodeVarint(int value) {
+  final out = <int>[];
+  var v = value;
+  while (v >= 0x80) {
+    out.add((v & 0x7f) | 0x80);
+    v >>= 7;
+  }
+  out.add(v & 0x7f);
+  return out;
+}
+
+void _appendPbStringField(List<int> out, int fieldNumber, String value) {
+  if (value.isEmpty) return;
+  final bytes = utf8.encode(value);
+  out.addAll(_encodeVarint((fieldNumber << 3) | 2));
+  out.addAll(_encodeVarint(bytes.length));
+  out.addAll(bytes);
+}
+
+List<int> _encodeContactRemark(String targetUserId, String remark) {
+  final out = <int>[];
+  _appendPbStringField(out, 1, targetUserId);
+  _appendPbStringField(out, 2, remark);
+  return out;
+}
+
 ContactEntry? _decodeContactEntry(Uint8List data, int start, int end) {
   String uid = '';
   String nickname = '';
+  String remark = '';
   int relationship = 1;
   int onlineStatus = 0;
   int pos = start;
@@ -339,12 +402,13 @@ ContactEntry? _decodeContactEntry(Uint8List data, int start, int end) {
     pos = tag.$2;
     final field = tag.$1 >> 3;
     final wire = tag.$1 & 7;
-    if ((field == 1 || field == 3) && wire == 2) {
+    if ((field == 1 || field == 3 || field == 5) && wire == 2) {
       final len = _pbReadVarint(data, pos, end);
       if (len == null || len.$2 + len.$1 > end) return null;
       final s = utf8.decode(data.sublist(len.$2, len.$2 + len.$1), allowMalformed: true).trim();
       if (field == 1) uid = s;
       if (field == 3) nickname = s;
+      if (field == 5) remark = s;
       pos = len.$2 + len.$1;
     } else if ((field == 6 || field == 7) && wire == 0) {
       final v = _pbReadVarint(data, pos, end);
@@ -359,7 +423,12 @@ ContactEntry? _decodeContactEntry(Uint8List data, int start, int end) {
     }
   }
   if (uid.isEmpty || (relationship != 0 && relationship != 1)) return null;
-  return ContactEntry(userId: uid, nickname: nickname, online: onlineStatus != 0);
+  return ContactEntry(
+    userId: uid,
+    nickname: nickname,
+    remark: remark,
+    online: onlineStatus != 0,
+  );
 }
 
 List<SentFriendRequestEntry> _decodeSentFriendRequestList(Uint8List data) {

@@ -39,6 +39,5 @@ void RemoveCustomSessionTitle(const std::string& tool_id, const std::string& ses
 
 std::string BuildGitDiffJsonImpl(const std::string& cwd);
 void EnableUtf8Console();
-bool OpenLocalFileInBrowser(const std::string& path);
 
 }  // namespace agent_pocket

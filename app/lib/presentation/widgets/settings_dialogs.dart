@@ -54,7 +54,7 @@ Future<bool> _confirmRemoveMachineDialog(
       builder: (ctx, setDialogState) => AlertDialog(
         backgroundColor: p.sheetBg,
         title: Text(
-          l.t('移除「${machine.hostName}」？', 'Remove "${machine.hostName}"?'),
+          l.t('移除「${machine.displayName}」？', 'Remove "${machine.displayName}"?'),
           style: TextStyle(color: p.text),
         ),
         content: Column(
@@ -138,6 +138,167 @@ Future<bool> _confirmRemoveMachineDialog(
     return true;
   }
   return false;
+}
+
+Future<bool> _showRenameMachineDialog(
+  BuildContext context,
+  PocketController ctrl,
+  _PocketPalette p,
+  PairedMachine machine,
+) async {
+  final l = ctrl.l10n;
+  final renamed = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => _RenameMachineDialog(ctrl: ctrl, p: p, machine: machine),
+  );
+  if (renamed == true && context.mounted) {
+    _showOverlayToast(
+      context,
+      p,
+      l.t('电脑名称已更新', 'Computer name updated'),
+    );
+    return true;
+  }
+  return false;
+}
+
+class _RenameMachineDialog extends StatefulWidget {
+  final PocketController ctrl;
+  final _PocketPalette p;
+  final PairedMachine machine;
+
+  const _RenameMachineDialog({
+    required this.ctrl,
+    required this.p,
+    required this.machine,
+  });
+
+  @override
+  State<_RenameMachineDialog> createState() => _RenameMachineDialogState();
+}
+
+class _RenameMachineDialogState extends State<_RenameMachineDialog> {
+  late final TextEditingController _textCtrl;
+  String? _errorText;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _textCtrl = TextEditingController(text: widget.machine.displayName);
+    _textCtrl.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: _textCtrl.text.length,
+    );
+  }
+
+  @override
+  void dispose() {
+    _textCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit(String targetValue) async {
+    if (_saving) return;
+    setState(() {
+      _saving = true;
+      _errorText = null;
+    });
+    final err = await widget.ctrl.renameMachine(widget.machine.nodeUid, targetValue);
+    if (!mounted) return;
+    if (err != null) {
+      setState(() {
+        _saving = false;
+        _errorText = err;
+      });
+      return;
+    }
+    Navigator.pop(context, true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = widget.ctrl.l10n;
+    final p = widget.p;
+    final machine = widget.machine;
+    final hasCustomRemark = machine.remark.trim().isNotEmpty;
+
+    return AlertDialog(
+      backgroundColor: p.sheetBg,
+      title: Text(
+        l.t('重命名电脑', 'Rename Computer'),
+        style: TextStyle(color: p.text),
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextField(
+            controller: _textCtrl,
+            autofocus: true,
+            maxLength: 50,
+            textInputAction: TextInputAction.done,
+            style: TextStyle(color: p.text, fontSize: 14.5),
+            decoration: InputDecoration(
+              hintText: machine.hostName,
+              hintStyle: TextStyle(color: p.text3),
+              labelText: l.t('电脑备注名', 'Display Name'),
+              labelStyle: TextStyle(color: p.text2),
+              errorText: _errorText,
+              filled: true,
+              fillColor: p.surface2,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: BorderSide(color: p.border),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: BorderSide(color: p.border),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: BorderSide(color: p.accent, width: 1.4),
+              ),
+            ),
+            onSubmitted: _submit,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            l.t(
+              '原始主机名：${machine.hostName} · 端点 ${machine.nodeUid}',
+              'Host: ${machine.hostName} · Node ${machine.nodeUid}',
+            ),
+            style: TextStyle(fontSize: 11.5, color: p.text3),
+          ),
+        ],
+      ),
+      actions: [
+        if (hasCustomRemark)
+          TextButton(
+            onPressed: _saving ? null : () => _submit(''),
+            child: Text(
+              l.t('恢复默认', 'Reset'),
+              style: TextStyle(color: p.text2),
+            ),
+          ),
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context, false),
+          child: Text(l.t('取消', 'Cancel')),
+        ),
+        FilledButton(
+          onPressed: _saving ? null : () => _submit(_textCtrl.text),
+          style: FilledButton.styleFrom(backgroundColor: p.accent),
+          child: _saving
+              ? const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                )
+              : Text(l.t('保存', 'Save')),
+        ),
+      ],
+    );
+  }
 }
 
 void _showOverlayToast(

@@ -322,7 +322,7 @@ try {
         Start-Sleep -Milliseconds 350
         if (Test-Path $LogOut) {
             $Content = Get-Content -Path $LogOut -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
-            if ($Content -and ($Content -match "后台中转监听运行中|高清卡片|已绑定主人账号|尚未配置")) {
+            if ($Content -and ($Content -match "后台中转监听运行中|已绑定主人账号|尚未配置")) {
                 break
             }
         }

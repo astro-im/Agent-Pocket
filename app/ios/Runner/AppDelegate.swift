@@ -46,6 +46,22 @@ import UIKit
       }
     }
     feedbackChannel = channel
+
+    let updaterChannel = FlutterMethodChannel(
+      name: "com.agentpocket/updater",
+      binaryMessenger: registrar.messenger()
+    )
+    updaterChannel.setMethodCallHandler { call, result in
+      if call.method == "getAppVersion" {
+        let info = Bundle.main.infoDictionary
+        let ver = (info?["CFBundleShortVersionString"] as? String) ?? "0.3.3"
+        let buildStr = (info?["CFBundleVersion"] as? String) ?? "8"
+        let build = Int(buildStr) ?? 8
+        result(["version": ver, "build": build])
+      } else {
+        result(FlutterMethodNotImplemented)
+      }
+    }
   }
 
   private func triggerHaptic(kind: String) {

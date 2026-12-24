@@ -14,13 +14,10 @@ std::string BuildPairingQrUri(const PairingCode& pair);
 std::string RenderPairingQrTerminal(const PairingCode& pair,
                                     const std::string& indent = "    ");
 
-// Renders a standalone SVG QR code for the given pairing code.
-std::string RenderPairingQrSvg(const PairingCode& pair);
-
-// Atomically writes ~/.agent-pocket/pairing.json and ~/.agent-pocket/pair-qr.html (0600).
+// Atomically writes ~/.agent-pocket/pairing.json (0600) so `agent-pocket qr` can display it in shell.
 void WritePairingQrFiles(const std::string& state_dir, const PairingCode& pair);
 
-// Removes ~/.agent-pocket/pairing.json and ~/.agent-pocket/pair-qr.html once paired or revoked.
+// Removes ~/.agent-pocket/pairing.json once paired or revoked.
 void RemovePairingQrFiles(const std::string& state_dir);
 
 // Loads an active, non-expired PairingCode from ~/.agent-pocket/pairing.json if present.

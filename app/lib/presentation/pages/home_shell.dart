@@ -26,7 +26,7 @@ class _HomeShellState extends State<_HomeShell> {
   }
 
   void _scheduleSilentOtaCheck() {
-    if (_otaAutoChecked || !AppUpdater.isSupported) return;
+    if (_otaAutoChecked || !AppUpdater.canCheckUpdate) return;
     _otaAutoChecked = true;
     Future<void>.delayed(const Duration(seconds: 2), () async {
       if (!mounted) return;

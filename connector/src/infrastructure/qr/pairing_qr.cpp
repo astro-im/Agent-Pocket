@@ -64,46 +64,6 @@ void WriteAtomicRestricted(const std::string& target_path, const std::string& co
   RestrictPermissions(target_path, false);
 }
 
-std::string BuildPairingHtmlPage(const PairingCode& pair, const std::string& svg) {
-  std::string code = ToUpperAscii(pair.Formatted());
-  std::ostringstream html;
-  html << "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"UTF-8\">"
-       << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-       << "<title>语兜 Agent-Pocket · 扫码连接电脑</title>"
-       << "<style>"
-       << "body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;"
-       << "background:#0B0D12;color:#F3F4F6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;}"
-       << ".card{background:#151923;border:1px solid #262C3A;border-radius:22px;padding:30px 28px;"
-       << "max-width:360px;width:90%;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,.45);}"
-       << "h1{margin:0 0 6px;font-size:20px;font-weight:700;}"
-       << ".sub{margin:0 0 20px;font-size:13px;color:#9CA3AF;line-height:1.5;}"
-       << ".qr{display:inline-block;padding:12px;background:#FFF;border-radius:18px;box-shadow:0 8px 24px rgba(0,0,0,.25);}"
-       << ".qr svg{display:block;width:228px;height:228px;}"
-       << ".code-box{margin-top:18px;padding:11px 14px;background:#0F1219;border:1px solid #2A3142;"
-       << "border-radius:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;}"
-       << ".code{font-family:Menlo,Consolas,monospace;font-size:15px;font-weight:700;letter-spacing:.6px;color:#E5E7EB;}"
-       << "button{background:#3B82F6;color:#FFF;border:0;border-radius:8px;padding:6px 12px;"
-       << "font-size:12.5px;font-weight:600;cursor:pointer;}"
-       << "button:active{transform:scale(.97);}"
-       << ".foot{margin-top:14px;font-size:12px;color:#6B7280;}"
-       << "</style></head><body><div class=\"card\">"
-       << "<h1>扫码连接这台电脑</h1>"
-       << "<p class=\"sub\">打开手机或 iPad 上的「语兜」App，点击「扫码连接」对准下方二维码即可自动绑定。</p>"
-       << "<div class=\"qr\">" << svg << "</div>"
-       << "<div class=\"code-box\"><span class=\"code\" id=\"pc\">" << JsonEscape(code) << "</span>"
-       << "<button onclick=\"copyCode(this)\">复制</button></div>"
-       << "<div class=\"foot\">一次性配对码 10 分钟内有效 · 连续输错 3 次自动换新</div>"
-       << "</div><script>"
-       << "function copyCode(btn){var s=document.getElementById('pc').textContent;"
-       << "var ok=function(){btn.textContent='已复制';setTimeout(function(){btn.textContent='复制'},1500)};"
-       << "var fb=function(){var t=document.createElement('textarea');t.value=s;t.style.position='fixed';"
-       << "t.style.opacity='0';document.body.appendChild(t);t.select();try{if(document.execCommand('copy'))ok()}catch(e){}"
-       << "document.body.removeChild(t)};"
-       << "if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(s).then(ok).catch(fb)}else{fb()}}"
-       << "</script></body></html>\n";
-  return html.str();
-}
-
 }  // namespace
 
 std::string BuildPairingQrUri(const PairingCode& pair) {
@@ -113,11 +73,6 @@ std::string BuildPairingQrUri(const PairingCode& pair) {
 std::string RenderPairingQrTerminal(const PairingCode& pair, const std::string& indent) {
   auto qr = EncodeQrCode(BuildPairingQrUri(pair));
   return RenderQrTerminalUtf8(qr, indent, 2);
-}
-
-std::string RenderPairingQrSvg(const PairingCode& pair) {
-  auto qr = EncodeQrCode(BuildPairingQrUri(pair));
-  return RenderQrSvg(qr, 8, 3);
 }
 
 void WritePairingQrFiles(const std::string& state_dir, const PairingCode& pair) {
@@ -135,18 +90,12 @@ void WritePairingQrFiles(const std::string& state_dir, const PairingCode& pair) 
      << "  \"expires_at_sec\": " << pair.expires_at_sec << "\n"
      << "}\n";
   WriteAtomicRestricted(state_dir + "/pairing.json", js.str());
-
-  std::string svg = RenderPairingQrSvg(pair);
-  if (!svg.empty()) {
-    WriteAtomicRestricted(state_dir + "/pair-qr.html", BuildPairingHtmlPage(pair, svg));
-  }
 }
 
 void RemovePairingQrFiles(const std::string& state_dir) {
   if (state_dir.empty()) return;
   std::error_code ec;
   fs::remove(state_dir + "/pairing.json", ec);
-  fs::remove(state_dir + "/pair-qr.html", ec);
 }
 
 bool TryLoadActivePairingCode(const std::string& state_dir, PairingCode* out_pair) {

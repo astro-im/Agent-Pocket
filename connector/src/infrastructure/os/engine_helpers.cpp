@@ -332,15 +332,4 @@ void EnableUtf8Console() {
 #endif
 }
 
-bool OpenLocalFileInBrowser(const std::string& path) {
-  if (path.empty() || !PathExists(path)) return false;
-#ifdef __APPLE__
-  return RunCommand("open " + ShellQuote(path) + " >/dev/null 2>&1", "", 4000).exit_code == 0;
-#elif defined(_WIN32)
-  return RunCommand("cmd /c start \"\" " + ShellQuote(path) + " >NUL 2>&1", "", 4000).exit_code == 0;
-#else
-  return RunCommand("xdg-open " + ShellQuote(path) + " >/dev/null 2>&1", "", 4000).exit_code == 0;
-#endif
-}
-
 }  // namespace agent_pocket

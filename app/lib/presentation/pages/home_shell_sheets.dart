@@ -6,12 +6,14 @@ extension _HomeShellSheets on _HomeShellState {
       context: context,
       p: p,
       maxDialogWidth: 460,
-      builder: (ctx) => SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
-          child: SingleChildScrollView(
-            child: Column(
+      builder: (ctx) => AnimatedBuilder(
+        animation: c,
+        builder: (ctx, _) => SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
+            child: SingleChildScrollView(
+              child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -80,7 +82,7 @@ extension _HomeShellSheets on _HomeShellState {
                     color: c.selectedMachineFilter == m.nodeUid ? p.accent : p.text2,
                   ),
                   title: Text(
-                    m.hostName,
+                    m.displayName,
                     style: TextStyle(
                       fontSize: 14,
                       fontWeight: c.selectedMachineFilter == m.nodeUid ? FontWeight.w600 : FontWeight.w400,
@@ -88,7 +90,7 @@ extension _HomeShellSheets on _HomeShellState {
                     ),
                   ),
                   subtitle: Text(
-                    '端点 ${m.nodeUid}',
+                    '${m.remark.trim().isNotEmpty && m.remark.trim() != m.hostName ? "${m.hostName} · " : ""}端点 ${m.nodeUid}',
                     style: TextStyle(fontSize: 11.5, color: p.text3),
                   ),
                   trailing: Row(
@@ -105,13 +107,24 @@ extension _HomeShellSheets on _HomeShellState {
                             shape: BoxShape.circle,
                           ),
                         ),
-                      const SizedBox(width: 6),
+                      if (!m.unauthorized) ...[
+                        const SizedBox(width: 4),
+                        IconButton(
+                          tooltip: c.l10n.t('重命名电脑', 'Rename Computer'),
+                          icon: Icon(Icons.edit_outlined, size: 17, color: p.text3),
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(minWidth: 30, minHeight: 32),
+                          onPressed: () => _showRenameMachineDialog(ctx, c, p, m),
+                        ),
+                      ],
+                      const SizedBox(width: 2),
                       IconButton(
                         tooltip: c.l10n.t('移除电脑', 'Remove Computer'),
                         icon: Icon(Icons.delete_outline_rounded, size: 18, color: p.text3),
                         visualDensity: VisualDensity.compact,
                         padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                        constraints: const BoxConstraints(minWidth: 30, minHeight: 32),
                         onPressed: () async {
                           final removed = await _confirmRemoveMachineDialog(ctx, c, p, m);
                           if (removed && ctx.mounted) {
@@ -129,6 +142,7 @@ extension _HomeShellSheets on _HomeShellState {
               ],
             ],
           ),
+        ),
         ),
         ),
       ),
@@ -337,7 +351,7 @@ extension _HomeShellSheets on _HomeShellState {
                                 ),
                                 const SizedBox(width: 6),
                                 Text(
-                                  m.hostName,
+                                  m.displayName,
                                   style: TextStyle(
                                     fontSize: 12.5,
                                     fontWeight: selected ? FontWeight.w600 : FontWeight.w400,

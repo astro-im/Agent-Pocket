@@ -29,7 +29,7 @@ namespace fs = std::filesystem;
 using namespace agent_pocket;
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.4"
+#define AGENT_POCKET_VERSION "0.3.5"
 #endif
 #ifndef AGENT_POCKET_DEFAULT_APP_ID
 #define AGENT_POCKET_DEFAULT_APP_ID ""
@@ -81,7 +81,7 @@ void PrintUsage() {
       << "  agent-pocket status                                  查看后台运行状态、绑定信息、SDK 版本与工具就绪摘要\n"
       << "  agent-pocket up [-d|--daemon] [--app-id ID --secret S --nav URL]\n"
       << "                                                       启动连接器（默认前台运行；加 -d/--daemon 转入后台常驻）\n"
-      << "  agent-pocket qr [--open]                             显示当前有效配对二维码与配对码（--open 在浏览器打开高清二维码）\n"
+      << "  agent-pocket qr                                      在终端直接显示当前有效配对二维码与配对码\n"
       << "  agent-pocket setup [--force]                         桌面端一次性安装引导（初始化目录、体检本机工具与配对码）\n"
       << "  agent-pocket doctor                                  体检本机 AI 工具并给出 1 步补齐引导\n"
       << "  agent-pocket sessions [--tool all|antigravity|codex|dsh|cursor|workbuddy|qwen] [--limit 5]\n"
@@ -220,7 +220,6 @@ int main(int argc, char** argv) {
   }
 
   if (cmd == "qr" || cmd == "pair") {
-    bool open_browser = HasFlag(argc, argv, "--open");
     std::string state_dir = HomeDir() + "/.agent-pocket";
     std::string owner_path = state_dir + "/owner.json";
     if (PathExists(owner_path)) {
@@ -241,11 +240,7 @@ int main(int argc, char** argv) {
     }
     std::cout << "\n  语兜 Agent-Pocket · 手机扫码或输入配对码连接\n"
               << "    配对码    " << active_pair.Formatted() << "  （10 分钟内有效）\n\n"
-              << RenderPairingQrTerminal(active_pair, "    ") << "\n"
-              << "    高清卡片  " << (state_dir + "/pair-qr.html") << "\n\n";
-    if (open_browser) {
-      OpenLocalFileInBrowser(state_dir + "/pair-qr.html");
-    }
+              << RenderPairingQrTerminal(active_pair, "    ") << "\n";
     return 0;
   }
 
@@ -545,10 +540,8 @@ int main(int argc, char** argv) {
     } else {
       std::cout << "    配对码    " << pair.Formatted()
                 << "     10 分钟后失效（错 3 次或超时自动换新码）\n"
-                << "    扫码配对  打开语兜 App 点击「扫码连接」对准下方二维码：\n\n"
-                << RenderPairingQrTerminal(pair, "    ") << "\n"
-                << "    高清卡片  " << (state_dir + "/pair-qr.html")
-                << "（也可运行 `agent-pocket qr --open` 打开）\n" << std::flush;
+                << "    扫码配对  打开语兜 App 点击「扫码连接」直接扫描下方二维码：\n\n"
+                << RenderPairingQrTerminal(pair, "    ") << "\n" << std::flush;
     }
 
     if (run_once) {
@@ -808,8 +801,8 @@ int main(int argc, char** argv) {
     if (qr_mat.size != 25 || !qr_mat.At(0, 0) || qr_mat.At(1, 1) || !qr_mat.At(2, 2)) {
       return fail("QR Version-2 matrix encoding");
     }
-    if (!PathExists(tmp_dir + "/pairing.json") || !PathExists(tmp_dir + "/pair-qr.html")) {
-      return fail("pairing QR files generated on startup");
+    if (!PathExists(tmp_dir + "/pairing.json")) {
+      return fail("pairing.json generated on startup");
     }
 
     // 1. 3 wrong friend-request pairing attempts must rotate code & reject with reason
@@ -839,8 +832,8 @@ int main(int argc, char** argv) {
     if (sent.empty() || ExtractJsonStringField(sent.back().json, "kind") != "pair.ack") {
       return fail("pair.ack after friend accept");
     }
-    if (PathExists(tmp_dir + "/pairing.json") || PathExists(tmp_dir + "/pair-qr.html")) {
-      return fail("pairing QR files removed after accept");
+    if (PathExists(tmp_dir + "/pairing.json")) {
+      return fail("pairing.json removed after accept");
     }
     // Another account's friend request after pairing must be rejected with ALREADY_PAIRED
     if (d.HandleFriendRequest({201, "phone_other", valid_code, 0}) ||

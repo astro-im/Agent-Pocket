@@ -57,7 +57,7 @@ const String _kInstallAgentPrompt =
     '• macOS / Linux: curl -fsSL https://agent-pocket-9h6wm4-public-bj.oss-cn-beijing.aliyuncs.com/releases/install.sh | bash -s -- --up\n'
     '• Windows PowerShell: irm https://agent-pocket-9h6wm4-public-bj.oss-cn-beijing.aliyuncs.com/releases/install.ps1 | iex\n'
     '（海外备用源: https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.sh 或 install.ps1）\n'
-    '执行后若为首次配对请把终端输出的配对码发给我（或打开 ~/.agent-pocket/pair-qr.html 供我扫码）；若为升级请告知新版本已重启生效；若提示本机已绑定其他账号，请先告诉我原账号 ID 并询问我是否换绑，不要自动解绑。';
+    '执行后若为首次配对请把终端输出的配对码发给我；若为升级请告知新版本已重启生效；若提示本机已绑定其他账号，请先告诉我原账号 ID 并询问我是否换绑，不要自动解绑。';
 
 
 class AgentPocketApp extends StatefulWidget {

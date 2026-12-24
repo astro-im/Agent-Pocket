@@ -43,6 +43,7 @@ class RelayConnectionState {
 class PairedMachine {
   final String nodeUid;
   String hostName;
+  String remark;
   String conversationId;
   bool online;
   String os;
@@ -57,6 +58,7 @@ class PairedMachine {
   PairedMachine({
     required this.nodeUid,
     required this.hostName,
+    this.remark = '',
     this.conversationId = '',
     this.online = false,
     this.os = '',
@@ -69,9 +71,13 @@ class PairedMachine {
     this.unauthorized = false,
   });
 
+  String get displayName =>
+      remark.trim().isNotEmpty ? remark.trim() : hostName;
+
   Map<String, dynamic> toJson() => {
         'node_uid': nodeUid,
         'host_name': hostName,
+        if (remark.trim().isNotEmpty) 'remark': remark.trim(),
         if (conversationId.isNotEmpty) 'conversation_id': conversationId,
         if (unauthorized) 'unauthorized': true,
       };
@@ -79,6 +85,7 @@ class PairedMachine {
   factory PairedMachine.fromJson(Map<String, dynamic> j) => PairedMachine(
         nodeUid: (j['node_uid'] ?? '').toString(),
         hostName: (j['host_name'] ?? j['node_uid'] ?? 'Mac').toString(),
+        remark: (j['remark'] ?? '').toString().trim(),
         conversationId: (j['conversation_id'] ?? '').toString(),
         unauthorized: j['unauthorized'] == true,
       );

@@ -363,7 +363,7 @@ class PocketController extends ChangeNotifier {
       return pairedHostName ?? l10n.t('我的电脑', 'My computer');
     }
     for (final m in machines) {
-      if (m.nodeUid == selectedMachineFilter) return m.hostName;
+      if (m.nodeUid == selectedMachineFilter) return m.displayName;
     }
     return pairedHostName ?? l10n.t('我的电脑', 'My computer');
   }
@@ -382,8 +382,8 @@ class PocketController extends ChangeNotifier {
     final trimmed = uid.trim();
     if (trimmed.isNotEmpty) {
       for (final m in machines) {
-        if (m.nodeUid == trimmed && m.hostName.trim().isNotEmpty) {
-          return m.hostName.trim();
+        if (m.nodeUid == trimmed && m.displayName.trim().isNotEmpty) {
+          return m.displayName.trim();
         }
       }
     }
@@ -653,7 +653,7 @@ class PocketController extends ChangeNotifier {
         orElse: () => machines.first,
       );
       pairedNodeUid = sel.nodeUid;
-      pairedHostName = sel.hostName;
+      pairedHostName = sel.displayName;
     } else {
       pairedNodeUid = null;
       pairedHostName = null;
@@ -824,7 +824,7 @@ class PocketController extends ChangeNotifier {
     if (match.isEmpty) return;
     final switched = pairedNodeUid != match.first.nodeUid;
     pairedNodeUid = match.first.nodeUid;
-    pairedHostName = match.first.hostName;
+    pairedHostName = match.first.displayName;
     if (selectedMachineFilter != 'all') {
       selectedMachineFilter = pairedNodeUid!;
     }

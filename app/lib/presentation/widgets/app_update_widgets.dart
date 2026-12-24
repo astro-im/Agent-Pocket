@@ -84,7 +84,7 @@ class _AppUpdateSettingsRowState extends State<_AppUpdateSettingsRow> {
                   Text(
                     _ver != null
                         ? l.t('当前版本 ${_ver!.display}', 'Current ${_ver!.display}')
-                        : l.t('检查最新安装包版本', 'Check for latest APK release'),
+                        : l.t('检查线上最新版本', 'Check for latest release'),
                     style: TextStyle(fontSize: 12, color: p.text3),
                   ),
                 ],
@@ -219,6 +219,7 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
     final p = widget.p;
     final l = widget.l;
     final latest = widget.latest;
+    final canDirectOta = AppUpdater.isSupported;
     final progress = (_total > 0) ? (_received / _total).clamp(0.0, 1.0) : null;
     final recvMb = (_received / (1024 * 1024)).toStringAsFixed(1);
     final totalMb = (_total > 0 ? (_total / (1024 * 1024)).toStringAsFixed(1) : '?');
@@ -247,7 +248,7 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
         children: [
           Text(
             '${widget.current.display} → v${latest.version} (build ${latest.build})'
-            '${latest.sizeLabel.isNotEmpty ? ' · ${latest.sizeLabel}' : ''}',
+            '${canDirectOta && latest.sizeLabel.isNotEmpty ? ' · ${latest.sizeLabel}' : ''}',
             style: TextStyle(fontSize: 12.5, color: p.text3),
           ),
           if (latest.notes.isNotEmpty) ...[
@@ -263,6 +264,16 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
                 latest.notes,
                 style: TextStyle(fontSize: 13, height: 1.45, color: p.text),
               ),
+            ),
+          ],
+          if (!canDirectOta) ...[
+            const SizedBox(height: 10),
+            Text(
+              l.t(
+                'iOS 受系统沙盒限制不支持应用内直接安装更新包，请通过 TestFlight 或连接电脑使用 Flutter / Xcode 更新。',
+                'iOS does not allow in-app package installation; please update via TestFlight or Xcode / Flutter.',
+              ),
+              style: TextStyle(fontSize: 12, height: 1.4, color: p.text2),
             ),
           ],
           if (_downloading) ...[
@@ -315,38 +326,46 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
         ],
       ),
       actions: [
-        TextButton(
-          onPressed: () {
-            _cancelled = true;
-            Navigator.of(context).pop();
-          },
-          child: Text(
-            _downloading ? l.t('取消下载', 'Cancel') : l.t('稍后再说', 'Later'),
-            style: TextStyle(color: p.text2),
-          ),
-        ),
-        if (_needInstallPerm && _downloadedPath != null) ...[
+        if (!canDirectOta)
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: p.accent),
+            onPressed: () => Navigator.of(context).pop(),
+            child: Text(l.t('知道了', 'Got it')),
+          )
+        else ...[
           TextButton(
-            onPressed: () => AppUpdater.openInstallPermissionSettings(),
-            child: Text(l.t('去授权', 'Settings'), style: TextStyle(color: p.accent)),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: p.accent),
-            onPressed: () => _triggerInstall(_downloadedPath!),
-            child: Text(l.t('继续安装', 'Continue Install')),
-          ),
-        ] else if (!_downloading)
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: p.accent),
-            onPressed: _downloadedPath != null
-                ? () => _triggerInstall(_downloadedPath!)
-                : _startDownload,
+            onPressed: () {
+              _cancelled = true;
+              Navigator.of(context).pop();
+            },
             child: Text(
-              _downloadedPath != null
-                  ? l.t('立即安装', 'Install Now')
-                  : (_error != null ? l.t('重试下载', 'Retry') : l.t('立即更新', 'Update Now')),
+              _downloading ? l.t('取消下载', 'Cancel') : l.t('稍后再说', 'Later'),
+              style: TextStyle(color: p.text2),
             ),
           ),
+          if (_needInstallPerm && _downloadedPath != null) ...[
+            TextButton(
+              onPressed: () => AppUpdater.openInstallPermissionSettings(),
+              child: Text(l.t('去授权', 'Settings'), style: TextStyle(color: p.accent)),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: p.accent),
+              onPressed: () => _triggerInstall(_downloadedPath!),
+              child: Text(l.t('继续安装', 'Continue Install')),
+            ),
+          ] else if (!_downloading)
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: p.accent),
+              onPressed: _downloadedPath != null
+                  ? () => _triggerInstall(_downloadedPath!)
+                  : _startDownload,
+              child: Text(
+                _downloadedPath != null
+                    ? l.t('立即安装', 'Install Now')
+                    : (_error != null ? l.t('重试下载', 'Retry') : l.t('立即更新', 'Update Now')),
+              ),
+            ),
+        ],
       ],
     );
   }

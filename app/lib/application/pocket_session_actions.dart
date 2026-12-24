@@ -115,7 +115,7 @@ extension PocketSessionActionsExtension on PocketController {
         : toolId;
     final hostLabel = machines
         .where((m) => m.nodeUid == targetNodeUid)
-        .map((m) => m.hostName)
+        .map((m) => m.displayName)
         .firstOrNull ?? (pairedHostName ?? targetNodeUid);
     final sess = PocketSession(
       localId: 's_${DateTime.now().millisecondsSinceEpoch}',

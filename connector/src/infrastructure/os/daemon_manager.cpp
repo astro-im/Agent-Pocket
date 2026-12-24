@@ -182,8 +182,7 @@ void PrintCurrentBindingOrPairingSummary(const std::string& state_dir) {
   PairingCode active_pair;
   if (TryLoadActivePairingCode(state_dir, &active_pair)) {
     std::cout << "    配对码    " << active_pair.Formatted() << "  （10 分钟内有效）\n\n"
-              << RenderPairingQrTerminal(active_pair, "    ") << "\n"
-              << "    高清卡片  " << (state_dir + "/pair-qr.html") << "\n";
+              << RenderPairingQrTerminal(active_pair, "    ") << "\n";
   }
 }
 
@@ -333,7 +332,6 @@ int StartConnectorDaemon(const DaemonStartOptions& opts) {
     std::this_thread::sleep_for(std::chrono::milliseconds(250));
     captured = ReadLogFromOffset(log_path, log_offset);
     if (captured.find("后台中转监听运行中") != std::string::npos ||
-        captured.find("高清卡片") != std::string::npos ||
         captured.find("已绑定主人账号") != std::string::npos ||
         captured.find("尚未配置") != std::string::npos ||
         captured.find("失败:") != std::string::npos) {
