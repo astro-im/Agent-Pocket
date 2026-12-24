@@ -131,6 +131,18 @@ SessionOptions GetToolSessionOptions(const std::string& tool_id, const std::stri
   return SessionConfigStore::Load(tool_id, session_id);
 }
 
+std::string DetectToolSessionModel(const std::string& tool_id, const std::string& session_id) {
+  SessionOptions opts = SessionConfigStore::Load(tool_id, session_id);
+  if (!opts.model.empty() && opts.model != "auto" && opts.model != "Auto") {
+    return opts.model;
+  }
+  EnsureEnginesRegistered();
+  auto* engine = EngineRegistry::Instance().Find(tool_id);
+  std::string detected = (engine && !session_id.empty()) ? engine->DetectSessionModel(session_id)
+                                                         : std::string();
+  return !detected.empty() ? detected : opts.model;
+}
+
 std::string GetCustomSessionTitle(const std::string& tool_id, const std::string& session_id) {
   return LoadCustomSessionTitle(tool_id, session_id);
 }

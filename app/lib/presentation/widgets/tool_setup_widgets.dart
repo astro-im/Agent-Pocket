@@ -576,20 +576,39 @@ class _ToolRow extends StatelessWidget {
                 dimmed: !ok,
               ),
               const SizedBox(width: 10),
-              Text(
-                _toolDisplayName(tool.id),
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
-                  color: notInstalled ? p.text3 : p.text,
+              Expanded(
+                child: Text(
+                  _toolDisplayName(tool.id),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                    color: notInstalled ? p.text3 : p.text,
+                  ),
                 ),
               ),
-              const Spacer(),
-              Text(
-                notInstalled && tool.sessionCount == 0
-                    ? statusLabel
-                    : '$statusLabel · ${tool.sessionCount} 会话',
-                style: TextStyle(fontSize: 12, color: statusColor),
+              if (!notInstalled || tool.sessionCount > 0) ...[
+                Text(
+                  '${tool.sessionCount} 会话',
+                  style: TextStyle(fontSize: 11.5, color: p.text3),
+                ),
+                const SizedBox(width: 8),
+              ],
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7.5, vertical: 2.5),
+                decoration: BoxDecoration(
+                  color: statusColor.withValues(alpha: p.isDark ? 0.16 : 0.10),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  statusLabel,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: statusColor,
+                  ),
+                ),
               ),
             ],
           ),

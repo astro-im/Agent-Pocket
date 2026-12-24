@@ -119,10 +119,14 @@ bool ConnectorDispatcher::HandleSessionCommand(const std::string& kind,
     PendingInteraction pending_a;
     PendingInteraction pending_q;
     bool running = false;
+    std::string eff_model;
+    SessionOptions opts;
     if (!sid.empty()) {
       pending_a = DetectPendingToolApproval(tool, sid);
       pending_q = DetectPendingToolQuestion(tool, sid);
       running = !pending_a.found && !pending_q.found && IsToolSessionRunning(tool, sid);
+      eff_model = DetectToolSessionModel(tool, sid);
+      opts = GetToolSessionOptions(tool, sid);
     }
     std::ostringstream os;
     os << "{\"session_id\":\"" << JsonEscape(client_sid)
@@ -130,8 +134,14 @@ bool ConnectorDispatcher::HandleSessionCommand(const std::string& kind,
        << "\",\"runtime_session_id\":\"" << JsonEscape(sid)
        << "\",\"running\":" << (running ? "true" : "false")
        << ",\"has_pending_approval\":" << (pending_a.found ? "true" : "false")
-       << ",\"has_pending_question\":" << (pending_q.found ? "true" : "false")
-       << ",\"messages\":[";
+       << ",\"has_pending_question\":" << (pending_q.found ? "true" : "false");
+    if (!eff_model.empty()) {
+      os << ",\"model\":\"" << JsonEscape(eff_model) << "\"";
+    }
+    if (!opts.permission_mode.empty()) {
+      os << ",\"permission_mode\":\"" << JsonEscape(opts.permission_mode) << "\"";
+    }
+    os << ",\"messages\":[";
     for (size_t i = 0; i < msgs.size(); ++i) {
       if (i > 0) os << ",";
       os << "{\"role\":\"" << JsonEscape(msgs[i].role) << "\",\"text\":\""

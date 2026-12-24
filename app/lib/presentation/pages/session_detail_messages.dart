@@ -125,6 +125,7 @@ extension _SessionDetailMessages on _SessionDetailBodyState {
   void _showMessageActionSheet(BuildContext context, ChatEntry m, _PocketPalette p) {
     final sess = widget.ctrl.activeSession;
     if (sess == null || m.recalled) return;
+    _dismissKeyboard();
     final l = widget.ctrl.l10n;
     final isUser = m.kind == MessageKind.user;
     HapticFeedback.lightImpact();

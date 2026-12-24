@@ -888,6 +888,35 @@ class PocketController extends ChangeNotifier {
     await syncNode();
   }
 
+  List<ToolBadge> toolsForMachine(String? nodeUid) {
+    final uid = nodeUid?.trim() ?? '';
+    if (uid.isNotEmpty) {
+      final cached = _toolsByMachine[uid];
+      if (cached != null) return cached;
+      if (uid == pairedNodeUid) return tools;
+      return const <ToolBadge>[];
+    }
+    return tools;
+  }
+
+  ToolBadge? toolBadgeFor(String toolId, {String machineUid = ''}) {
+    final uid = machineUid.trim();
+    if (uid.isNotEmpty) {
+      for (final t in toolsForMachine(uid)) {
+        if (t.id == toolId) return t;
+      }
+    }
+    for (final t in tools) {
+      if (t.id == toolId) return t;
+    }
+    for (final list in _toolsByMachine.values) {
+      for (final t in list) {
+        if (t.id == toolId) return t;
+      }
+    }
+    return null;
+  }
+
   List<ProjectItem> projectsForTool(String toolId) =>
       projects.where((p) => p.toolId == toolId).toList();
 

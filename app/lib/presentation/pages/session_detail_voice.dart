@@ -2,6 +2,7 @@ part of '../../main.dart';
 
 extension _SessionDetailVoice on _SessionDetailBodyState {
   Future<void> _openExpandedEditor(BuildContext context, _PocketPalette p) async {
+    _dismissKeyboard();
     final res = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
@@ -125,6 +126,8 @@ extension _SessionDetailVoice on _SessionDetailBodyState {
     );
     if (res == 'send') {
       _submitInput();
+    } else {
+      _dismissKeyboard();
     }
   }
 
@@ -251,6 +254,7 @@ extension _SessionDetailVoice on _SessionDetailBodyState {
       _rebuild(() => _voiceBarMode = false);
       return;
     }
+    _dismissKeyboard();
     final hasModel = await _asr.isModelDownloaded();
     if (!mounted) return;
     if (!hasModel) {
@@ -263,6 +267,7 @@ extension _SessionDetailVoice on _SessionDetailBodyState {
 
   Future<void> _startVoiceHold() async {
     if (_voiceFinalizing) return;
+    _dismissKeyboard();
     if (!_asr.isReady) {
       final hasModel = await _asr.isModelDownloaded();
       if (!mounted) return;

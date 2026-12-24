@@ -68,9 +68,22 @@ void _showSessionInfoSheet(
         final projectName = session.effectiveProjectName;
         final cwd = session.cwd.trim();
         final toolLabel = _sessionToolDisplayName(session.toolId);
-        final permLabel = session.permissionMode.trim().isNotEmpty
-            ? _permissionModeLabel(session.permissionMode.trim(), l)
+        final toolBadge = _findToolBadge(ctrl, session.toolId, machineUid: targetUid);
+        final explicitModel = session.model.trim();
+        final defaultModel = toolBadge?.defaultModel.trim() ?? '';
+        final resolvedModel = explicitModel.isNotEmpty ? explicitModel : defaultModel;
+        final isUsingToolDefaultModel = explicitModel.isEmpty && defaultModel.isNotEmpty;
+        final canSwitchModel = toolBadge != null &&
+            toolBadge.supportsModelSwitchInSession &&
+            toolBadge.models.isNotEmpty;
+        final effectivePerm = session.permissionMode.trim().isNotEmpty
+            ? session.permissionMode.trim()
+            : (toolBadge?.defaultPermissionMode.trim() ?? '');
+        final permLabel = effectivePerm.isNotEmpty
+            ? _permissionModeLabel(effectivePerm, l)
             : '';
+        final isDefaultPerm =
+            session.permissionMode.trim().isEmpty && effectivePerm.isNotEmpty;
 
         void copyText(String label, String value) {
           if (value.trim().isEmpty) return;
@@ -252,15 +265,81 @@ void _showSessionInfoSheet(
                         Divider(height: 1, color: p.border),
                         _SessionInfoRow(
                           p: p,
-                          icon: Icons.auto_awesome_outlined,
-                          label: l.t('工具与配置', 'Tool & Config'),
+                          icon: Icons.smart_toy_outlined,
+                          label: l.t('工具', 'Tool'),
                           value: toolLabel,
-                          subValue: [
-                            if (session.model.trim().isNotEmpty)
-                              '${l.t("模型", "Model")}：${session.model.trim()}',
-                            if (permLabel.isNotEmpty)
-                              '${l.t("权限", "Mode")}：$permLabel',
-                          ].join(' · '),
+                          subValue: permLabel.isNotEmpty
+                              ? '${l.t("权限模式", "Permission")}：$permLabel${isDefaultPerm ? l.t("（默认）", " (default)") : ""}'
+                              : '',
+                        ),
+                        Divider(height: 1, color: p.border),
+                        _SessionInfoRow(
+                          p: p,
+                          icon: Icons.auto_awesome_outlined,
+                          label: l.t('使用模型', 'Model'),
+                          value: resolvedModel.isNotEmpty
+                              ? resolvedModel
+                              : l.t('未上报（跟随桌面端默认）', 'Not reported (desktop default)'),
+                          mono: resolvedModel.isNotEmpty,
+                          mutedValue: resolvedModel.isEmpty,
+                          subValue: isUsingToolDefaultModel
+                              ? l.t(
+                                  '当前会话未单独指定，展示工具默认模型',
+                                  'Not overridden for this session; showing tool default',
+                                )
+                              : (resolvedModel.isEmpty
+                                  ? l.t(
+                                      '电脑端暂未上报该会话的模型字段',
+                                      'Desktop connector has not reported a model for this session',
+                                    )
+                                  : ''),
+                          trailing: (isUsingToolDefaultModel || canSwitchModel)
+                              ? Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (isUsingToolDefaultModel)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: p.surface,
+                                          borderRadius: BorderRadius.circular(6),
+                                          border: Border.all(color: p.border),
+                                        ),
+                                        child: Text(
+                                          l.t('默认', 'Default'),
+                                          style: TextStyle(fontSize: 10.5, color: p.text2),
+                                        ),
+                                      ),
+                                    if (isUsingToolDefaultModel && canSwitchModel)
+                                      const SizedBox(width: 6),
+                                    if (canSwitchModel)
+                                      GestureDetector(
+                                        onTap: () {
+                                          Navigator.pop(ctx);
+                                          _showSessionConfigSheet(context, ctrl, session, toolBadge, p);
+                                        },
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                          decoration: BoxDecoration(
+                                            color: p.accentSoft,
+                                            borderRadius: BorderRadius.circular(7),
+                                          ),
+                                          child: Text(
+                                            l.t('切换', 'Switch'),
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: p.accent,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                )
+                              : null,
+                          onCopy: resolvedModel.isNotEmpty
+                              ? () => copyText(l.t('模型名称', 'model name'), resolvedModel)
+                              : null,
                         ),
                         if (session.runtimeSessionId.trim().isNotEmpty) ...[
                           Divider(height: 1, color: p.border),
@@ -296,6 +375,7 @@ class _SessionInfoRow extends StatelessWidget {
   final String value;
   final String subValue;
   final bool mono;
+  final bool mutedValue;
   final Widget? trailing;
   final VoidCallback? onCopy;
 
@@ -306,6 +386,7 @@ class _SessionInfoRow extends StatelessWidget {
     required this.value,
     this.subValue = '',
     this.mono = false,
+    this.mutedValue = false,
     this.trailing,
     this.onCopy,
   });
@@ -336,8 +417,8 @@ class _SessionInfoRow extends StatelessWidget {
                   style: TextStyle(
                     fontSize: mono ? 12.5 : 13.5,
                     fontFamily: mono ? 'Menlo' : null,
-                    fontWeight: FontWeight.w500,
-                    color: p.text,
+                    fontWeight: mutedValue ? FontWeight.w400 : FontWeight.w500,
+                    color: mutedValue ? p.text3 : p.text,
                     height: 1.35,
                   ),
                 ),

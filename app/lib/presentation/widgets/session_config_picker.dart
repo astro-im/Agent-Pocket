@@ -65,11 +65,12 @@ Color _permissionModeColor(String mode, _PocketPalette p) {
   }
 }
 
-ToolBadge? _findToolBadge(PocketController ctrl, String toolId) {
-  for (final t in ctrl.tools) {
-    if (t.id == toolId) return t;
-  }
-  return null;
+ToolBadge? _findToolBadge(
+  PocketController ctrl,
+  String toolId, {
+  String machineUid = '',
+}) {
+  return ctrl.toolBadgeFor(toolId, machineUid: machineUid);
 }
 
 class _SessionConfigPickerRow extends StatelessWidget {

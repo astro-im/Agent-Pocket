@@ -505,7 +505,8 @@ std::vector<SessionSummary> QwenEngine::ListSessions(int limit) {
   if (!agents_db.empty() && adb.Open(agents_db)) {
     loaded_desktop = adb.ForEachRow(
         "SELECT c.id, COALESCE(NULLIF(TRIM(c.name),''), COALESCE(sc.name,'')), "
-        "COALESCE(c.worktree_path,''), COALESCE(c.updated_at, c.created_at, 0) "
+        "COALESCE(c.worktree_path,''), COALESCE(c.updated_at, c.created_at, 0), "
+        "COALESCE(sc.model_level,'') "
         "FROM chats c LEFT JOIN sub_chats sc ON sc.chat_id = c.id "
         "WHERE c.archived_at IS NULL AND c.deleted_at IS NULL",
         {}, [&](sqlite3_stmt* stmt) {
@@ -514,6 +515,7 @@ std::vector<SessionSummary> QwenEngine::ListSessions(int limit) {
           std::string name = SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 1));
           std::string cwd = SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 2));
           int64_t ms = NormalizeEpochMs(SqliteReadOnlyDb::ColDouble(stmt, 3));
+          std::string model = SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 4));
           SessionSummary ss;
           ss.tool_id = Id();
           ss.session_id = cid;
@@ -521,6 +523,7 @@ std::vector<SessionSummary> QwenEngine::ListSessions(int limit) {
           ss.project_path = cwd;
           ss.updated_at = FormatEpochIsoUtc(static_cast<double>(ms));
           ss.status = "qwenwork";
+          ss.model = model;
           by_sid[cid] = {ms, std::move(ss)};
         });
   }

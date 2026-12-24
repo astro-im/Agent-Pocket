@@ -50,6 +50,47 @@ DshBridgeEndpoint ProbeDshDesktopBridge() {
   return ep;
 }
 
+std::string NormalizeDshSessionId(const std::string& raw) {
+  std::string sid = Trim(raw);
+  const std::string dup = "session-session-";
+  while (sid.rfind(dup, 0) == 0) {
+    sid.erase(0, 8);
+  }
+  return sid;
+}
+
+std::set<std::string> LoadDeletedDshSessionIds() {
+  std::set<std::string> out;
+  std::error_code ec;
+  fs::path trash_dir(JsonlMirrorStore::TrashDir("dsh"));
+  if (!fs::is_directory(trash_dir, ec)) return out;
+  for (const auto& entry : fs::directory_iterator(trash_dir, ec)) {
+    std::string fn = entry.path().filename().string();
+    std::string stem = fn;
+    if (fn.size() > 8 && fn.compare(fn.size() - 8, 8, ".deleted") == 0) {
+      stem = fn.substr(0, fn.size() - 8);
+    } else if (fn.size() > 6 && fn.compare(fn.size() - 6, 6, ".jsonl") == 0) {
+      stem = fn.substr(0, fn.size() - 6);
+    }
+    stem = NormalizeDshSessionId(stem);
+    if (!stem.empty()) out.insert(std::move(stem));
+  }
+  return out;
+}
+
+std::string ExtractDshModelFromSelection(const nlohmann::json& sel) {
+  if (!sel.is_object()) return "";
+  if (sel.contains("lastUsed") && sel["lastUsed"].is_object()) {
+    std::string m = SanitizeInlineText(JsonString(sel["lastUsed"], "model"));
+    if (!m.empty()) return m;
+  }
+  if (sel.contains("pending") && sel["pending"].is_object()) {
+    std::string m = SanitizeInlineText(JsonString(sel["pending"], "model"));
+    if (!m.empty()) return m;
+  }
+  return "";
+}
+
 }  // namespace
 
 bool DshEngine::IsDesktopAppRunning() {
@@ -182,6 +223,7 @@ std::vector<SessionSummary> DshEngine::ListSessions(int limit) {
   };
   const std::string home = HomeDir();
   std::set<std::string> archived_ids;
+  std::set<std::string> deleted_ids = LoadDeletedDshSessionIds();
   std::map<std::string, std::string> ws_cwd_by_sid;
   nlohmann::json wd;
   if (LoadJsonFile(home + "/.dsh/storages/workspace.json", &wd) && wd.is_object()) {
@@ -222,8 +264,8 @@ std::vector<SessionSummary> DshEngine::ListSessions(int limit) {
           data.contains("items") && data["items"].is_array()) {
         for (const auto& it : data["items"]) {
           if (!it.is_object() || JsonBool(it, "blank")) continue;
-          std::string sid = JsonString(it, "sessionId");
-          if (sid.empty() || archived_ids.count(sid) > 0) continue;
+          std::string sid = NormalizeDshSessionId(JsonString(it, "sessionId"));
+          if (sid.empty() || archived_ids.count(sid) > 0 || deleted_ids.count(sid) > 0) continue;
           nlohmann::json vals = nlohmann::json::object();
           if (it.contains("projections") && it["projections"].is_object() &&
               it["projections"].contains("values") && it["projections"]["values"].is_object()) {
@@ -233,6 +275,9 @@ std::vector<SessionSummary> DshEngine::ListSessions(int limit) {
           std::string cwd = SanitizeInlineText(JsonString(vals, "workingDirectory"));
           if (cwd.empty()) cwd = SanitizeInlineText(JsonString(it, "cwd"));
           if (cwd.empty() && ws_cwd_by_sid.count(sid) > 0) cwd = SanitizeInlineText(ws_cwd_by_sid[sid]);
+          std::string model = vals.contains("modelSelection")
+                                  ? ExtractDshModelFromSelection(vals["modelSelection"])
+                                  : "";
           int64_t upd_ms = JsonInt64(it, "updatedAt", 0);
           SessionSummary ss;
           ss.tool_id = Id();
@@ -241,6 +286,7 @@ std::vector<SessionSummary> DshEngine::ListSessions(int limit) {
           ss.project_path = cwd;
           ss.updated_at = FormatEpochIsoUtc(static_cast<double>(upd_ms));
           ss.status = JsonBool(it, "running") ? "RUN_STATE_RUNNING" : "desktop_live";
+          ss.model = model;
           rows.push_back({upd_ms, std::move(ss)});
         }
       }
@@ -270,8 +316,8 @@ std::vector<SessionSummary> DshEngine::ListSessions(int limit) {
           meta = r["sessionListMetadata"]["val"];
         }
         if (JsonBool(meta, "blank")) continue;
-        std::string sid = "session-" + fn.substr(0, fn.size() - 5);
-        if (archived_ids.count(sid) > 0) continue;
+        std::string sid = NormalizeDshSessionId(fn.substr(0, fn.size() - 5));
+        if (sid.empty() || archived_ids.count(sid) > 0 || deleted_ids.count(sid) > 0) continue;
         std::string title = (r.contains("title") && r["title"].is_object())
                                 ? SanitizeInlineText(JsonString(r["title"], "val"))
                                 : "";
@@ -282,6 +328,10 @@ std::vector<SessionSummary> DshEngine::ListSessions(int limit) {
           cwd = SanitizeInlineText(JsonString(rec["identity"], "cwd"));
         }
         if (cwd.empty() && ws_cwd_by_sid.count(sid) > 0) cwd = SanitizeInlineText(ws_cwd_by_sid[sid]);
+        std::string model = (r.contains("modelSelection") && r["modelSelection"].is_object() &&
+                             r["modelSelection"].contains("val"))
+                                ? ExtractDshModelFromSelection(r["modelSelection"]["val"])
+                                : "";
         int64_t upd_ms = JsonInt64(meta, "lastPromptAt", FileMtimeMs(entry.path().string()));
         SessionSummary ss;
         ss.tool_id = Id();
@@ -290,6 +340,7 @@ std::vector<SessionSummary> DshEngine::ListSessions(int limit) {
         ss.project_path = cwd;
         ss.updated_at = FormatEpochIsoUtc(static_cast<double>(upd_ms));
         ss.status = "projcache_local";
+        ss.model = model;
         rows.push_back({upd_ms, std::move(ss)});
       }
     }
@@ -306,9 +357,10 @@ std::vector<SessionSummary> DshEngine::ListSessions(int limit) {
 
 std::vector<SessionMessage> DshEngine::ReadSession(const std::string& session_id, int max_messages) {
   std::vector<SessionMessage> msgs;
-  std::string path = FindSessionFileByPrefix(HomeDir() + "/.dsh/sessions", session_id, "session.v4.jsonl.zstd");
+  std::string norm_sid = NormalizeDshSessionId(session_id);
+  std::string path = FindSessionFileByPrefix(HomeDir() + "/.dsh/sessions", norm_sid, "session.v4.jsonl.zstd");
   if (path.empty()) {
-    path = FindSessionFileByPrefix(HomeDir() + "/.dsh/sessions", session_id, "session.v3.jsonl.zstd");
+    path = FindSessionFileByPrefix(HomeDir() + "/.dsh/sessions", norm_sid, "session.v3.jsonl.zstd");
   }
   if (path.empty()) return msgs;
 
@@ -369,6 +421,23 @@ std::vector<SessionMessage> DshEngine::ReadSession(const std::string& session_id
     msgs.erase(msgs.begin(), msgs.end() - max_messages);
   }
   return msgs;
+}
+
+std::string DshEngine::DetectSessionModel(const std::string& session_id) {
+  std::string norm_sid = NormalizeDshSessionId(session_id);
+  if (norm_sid.empty()) return "";
+  nlohmann::json doc;
+  std::string pc_path = HomeDir() + "/.dsh/storages/session_projcache/sessions/" + norm_sid + ".json";
+  if (!LoadJsonFile(pc_path, &doc) || !doc.is_object()) return "";
+  if (!doc.contains("record") || !doc["record"].is_object()) return "";
+  const auto& rec = doc["record"];
+  if (!rec.contains("rows") || !rec["rows"].is_object()) return "";
+  const auto& rows = rec["rows"];
+  if (!rows.contains("modelSelection") || !rows["modelSelection"].is_object() ||
+      !rows["modelSelection"].contains("val")) {
+    return "";
+  }
+  return ExtractDshModelFromSelection(rows["modelSelection"]["val"]);
 }
 
 ActionResult DshEngine::CreateSession(const std::string& cwd,
@@ -432,13 +501,14 @@ ActionResult DshEngine::SendMessage(const std::string& session_id,
                                     const std::string& /*mode_override*/,
                                     const ToolProgressFn& /*on_progress*/,
                                     const SessionOptions& /*options*/) {
+  std::string norm_sid = NormalizeDshSessionId(session_id);
   ActionResult res;
   res.tool_id = Id();
-  res.session_id = session_id;
+  res.session_id = norm_sid;
   auto bridge = ProbeDshDesktopBridge();
   if (bridge.alive) {
     res.mode = "desktop_live";
-    std::string body = "{\"sessionId\":\"" + JsonEscape(session_id) + "\",\"prompt\":\"" +
+    std::string body = "{\"sessionId\":\"" + JsonEscape(norm_sid) + "\",\"prompt\":\"" +
                        JsonEscape(prompt) + "\"}";
     std::string cmd = "curl -sS --max-time 15 -X POST -H " +
                       ShellQuote("Content-Type: application/json") + " -H " +
@@ -458,7 +528,7 @@ ActionResult DshEngine::SendMessage(const std::string& session_id,
   res.mode = "cli_native";
   auto r = RunCommand(std::string(ShellQuote(kDshCliPath)) +
                           " headless --json --approval-policy never --session-id " +
-                          ShellQuote(session_id) + " " + ShellQuote(prompt),
+                          ShellQuote(norm_sid) + " " + ShellQuote(prompt),
                       cwd, 60000);
   if (r.stdout_text.find("MISSING_CREDENTIAL") != std::string::npos) {
     res.error_code = "MISSING_CREDENTIAL";
@@ -477,17 +547,9 @@ ActionResult DshEngine::SendMessage(const std::string& session_id,
 }
 
 ActionResult DshEngine::DeleteSession(const std::string& session_id) {
-  ActionResult res;
-  res.tool_id = Id();
+  std::string norm_sid = NormalizeDshSessionId(session_id);
+  ActionResult res = JsonlMirrorStore::SoftDelete(Id(), norm_sid);
   res.session_id = session_id;
-  std::string trash_dir = HomeDir() + "/.agent-pocket/trash/dsh";
-  std::error_code ec;
-  fs::create_directories(trash_dir, ec);
-  std::string src = HomeDir() + "/.dsh/sessions/" + session_id;
-  if (PathExists(src)) fs::rename(src, trash_dir + "/" + session_id, ec);
-  res.ok = true;
-  res.mode = "soft_delete";
-  res.reply_text = "已移入回收站 (~/.agent-pocket/trash/dsh)";
   return res;
 }
 

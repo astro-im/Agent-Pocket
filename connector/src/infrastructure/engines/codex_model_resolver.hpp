@@ -3,6 +3,7 @@
 #include "shell_util.hpp"
 
 #include <functional>
+#include <istream>
 #include <string>
 #include <vector>
 
@@ -50,6 +51,16 @@ class CodexModelResolver {
   static std::string FormatCodexError(const std::string& stdout_text,
                                       const std::string& stderr_text,
                                       const std::vector<std::string>& accessible_models = {});
+
+  // Extracts the last agent_message / item.completed text from `codex exec --json` stdout.
+  static std::string ExtractExecReply(const std::string& stdout_text);
+
+  // Scans a rollout JSONL stream for turn_context / thread_settings_applied model names.
+  static std::string ExtractSessionModelFromStream(std::istream& in, int max_lines = 40);
+
+  // Detects older Codex CLIs that do not support the `codex queue` subcommand.
+  static bool IsQueueSubcommandUnsupported(const std::string& stdout_text,
+                                           const std::string& stderr_text);
 
   // Runs `runner(model_flag)` with pre-flight account-model validation and automatic
   // fallback cascade on model_not_found / model_not_in_accessible_catalog errors.

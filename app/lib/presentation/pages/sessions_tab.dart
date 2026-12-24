@@ -49,6 +49,7 @@ class _SessionsTabState extends State<_SessionsTab> {
   String _selectedTool = 'all';
 
   void _open(BuildContext context, PocketSession s) {
+    _dismissKeyboard();
     widget.ctrl.openSession(s);
     if (!widget.isWide) {
       Navigator.push(

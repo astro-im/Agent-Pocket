@@ -44,6 +44,7 @@ struct SessionSummary {
   std::string project_path;
   std::string updated_at;
   std::string status;
+  std::string model;
 };
 
 struct ProjectSummary {
@@ -115,6 +116,9 @@ ActionResult ConfigureToolSession(const std::string& tool_id,
 
 // Returns persisted session options (model & permission_mode) if any.
 SessionOptions GetToolSessionOptions(const std::string& tool_id, const std::string& session_id);
+
+// Returns effective model for a session (explicit session config override or engine-detected model).
+std::string DetectToolSessionModel(const std::string& tool_id, const std::string& session_id);
 
 // Updates a session's title or archived state (Antigravity native UpdateConversation + local title store).
 ActionResult UpdateToolSession(const std::string& tool_id,

@@ -23,6 +23,7 @@ class _SessionDetailBody extends StatefulWidget {
 
 class _SessionDetailBodyState extends State<_SessionDetailBody> {
   final _inputCtrl = TextEditingController();
+  final _inputFocusNode = FocusNode();
   final _scrollCtrl = ScrollController();
   final OfflineAsrEngine _asr = OfflineAsrEngine.instance;
   bool _commandMode = false;
@@ -82,6 +83,12 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
   void _rebuild(VoidCallback fn) => setState(fn);
 
   @override
+  void deactivate() {
+    _inputFocusNode.unfocus();
+    super.deactivate();
+  }
+
+  @override
   void dispose() {
     if (_voiceListening) {
       unawaited(_asr.cancel());
@@ -94,6 +101,7 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
     }
     _inputCtrl.removeListener(_onInputChanged);
     widget.ctrl.isViewingDetail = false;
+    _inputFocusNode.dispose();
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
@@ -209,6 +217,7 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
   void _submitInput() {
     final t = _inputCtrl.text.trim();
     if (t.isEmpty) return;
+    _dismissKeyboard();
     final sid = _lastSessionId.isNotEmpty
         ? _lastSessionId
         : (widget.ctrl.activeSession?.localId ?? '');
@@ -244,6 +253,9 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
             widget.ctrl.updateSessionDraft(_lastSessionId, _inputCtrl.text);
           }
           _restoreDraftFor(s);
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _inputFocusNode.unfocus();
+          });
         }
         if (sessionChanged || grew) {
           _lastSessionId = s.localId;
@@ -281,7 +293,10 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
           backgroundColor: p.bg,
           toolbarHeight: 64,
           titleSpacing: widget.embedded ? 16 : 0,
-          title: Column(
+          title: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onTap: _dismissKeyboard,
+            child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
@@ -356,6 +371,7 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
               ),
             ],
           ),
+          ),
           actions: [
             Center(
               child: _SessionPermissionBadge(
@@ -369,6 +385,7 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                 tooltip: '重新拉取记录',
                 icon: Icon(Icons.refresh_rounded, size: 20, color: p.text2),
                 onPressed: () {
+                  _dismissKeyboard();
                   s.messages.clear();
                   widget.ctrl.openSession(s, forceRefresh: true);
                 },
@@ -376,7 +393,9 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
             PopupMenuButton<String>(
               icon: Icon(Icons.more_vert_rounded, size: 20, color: p.text2),
               color: p.sheetBg,
+              onOpened: _dismissKeyboard,
               onSelected: (v) async {
+                _dismissKeyboard();
                 if (v == 'detail') {
                   _showSessionInfoSheet(context, widget.ctrl, s, p);
                 } else if (v == 'rename') {
@@ -425,33 +444,38 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
               body: Column(
                 children: [
                   Expanded(
-                    child: s.messages.isEmpty
-                        ? Center(
-                            child: Text(
-                              s.loadingHistory
-                                  ? l.t('正在从电脑读取历史对话…', 'Loading history from computer…')
-                                  : l.t('暂无消息，在下方输入即可继续任务', 'No messages yet. Type below to continue.'),
-                              style: TextStyle(fontSize: 13.5, color: p.text3),
-                            ),
-                          )
-                        : Center(
-                            child: ConstrainedBox(
-                              constraints: BoxConstraints(
-                                maxWidth: widget.embedded ? 840 : double.infinity,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onTap: _dismissKeyboard,
+                      child: s.messages.isEmpty
+                          ? Center(
+                              child: Text(
+                                s.loadingHistory
+                                    ? l.t('正在从电脑读取历史对话…', 'Loading history from computer…')
+                                    : l.t('暂无消息，在下方输入即可继续任务', 'No messages yet. Type below to continue.'),
+                                style: TextStyle(fontSize: 13.5, color: p.text3),
                               ),
-                              child: ListView.builder(
-                                controller: _scrollCtrl,
-                                padding: EdgeInsets.fromLTRB(
-                                  widget.embedded ? 24 : 16,
-                                  16,
-                                  widget.embedded ? 24 : 16,
-                                  14,
+                            )
+                          : Center(
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: widget.embedded ? 840 : double.infinity,
                                 ),
-                                itemCount: s.messages.length,
-                                itemBuilder: (_, i) => _buildMessageItem(context, s.messages[i], s.toolId, p),
+                                child: ListView.builder(
+                                  controller: _scrollCtrl,
+                                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                                  padding: EdgeInsets.fromLTRB(
+                                    widget.embedded ? 24 : 16,
+                                    16,
+                                    widget.embedded ? 24 : 16,
+                                    14,
+                                  ),
+                                  itemCount: s.messages.length,
+                                  itemBuilder: (_, i) => _buildMessageItem(context, s.messages[i], s.toolId, p),
+                                ),
                               ),
                             ),
-                          ),
+                    ),
                   ),
 
                   // WeChat-style borderless composer (floating card on iPad)
@@ -629,6 +653,7 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                                               Expanded(
                                                 child: TextField(
                                                   controller: _inputCtrl,
+                                                  focusNode: _inputFocusNode,
                                                   minLines: 1,
                                                   maxLines: 3,
                                                   autocorrect: !_commandMode,

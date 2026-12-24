@@ -24,7 +24,10 @@ Future<ProjectItem?> _showWorkspacePickerSheet(
                 .toList();
         final padDialog = _isPadLayout(ctx);
 
-        Widget buildBody(ScrollController? scrollCtrl) => Padding(
+        Widget buildBody(ScrollController? scrollCtrl) => GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTap: _dismissKeyboard,
+              child: Padding(
               padding: EdgeInsets.fromLTRB(
                 padDialog ? 20 : 16,
                 padDialog ? 16 : 12,
@@ -97,6 +100,7 @@ Future<ProjectItem?> _showWorkspacePickerSheet(
                           )
                         : ListView.separated(
                             controller: scrollCtrl,
+                            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                             itemCount: list.length,
                             separatorBuilder: (_, __) => const SizedBox(height: 6),
                             itemBuilder: (_, i) {
@@ -146,6 +150,7 @@ Future<ProjectItem?> _showWorkspacePickerSheet(
                           ),
                   ),
                 ],
+              ),
               ),
             );
 

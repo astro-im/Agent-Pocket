@@ -140,6 +140,16 @@ class _HomeShellState extends State<_HomeShell> {
   }
 
   Widget _buildPadSettingsSidebar(PocketController c, _PocketPalette p, AppL10n l) {
+    final activeMachine = c.activeMachine;
+    final activeTools = c.toolsForMachine(activeMachine?.nodeUid);
+    final installedTools = activeTools.where((t) => !t.isNotInstalled).toList();
+    final readyToolsCount = installedTools.where((t) => t.isReady).length;
+    final hasToolsNeedsSetup = installedTools.any((t) => t.state == 'needs_setup');
+    final toolsSubtitle = activeMachine == null
+        ? l.t('未绑定电脑', 'No computer')
+        : (installedTools.isEmpty
+            ? '${activeMachine.displayName} · ${l.t("等待同步", "Syncing")}'
+            : '${activeMachine.displayName} · ${l.t("$readyToolsCount/${installedTools.length} 就绪", "$readyToolsCount/${installedTools.length} ready")}');
     final items = [
       (
         icon: Icons.laptop_mac_rounded,
@@ -149,9 +159,9 @@ class _HomeShellState extends State<_HomeShell> {
       ),
       (
         icon: Icons.build_circle_outlined,
-        title: l.t('本机工具体检', 'Desktop Tools'),
-        subtitle: l.t('${c.tools.length} 项运行时状态', '${c.tools.length} runtimes'),
-        badge: false,
+        title: l.t('电脑工具体检', 'Computer Tools'),
+        subtitle: toolsSubtitle,
+        badge: hasToolsNeedsSetup,
       ),
       (
         icon: Icons.tune_rounded,
@@ -177,7 +187,10 @@ class _HomeShellState extends State<_HomeShell> {
             borderRadius: BorderRadius.circular(12),
             child: InkWell(
               borderRadius: BorderRadius.circular(12),
-              onTap: () => setState(() => _settingsSection = i),
+              onTap: () {
+                _dismissKeyboard();
+                setState(() => _settingsSection = i);
+              },
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
                 decoration: BoxDecoration(
@@ -400,7 +413,10 @@ class _HomeShellState extends State<_HomeShell> {
                         if (_tab == 1) ...[
                           InkWell(
                             borderRadius: BorderRadius.circular(10),
-                            onTap: () => setState(() => _tab = 0),
+                            onTap: () {
+                              _dismissKeyboard();
+                              setState(() => _tab = 0);
+                            },
                             child: Container(
                               width: 34,
                               height: 34,
@@ -429,7 +445,10 @@ class _HomeShellState extends State<_HomeShell> {
                           _ProjectDrawerTriggerButton(
                             ctrl: c,
                             p: p,
-                            onTap: () => _scaffoldKey.currentState?.openDrawer(),
+                            onTap: () {
+                              _dismissKeyboard();
+                              _scaffoldKey.currentState?.openDrawer();
+                            },
                           ),
                           const SizedBox(width: 9),
                           Expanded(
@@ -472,7 +491,10 @@ class _HomeShellState extends State<_HomeShell> {
                             c: c,
                             p: p,
                             l: l,
-                            onTap: () => setState(() => _tab = 1),
+                            onTap: () {
+                              _dismissKeyboard();
+                              setState(() => _tab = 1);
+                            },
                           ),
                           const SizedBox(width: 7),
                           InkWell(
@@ -702,10 +724,13 @@ class _HomeShellState extends State<_HomeShell> {
               c: c,
               p: p,
               l: l,
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => _SettingsPage(ctrl: c)),
-              ),
+              onTap: () {
+                _dismissKeyboard();
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => _SettingsPage(ctrl: c)),
+                );
+              },
             ),
           ),
           const SizedBox(width: 6),

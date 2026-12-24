@@ -155,6 +155,7 @@ extension PocketIncomingHandlerExtension on PocketController {
       if (target != null) {
         _historyTimers.remove(target.localId)?.cancel();
         target.loadingHistory = false;
+        final metaChanged = _applySessionMetaFromPayload(target, payload);
         final hasLocalStreaming = target.messages.any((m) => m.streaming);
         if (rawMsgs is List && (!hasLocalStreaming || target.messages.isEmpty)) {
           final keepPendingQuestion = payload['has_pending_question'] == true;
@@ -209,8 +210,10 @@ extension PocketIncomingHandlerExtension on PocketController {
                 changed = true;
               }
             }
-            if (changed) _scheduleSaveWorkspaceCache();
+            if (changed || metaChanged) _scheduleSaveWorkspaceCache();
           }
+        } else if (metaChanged) {
+          _scheduleSaveWorkspaceCache();
         }
         _emitChange();
       }
@@ -223,6 +226,7 @@ extension PocketIncomingHandlerExtension on PocketController {
       final mode = (payload['mode'] ?? '').toString();
       if (target != null) {
         if (sid.isNotEmpty) target.runtimeSessionId = sid;
+        _applySessionMetaFromPayload(target, payload);
         target.running = true;
         target.messages.add(ChatEntry(
           kind: MessageKind.status,
@@ -269,6 +273,7 @@ extension PocketIncomingHandlerExtension on PocketController {
       final sid = (payload['runtime_session_id'] ?? '').toString();
       if (target != null) {
         if (sid.isNotEmpty) target.runtimeSessionId = sid;
+        _applySessionMetaFromPayload(target, payload);
         target.running = false;
         _markPendingApprovalsResolved(target);
         ChatEntry? streamingEntry;
@@ -335,6 +340,7 @@ extension PocketIncomingHandlerExtension on PocketController {
         }
         _markPendingApprovalsResolved(target);
         _markPendingQuestionsResolved(target);
+        _applySessionMetaFromPayload(target, payload);
         target.running = payload['running'] == true;
         if (md.isNotEmpty && target.messages.isNotEmpty) {
           ChatEntry? lastAssistant;
@@ -563,6 +569,24 @@ extension PocketIncomingHandlerExtension on PocketController {
       }
       _emitChange();
     }
+  }
+
+  bool _applySessionMetaFromPayload(
+    PocketSession target,
+    Map<String, dynamic> payload,
+  ) {
+    var changed = false;
+    final model = (payload['model'] ?? '').toString().trim();
+    if (model.isNotEmpty && target.model != model) {
+      target.model = model;
+      changed = true;
+    }
+    final permMode = (payload['permission_mode'] ?? '').toString().trim();
+    if (permMode.isNotEmpty && target.permissionMode != permMode) {
+      target.permissionMode = permMode;
+      changed = true;
+    }
+    return changed;
   }
 
   String _machineNameForUid(String uid) {

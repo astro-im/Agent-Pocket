@@ -19,6 +19,7 @@ class DshEngine final : public IAgentEngine {
   std::vector<ProjectSummary> ListProjects() override;
   std::vector<SessionSummary> ListSessions(int limit) override;
   std::vector<SessionMessage> ReadSession(const std::string& session_id, int max_messages) override;
+  std::string DetectSessionModel(const std::string& session_id) override;
 
   ActionResult CreateSession(const std::string& cwd,
                              const std::string& prompt,

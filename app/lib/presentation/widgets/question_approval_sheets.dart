@@ -32,6 +32,7 @@ class _QuestionBubbleCardState extends State<_QuestionBubbleCard> {
   }
 
   void _submitMultiOrCustom() {
+    _dismissKeyboard();
     final custom = _customCtrl.text.trim();
     final parts = <String>[..._picked];
     if (custom.isNotEmpty) {

@@ -21,8 +21,11 @@ class _SettingsTab extends StatelessWidget {
       padHeaderTitle = l.t('我的电脑', 'My Computers');
       padHeaderSubtitle = l.t('管理已绑定的电脑、切换默认主机或一键远程更新 Connector', 'Manage paired computers, switch active host, or update Connector remotely');
     } else if (padSection == 1) {
-      padHeaderTitle = l.t('本机工具体检', 'Desktop Tools');
-      padHeaderSubtitle = l.t('查看当前主机上 Antigravity、Codex、DSH 与 Grok Build 的就绪状态', 'Check runtime status of Antigravity, Codex, DSH & Grok Build on this host');
+      padHeaderTitle = l.t('电脑工具体检', 'Computer Tools');
+      padHeaderSubtitle = l.t(
+        '查看与修复所选电脑上已安装 AI 工具的运行状态，支持一键切换电脑',
+        'Inspect and fix AI tool runtime status on the selected computer',
+      );
     } else if (padSection == 2) {
       padHeaderTitle = l.t('外观、语言与通知', 'Appearance, Language & Notifications');
       padHeaderSubtitle = l.t('自定义 iPad 控制台主题、显示语言与顶部消息横幅', 'Customize theme, language, and top notification banners');
@@ -339,57 +342,12 @@ class _SettingsTab extends StatelessWidget {
         const SizedBox(height: 16),
         ],
 
-        // Tools status
-        if (showTools && ctrl.tools.isNotEmpty) ...[
-          Padding(
-            padding: const EdgeInsets.only(left: 4, bottom: 8),
-            child: Text(
-              l.t('本机工具体检', 'Desktop Tools'),
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.text2),
-            ),
-          ),
-          Container(
-            decoration: BoxDecoration(
-              color: p.surface,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: p.border),
-            ),
-            child: Column(
-              children: [
-                for (int i = 0; i < ctrl.tools.length; i++) ...[
-                  if (i > 0) Divider(height: 1, color: p.border),
-                  _ToolRow(
-                    tool: ctrl.tools[i],
-                    p: p,
-                    launching: ctrl.isLaunchingTool(ctrl.tools[i].id),
-                    onLaunch: () => ctrl.launchTool(ctrl.tools[i].id),
-                    loggingIn: ctrl.isLoggingInTool(ctrl.tools[i].id),
-                    onLogin: () => ctrl.loginTool(ctrl.tools[i].id),
-                    onRecheck: () => ctrl.syncNode(),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-        ] else if (showTools && !showAll) ...[
-          Container(
-            padding: const EdgeInsets.all(24),
-            decoration: BoxDecoration(
-              color: p.surface,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: p.border),
-            ),
-            child: Column(
-              children: [
-                Icon(Icons.build_circle_outlined, size: 32, color: p.text3),
-                const SizedBox(height: 10),
-                Text(
-                  l.t('暂未收到工具体检信息，请稍候或刷新同步', 'No desktop tool status yet. Try syncing again.'),
-                  style: TextStyle(fontSize: 13.5, color: p.text2),
-                ),
-              ],
-            ),
+        // Tools diagnostics (with clear active-computer indicator & switcher)
+        if (showTools) ...[
+          _SettingsToolsSection(
+            ctrl: ctrl,
+            p: p,
+            showSectionHeader: showAll,
           ),
           const SizedBox(height: 16),
         ],

@@ -168,6 +168,7 @@ class _ProjectDrawerState extends State<_ProjectDrawer> {
   }
 
   void _select(BuildContext context, String key) {
+    _dismissKeyboard();
     widget.ctrl.setProjectFilter(key);
     Navigator.of(context).pop();
   }
@@ -283,6 +284,7 @@ class _ProjectDrawerState extends State<_ProjectDrawer> {
     final totalRunning = machineSessions.where((s) => !s.hasUnansweredQuestion && s.running).length;
 
     return ListView(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: const EdgeInsets.fromLTRB(10, 10, 10, 16),
       children: [
         _ProjectDrawerTile(

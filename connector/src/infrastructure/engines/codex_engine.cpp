@@ -28,6 +28,14 @@ std::string CodexEngine::FindCodexCommand() {
       if (!first.empty() && IsExecutable(first)) return ShellQuote(first);
     }
   }
+  std::string local_app = GetEnvString("LOCALAPPDATA");
+  if (!local_app.empty()) {
+    for (const std::string& cand : {
+             local_app + "\\Programs\\Codex\\resources\\codex-cli\\bin\\codex.exe",
+             local_app + "\\Programs\\ChatGPT\\resources\\codex-cli\\bin\\codex.exe"}) {
+      if (IsExecutable(cand)) return ShellQuote(cand);
+    }
+  }
   for (const char* name : {"npx.cmd", "npx.exe"}) {
     auto npx = RunCommand(std::string("where.exe ") + name + " 2>NUL", "", 2000);
     if (!Trim(npx.stdout_text).empty()) return "npx -y @openai/codex";
@@ -37,6 +45,20 @@ std::string CodexEngine::FindCodexCommand() {
   auto r = RunCommand("which codex 2>/dev/null", "", 2000);
   std::string p = Trim(r.stdout_text);
   if (!p.empty() && IsExecutable(p)) return ShellQuote(p);
+  std::string home = HomeDir();
+  for (const std::string& cand : {
+           std::string("/opt/homebrew/bin/codex"),
+           std::string("/usr/local/bin/codex"),
+           home + "/.local/bin/codex",
+#ifdef __APPLE__
+           std::string("/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex"),
+           home + "/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex",
+           std::string("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"),
+           home + "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+#endif
+       }) {
+    if (IsExecutable(cand)) return ShellQuote(cand);
+  }
   auto npx = RunCommand("which npx 2>/dev/null", "", 2000);
   if (!Trim(npx.stdout_text).empty()) return "npx -y @openai/codex";
   return "";
@@ -223,6 +245,7 @@ std::vector<SessionSummary> CodexEngine::ListSessions(int limit) {
   if (recent.empty()) return out;
 
   std::map<std::string, std::string> cwd_map;
+  std::map<std::string, std::string> model_map;
   std::string sess_root = HomeDir() + "/.codex/sessions";
   std::error_code ec;
   if (fs::is_directory(sess_root, ec)) {
@@ -243,9 +266,11 @@ std::vector<SessionSummary> CodexEngine::ListSessions(int limit) {
       }
       if (matched.empty()) continue;
       std::string first;
+      std::string model;
       if (is_jsonl) {
         std::ifstream sf(entry.path());
         std::getline(sf, first);
+        model = CodexModelResolver::ExtractSessionModelFromStream(sf, 25);
       } else {
         auto zr = RunCommand(ShellQuote(FindZstdBin()) + " -dc " + ShellQuote(entry.path().string()),
                              "", 3000, true);
@@ -261,6 +286,7 @@ std::vector<SessionSummary> CodexEngine::ListSessions(int limit) {
         if (cwd.empty()) cwd = JsonString(meta, "cwd");
         if (!cwd.empty()) cwd_map[matched] = cwd;
       }
+      if (!model.empty()) model_map[matched] = std::move(model);
       need.erase(matched);
     }
   }
@@ -274,6 +300,8 @@ std::vector<SessionSummary> CodexEngine::ListSessions(int limit) {
     ss.project_path = it != cwd_map.end() ? SanitizeInlineText(it->second) : "";
     ss.updated_at = SanitizeInlineText(rec.updated_at);
     ss.status = "indexed";
+    auto mit = model_map.find(rec.id);
+    if (mit != model_map.end()) ss.model = mit->second;
     out.push_back(std::move(ss));
   }
   return out;
@@ -318,6 +346,27 @@ std::vector<SessionMessage> CodexEngine::ReadSession(const std::string& session_
   return msgs;
 }
 
+std::string CodexEngine::DetectSessionModel(const std::string& session_id) {
+  if (!session_id.empty()) {
+    std::string path = FindSessionFileByPrefix(HomeDir() + "/.codex/sessions", session_id, ".jsonl");
+    if (!path.empty()) {
+      std::ifstream in(path);
+      std::string m = CodexModelResolver::ExtractSessionModelFromStream(in, 400);
+      if (!m.empty()) return m;
+    } else {
+      std::string zpath =
+          FindSessionFileByPrefix(HomeDir() + "/.codex/sessions", session_id, ".jsonl.zst");
+      if (!zpath.empty()) {
+        auto r = RunCommand(ShellQuote(FindZstdBin()) + " -dc " + ShellQuote(zpath), "", 5000);
+        std::istringstream iss(r.stdout_text);
+        std::string m = CodexModelResolver::ExtractSessionModelFromStream(iss, 400);
+        if (!m.empty()) return m;
+      }
+    }
+  }
+  return CodexModelResolver::ReadConfigModel(HomeDir() + "/.codex");
+}
+
 ActionResult CodexEngine::CreateSession(const std::string& cwd,
                                         const std::string& prompt,
                                         const std::string& /*title*/,
@@ -334,16 +383,17 @@ ActionResult CodexEngine::CreateSession(const std::string& cwd,
     res.fix_hint = "执行: npm i -g @openai/codex";
     return res;
   }
+  std::string effective_cwd = JsonlMirrorStore::ResolveWorkspaceDir(cwd);
   std::string perm_flag = (options.permission_mode == "plan") ? " -s read-only" : "";
   auto run_exec = [&](const std::string& mflag) {
     std::string cmd = cmd_bin + " exec --skip-git-repo-check --json" + perm_flag + mflag + " " +
                       ShellQuote(prompt);
-    return RunCommand(cmd, cwd, 60000);
+    return RunCommand(cmd, effective_cwd, 60000);
   };
   auto fb = CodexModelResolver::RunWithFallback(HomeDir() + "/.codex", options.model, run_exec);
   const auto& r = fb.exec;
   res.session_id = ExtractJsonStringField(r.stdout_text, "thread_id");
-  std::string msg = ExtractJsonStringField(r.stdout_text, "text");
+  std::string msg = CodexModelResolver::ExtractExecReply(r.stdout_text);
   if (r.exit_code == 0 && !res.session_id.empty()) {
     res.ok = true;
     res.reply_text = msg.empty() ? r.stdout_text : msg;
@@ -369,37 +419,48 @@ ActionResult CodexEngine::SendMessage(const std::string& session_id,
     res.error_message = "未找到 codex CLI";
     return res;
   }
-  if (mode_override == "exec") {
-    res.mode = "cli_native";
+  std::string effective_cwd = JsonlMirrorStore::ResolveWorkspaceDir(cwd);
+  auto run_exec_resume = [&]() -> ActionResult {
+    ActionResult er;
+    er.tool_id = Id();
+    er.session_id = session_id;
+    er.mode = "cli_native";
     std::string perm_flag = (options.permission_mode == "plan") ? " -s read-only" : "";
     auto run_resume = [&](const std::string& mflag) {
-      std::string cmd = cmd_bin + " exec resume --skip-git-repo-check --json" + perm_flag + mflag +
-                        " " + ShellQuote(session_id) + " " + ShellQuote(prompt);
-      return RunCommand(cmd, cwd, 60000);
+      std::string cmd = cmd_bin + " exec" + perm_flag +
+                        " resume --skip-git-repo-check --json" + mflag + " " +
+                        ShellQuote(session_id) + " " + ShellQuote(prompt);
+      return RunCommand(cmd, effective_cwd, 60000);
     };
     auto fb = CodexModelResolver::RunWithFallback(HomeDir() + "/.codex", options.model, run_resume);
     const auto& r = fb.exec;
-    std::string msg = ExtractJsonStringField(r.stdout_text, "text");
+    std::string msg = CodexModelResolver::ExtractExecReply(r.stdout_text);
     if (r.exit_code == 0) {
-      res.ok = true;
-      res.reply_text = msg.empty() ? Trim(r.stdout_text) : msg;
-      return res;
+      er.ok = true;
+      er.reply_text = msg.empty() ? Trim(r.stdout_text) : msg;
+      return er;
     }
-    res.error_code = "RESUME_FAILED";
-    res.error_message = FormatCodexError(r.stdout_text, r.stderr_text);
-    return res;
+    er.error_code = "RESUME_FAILED";
+    er.error_message = FormatCodexError(r.stdout_text, r.stderr_text);
+    return er;
+  };
+  if (mode_override == "exec") {
+    return run_exec_resume();
   }
   res.mode = "desktop_live";
   std::string cmd = cmd_bin + " queue --thread " + ShellQuote(session_id) +
                     " --message " + ShellQuote(prompt) + " --resume";
-  auto r = RunCommand(cmd, cwd, 15000);
+  auto r = RunCommand(cmd, effective_cwd, 15000);
   if (r.exit_code == 0) {
     res.ok = true;
     res.reply_text = "已将消息加入 Codex 桌面端队列，等待回复中...";
     return res;
   }
+  if (CodexModelResolver::IsQueueSubcommandUnsupported(r.stdout_text, r.stderr_text)) {
+    return run_exec_resume();
+  }
   res.error_code = "QUEUE_FAILED";
-  res.error_message = Trim(r.stdout_text + " " + r.stderr_text);
+  res.error_message = FormatCodexError(r.stdout_text, r.stderr_text);
   return res;
 }
 

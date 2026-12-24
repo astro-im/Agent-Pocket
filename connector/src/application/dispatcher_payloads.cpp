@@ -14,7 +14,7 @@
 namespace fs = std::filesystem;
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.6"
+#define AGENT_POCKET_VERSION "0.3.7"
 #endif
 #ifndef AGENT_POCKET_GIT_SHA
 #define AGENT_POCKET_GIT_SHA "dev"
@@ -57,7 +57,7 @@ std::string HostName() {
 }
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.6"
+#define AGENT_POCKET_VERSION "0.3.7"
 #endif
 #ifndef AGENT_POCKET_GIT_SHA
 #define AGENT_POCKET_GIT_SHA "dev"
@@ -306,6 +306,9 @@ std::string BuildSessionsJson(const std::vector<ProjectSummary>& projects) {
     std::string custom_title = GetCustomSessionTitle(s.tool_id, s.session_id);
     std::string eff_title = custom_title.empty() ? s.title : custom_title;
     SessionOptions opts = GetToolSessionOptions(s.tool_id, s.session_id);
+    std::string eff_model = (!opts.model.empty() && opts.model != "auto" && opts.model != "Auto")
+                                ? opts.model
+                                : (!s.model.empty() ? s.model : opts.model);
     bool has_pending_a = (s.tool_id == "antigravity") &&
                          DetectPendingToolApproval(s.tool_id, s.session_id).found;
     std::ostringstream item;
@@ -318,8 +321,8 @@ std::string BuildSessionsJson(const std::vector<ProjectSummary>& projects) {
          << "\"updated_at\":\"" << JsonEscape(s.updated_at) << "\","
          << "\"status\":\"" << JsonEscape(s.status) << "\","
          << "\"has_pending_approval\":" << (has_pending_a ? "true" : "false");
-    if (!opts.model.empty()) {
-      item << ",\"model\":\"" << JsonEscape(opts.model) << "\"";
+    if (!eff_model.empty()) {
+      item << ",\"model\":\"" << JsonEscape(eff_model) << "\"";
     }
     if (!opts.permission_mode.empty()) {
       item << ",\"permission_mode\":\"" << JsonEscape(opts.permission_mode) << "\"";

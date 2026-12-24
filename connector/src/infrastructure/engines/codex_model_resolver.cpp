@@ -1,5 +1,7 @@
 #include "infrastructure/engines/codex_model_resolver.hpp"
 
+#include "infrastructure/storage/json_sqlite_helpers.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <climits>
@@ -369,6 +371,54 @@ std::string CodexModelResolver::FormatCodexError(
   std::string fallback = Trim(stderr_text.empty() ? stdout_text : stderr_text);
   if (fallback.size() > 600) fallback = fallback.substr(0, 600) + "...";
   return fallback.empty() ? "Codex 执行失败" : fallback;
+}
+
+std::string CodexModelResolver::ExtractExecReply(const std::string& stdout_text) {
+  std::string reply;
+  std::istringstream iss(stdout_text);
+  std::string line;
+  while (std::getline(iss, line)) {
+    if (line.find("agent_message") == std::string::npos) continue;
+    nlohmann::json d;
+    if (!ParseJsonText(line, &d) || !d.is_object()) continue;
+    if (JsonString(d, "type") == "agent_message") {
+      std::string t = JsonString(d, "text");
+      if (!t.empty()) reply = std::move(t);
+    } else if (JsonString(d, "type") == "item.completed" &&
+               d.contains("item") && d["item"].is_object() &&
+               JsonString(d["item"], "type") == "agent_message") {
+      std::string t = JsonString(d["item"], "text");
+      if (!t.empty()) reply = std::move(t);
+    }
+  }
+  return !reply.empty() ? reply : ExtractJsonStringField(stdout_text, "text");
+}
+
+std::string CodexModelResolver::ExtractSessionModelFromStream(std::istream& in, int max_lines) {
+  std::string line;
+  std::string model;
+  for (int i = 0; i < max_lines && std::getline(in, line); ++i) {
+    if (line.find("\"turn_context\"") == std::string::npos &&
+        line.find("\"thread_settings_applied\"") == std::string::npos) {
+      continue;
+    }
+    nlohmann::json d;
+    if (!ParseJsonText(line, &d) || !d.is_object() ||
+        !d.contains("payload") || !d["payload"].is_object()) {
+      continue;
+    }
+    std::string m = SanitizeInlineText(JsonString(d["payload"], "model"));
+    if (!m.empty()) model = std::move(m);
+  }
+  return model;
+}
+
+bool CodexModelResolver::IsQueueSubcommandUnsupported(const std::string& stdout_text,
+                                                      const std::string& stderr_text) {
+  std::string combined = ToLowerAscii(stdout_text + "\n" + stderr_text);
+  return combined.find("unrecognized subcommand 'queue'") != std::string::npos ||
+         combined.find("unknown command 'queue'") != std::string::npos ||
+         combined.find("unknown subcommand") != std::string::npos;
 }
 
 CodexModelFallbackResult CodexModelResolver::RunWithFallback(

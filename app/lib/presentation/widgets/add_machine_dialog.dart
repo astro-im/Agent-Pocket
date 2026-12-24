@@ -471,37 +471,42 @@ class _AddMachineSheetState extends State<_AddMachineSheet> {
     final padDialog = _isPadLayout(context);
     final isConnecting = c.pairState == PairState.connecting;
 
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        padDialog ? 24 : 20,
-        padDialog ? 20 : 14,
-        padDialog ? 24 : 20,
-        padDialog ? 24 : MediaQuery.of(context).viewInsets.bottom + 24,
-      ),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _buildHeader(context, p, padDialog),
-            const SizedBox(height: 14),
-            _buildInstallCard(context, p),
-            const SizedBox(height: 12),
-            _ScanQrPairButton(
-              ctrl: c,
-              p: p,
-              enabled: !isConnecting,
-              onCodeScanned: _onQrScanned,
-            ),
-            const SizedBox(height: 12),
-            _buildCodeField(p, isConnecting),
-            if (c.pairState != PairState.idle && c.pairMessage.isNotEmpty) ...[
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onTap: _dismissKeyboard,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          padDialog ? 24 : 20,
+          padDialog ? 20 : 14,
+          padDialog ? 24 : 20,
+          padDialog ? 24 : MediaQuery.of(context).viewInsets.bottom + 24,
+        ),
+        child: SingleChildScrollView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildHeader(context, p, padDialog),
+              const SizedBox(height: 14),
+              _buildInstallCard(context, p),
               const SizedBox(height: 12),
-              _buildPairStatusBanner(c, p),
+              _ScanQrPairButton(
+                ctrl: c,
+                p: p,
+                enabled: !isConnecting,
+                onCodeScanned: _onQrScanned,
+              ),
+              const SizedBox(height: 12),
+              _buildCodeField(p, isConnecting),
+              if (c.pairState != PairState.idle && c.pairMessage.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                _buildPairStatusBanner(c, p),
+              ],
+              const SizedBox(height: 14),
+              _buildActionRow(c, p),
             ],
-            const SizedBox(height: 14),
-            _buildActionRow(c, p),
-          ],
+          ),
         ),
       ),
     );

@@ -37,6 +37,7 @@ class IAgentEngine {
   virtual std::vector<SessionSummary> ListSessions(int limit) = 0;
   virtual std::vector<SessionMessage> ReadSession(const std::string& session_id,
                                                   int max_messages) = 0;
+  virtual std::string DetectSessionModel(const std::string& /*session_id*/) { return ""; }
 
   // Session write operations.
   virtual ActionResult CreateSession(const std::string& cwd,

@@ -497,6 +497,25 @@ std::vector<SessionMessage> AntigravityEngine::ReadSession(const std::string& se
   return msgs;
 }
 
+std::string AntigravityEngine::DetectSessionModel(const std::string& session_id) {
+  if (session_id.empty()) return "";
+  std::string brain_root = HomeDir() + "/.gemini/antigravity/brain";
+  std::string path = brain_root + "/" + session_id + "/.system_generated/logs/transcript.jsonl";
+  if (!PathExists(path)) path = FindSessionFileByPrefix(brain_root, session_id, "transcript.jsonl");
+  if (path.empty()) return "";
+  std::ifstream in(path);
+  std::string line, model;
+  while (std::getline(in, line)) {
+    if (line.find("PLANNER_RESPONSE") == std::string::npos) continue;
+    nlohmann::json d;
+    if (!ParseJsonText(line, &d) || !d.is_object()) continue;
+    if (JsonString(d, "type") != "PLANNER_RESPONSE") continue;
+    std::string m = SanitizeInlineText(JsonString(d, "model"));
+    if (!m.empty()) model = std::move(m);
+  }
+  return model;
+}
+
 ActionResult AntigravityEngine::CreateSession(const std::string& cwd,
                                               const std::string& prompt,
                                               const std::string& title,

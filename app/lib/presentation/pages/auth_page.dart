@@ -22,6 +22,7 @@ class _AuthPageState extends State<_AuthPage> {
   }
 
   void _submit() {
+    _dismissKeyboard();
     final c = widget.ctrl;
     if (!c.sdkInitialized || c.busy) return;
     if (_isRegister) {
@@ -266,6 +267,7 @@ class _AuthPageState extends State<_AuthPage> {
         ),
         Center(
           child: SingleChildScrollView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             padding: const EdgeInsets.fromLTRB(32, 64, 32, 32),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 880),
@@ -443,7 +445,10 @@ class _AuthPageState extends State<_AuthPage> {
     final p = widget.p;
     final l = c.l10n;
     final isPad = _isPadLayout(context);
-    return Scaffold(
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onTap: _dismissKeyboard,
+      child: Scaffold(
       body: SafeArea(
         child: isPad
             ? _buildPadLayout(c, p, l)
@@ -453,6 +458,7 @@ class _AuthPageState extends State<_AuthPage> {
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 420),
                       child: ListView(
+                        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                         padding: const EdgeInsets.fromLTRB(24, 52, 24, 24),
                         children: [
                           Center(
@@ -519,6 +525,7 @@ class _AuthPageState extends State<_AuthPage> {
                   ),
                 ],
               ),
+      ),
       ),
     );
   }

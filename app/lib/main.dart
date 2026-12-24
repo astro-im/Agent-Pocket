@@ -36,6 +36,7 @@ part 'presentation/messages/message_row_shell.dart';
 part 'presentation/messages/basic_message_renderers.dart';
 part 'presentation/messages/card_message_renderers.dart';
 part 'presentation/pages/settings_tab.dart';
+part 'presentation/widgets/settings_tools_section.dart';
 part 'presentation/widgets/settings_dialogs.dart';
 part 'presentation/widgets/qr_scanner_sheet.dart';
 part 'presentation/widgets/add_machine_dialog.dart';

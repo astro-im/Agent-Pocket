@@ -13,7 +13,7 @@ class _SessionPermissionBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tool = _findToolBadge(ctrl, session.toolId);
+    final tool = _findToolBadge(ctrl, session.toolId, machineUid: session.machineUid);
     final perms = tool?.permissionModes ?? const <String>[];
     final canEdit = tool != null && tool.supportsSessionConfig && perms.length > 1;
     final effPerm = session.permissionMode.isNotEmpty
@@ -68,6 +68,7 @@ void _showSessionConfigSheet(
   ToolBadge tool,
   _PocketPalette p,
 ) {
+  _dismissKeyboard();
   showModalBottomSheet(
     context: context,
     backgroundColor: p.sheetBg,

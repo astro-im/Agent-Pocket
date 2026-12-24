@@ -112,6 +112,10 @@ class PocketPalette {
 
 bool _isPadLayout(BuildContext context) => MediaQuery.sizeOf(context).width >= 768;
 
+void _dismissKeyboard() {
+  FocusManager.instance.primaryFocus?.unfocus();
+}
+
 Future<T?> _showAdaptiveSheet<T>({
   required BuildContext context,
   required _PocketPalette p,
@@ -120,6 +124,7 @@ Future<T?> _showAdaptiveSheet<T>({
   double maxDialogHeightFactor = 0.84,
   bool isScrollControlled = true,
 }) {
+  _dismissKeyboard();
   if (_isPadLayout(context)) {
     return showDialog<T>(
       context: context,

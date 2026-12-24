@@ -214,6 +214,7 @@ class _ConnectPageState extends State<_ConnectPage> {
         Expanded(
           child: Center(
             child: SingleChildScrollView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
               padding: const EdgeInsets.fromLTRB(32, 28, 32, 32),
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 980),
@@ -591,13 +592,20 @@ class _ConnectPageState extends State<_ConnectPage> {
     final isPad = _isPadLayout(context);
 
     if (isPad) {
-      return Scaffold(
-        backgroundColor: p.bg,
-        body: SafeArea(child: _buildPadConnect(c, p, l)),
+      return GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTap: _dismissKeyboard,
+        child: Scaffold(
+          backgroundColor: p.bg,
+          body: SafeArea(child: _buildPadConnect(c, p, l)),
+        ),
       );
     }
 
-    return Scaffold(
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onTap: _dismissKeyboard,
+      child: Scaffold(
       appBar: AppBar(
         titleSpacing: 16,
         title: Text(
@@ -620,6 +628,7 @@ class _ConnectPageState extends State<_ConnectPage> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 460),
             child: ListView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
               padding: const EdgeInsets.fromLTRB(18, 6, 18, 20),
               children: [
                 // Compact header
@@ -874,6 +883,7 @@ class _ConnectPageState extends State<_ConnectPage> {
             ),
           ),
         ),
+      ),
       ),
     );
   }

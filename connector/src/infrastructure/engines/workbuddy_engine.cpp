@@ -515,7 +515,7 @@ std::vector<SessionSummary> WorkBuddyEngine::ListSessions(int limit) {
   if (db.Open(wb_db)) {
     db.ForEachRow(
         "SELECT id, COALESCE(NULLIF(custom_title,''), title, ''), cwd, "
-        "COALESCE(updated_at, created_at, 0), COALESCE(status, 'completed') "
+        "COALESCE(updated_at, created_at, 0), COALESCE(status, 'completed'), COALESCE(model, '') "
         "FROM sessions WHERE (deleted_at IS NULL OR deleted_at <= 0)",
         {}, [&](sqlite3_stmt* stmt) {
           std::string sid = Trim(SqliteReadOnlyDb::ColText(stmt, 0));
@@ -524,6 +524,7 @@ std::vector<SessionSummary> WorkBuddyEngine::ListSessions(int limit) {
           std::string cwd = SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 2));
           int64_t upd_ms = SqliteReadOnlyDb::ColInt64(stmt, 3);
           std::string status = Trim(SqliteReadOnlyDb::ColText(stmt, 4));
+          std::string model = SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 5));
           SessionSummary ss;
           ss.tool_id = Id();
           ss.session_id = sid;
@@ -531,6 +532,7 @@ std::vector<SessionSummary> WorkBuddyEngine::ListSessions(int limit) {
           ss.project_path = cwd;
           ss.updated_at = FormatEpochIsoUtc(static_cast<double>(upd_ms));
           ss.status = status.empty() ? "workbuddy" : status;
+          ss.model = model;
           by_sid[sid] = {upd_ms, std::move(ss)};
         });
   }

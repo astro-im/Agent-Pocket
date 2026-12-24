@@ -261,7 +261,10 @@ extension _HomeShellSheets on _HomeShellState {
             selectedProjectId = '';
           }
           final padDialog = _isPadLayout(ctx);
-          return Padding(
+          return GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onTap: _dismissKeyboard,
+            child: Padding(
             padding: EdgeInsets.fromLTRB(
               padDialog ? 24 : 20,
               padDialog ? 20 : 14,
@@ -269,6 +272,7 @@ extension _HomeShellSheets on _HomeShellState {
               (padDialog ? 24 : MediaQuery.of(ctx).viewInsets.bottom + 24),
             ),
             child: SingleChildScrollView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -810,6 +814,7 @@ extension _HomeShellSheets on _HomeShellState {
                 ],
               ),
             ),
+          ),
           );
         },
         ),
