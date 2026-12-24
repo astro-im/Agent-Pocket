@@ -39,7 +39,7 @@ jobs:
           elif [ -n "${SDK_TOKEN}" ]; then
             echo "Cloning AstroTalk2026/im_net_sdk (dev) & im-proto..."
             git clone --depth 1 -b dev "https://x-access-token:${SDK_TOKEN}@github.com/AstroTalk2026/im_net_sdk.git" "${RUNNER_TEMP}/im_net_sdk"
-            git clone --depth 1 "https://x-access-token:${SDK_TOKEN}@github.com/AstroTalk2026/im-proto.git" "${RUNNER_TEMP}/im-proto"
+            git clone --depth 1 -b dev "https://x-access-token:${SDK_TOKEN}@github.com/AstroTalk2026/im-proto.git" "${RUNNER_TEMP}/im-proto"
 
             HGEN="${RUNNER_TEMP}/handshake_gen"
             mkdir -p "${HGEN}/astro/im/proto"
@@ -154,7 +154,7 @@ jobs:
             echo "Cloning AstroTalk2026/im_net_sdk (dev) & im-proto..."
             TMP_U="$(cygpath -u "${RUNNER_TEMP}")"
             git clone --depth 1 -b dev "https://x-access-token:${SDK_TOKEN}@github.com/AstroTalk2026/im_net_sdk.git" "${TMP_U}/im_net_sdk"
-            git clone --depth 1 "https://x-access-token:${SDK_TOKEN}@github.com/AstroTalk2026/im-proto.git" "${TMP_U}/im-proto"
+            git clone --depth 1 -b dev "https://x-access-token:${SDK_TOKEN}@github.com/AstroTalk2026/im-proto.git" "${TMP_U}/im-proto"
 
             HGEN="${TMP_U}/handshake_gen"
             mkdir -p "${HGEN}/astro/im/proto"
@@ -254,7 +254,7 @@ jobs:
           elif [ -n "${SDK_TOKEN}" ]; then
             echo "Cloning AstroTalk2026/im_net_sdk (dev) & im-proto..."
             git clone --depth 1 -b dev "https://x-access-token:${SDK_TOKEN}@github.com/AstroTalk2026/im_net_sdk.git" "${RUNNER_TEMP}/im_net_sdk"
-            git clone --depth 1 "https://x-access-token:${SDK_TOKEN}@github.com/AstroTalk2026/im-proto.git" "${RUNNER_TEMP}/im-proto"
+            git clone --depth 1 -b dev "https://x-access-token:${SDK_TOKEN}@github.com/AstroTalk2026/im-proto.git" "${RUNNER_TEMP}/im-proto"
 
             HGEN="${RUNNER_TEMP}/handshake_gen"
             mkdir -p "${HGEN}/astro/im/proto"
