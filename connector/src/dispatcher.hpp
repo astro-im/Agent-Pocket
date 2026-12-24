@@ -20,6 +20,12 @@ struct OutgoingEnvelope {
   bool need_push = false;
 };
 
+struct FriendActions {
+  std::function<bool(int64_t request_id)> accept;
+  std::function<bool(int64_t request_id, const std::string& reason)> reject;
+  std::function<void(const std::string& target_uid)> remove;
+};
+
 class ConnectorDispatcher {
  public:
   using SendFn = std::function<bool(const OutgoingEnvelope&)>;
@@ -30,7 +36,12 @@ class ConnectorDispatcher {
                       PairingCode initial_pairing,
                       SendFn send_fn,
                       ShutdownFn on_revoke_shutdown = nullptr,
-                      RestartFn on_restart_requested = nullptr);
+                      RestartFn on_restart_requested = nullptr,
+                      FriendActions friend_actions = {});
+
+  // Handles one incoming friend request carrying the 6-char pairing code.
+  // Accepts & locks owner on match (then pushes pair.ack), or rejects with error code reason.
+  bool HandleFriendRequest(const FriendRequestEvent& req);
 
   // Handles one incoming CUSTOM JSON event from im_net_sdk (live or pulled).
   // Returns true if accepted & routed, false if dropped (unauthorized / duplicate / invalid).
@@ -96,7 +107,6 @@ class ConnectorDispatcher {
                  const std::string& payload_json,
                  bool need_persist,
                  bool need_push);
-  bool HandlePairingHandshake(const std::string& kind, const IncomingCustomEvent& ev);
   bool HandleTurnCommand(const std::string& kind, const IncomingCustomEvent& ev);
   bool HandleSessionCommand(const std::string& kind, const IncomingCustomEvent& ev);
   bool HandleLifecycleCommand(const std::string& kind, const IncomingCustomEvent& ev);
@@ -110,9 +120,11 @@ class ConnectorDispatcher {
   PairingCode pairing_;
   std::atomic<bool> revoked_{false};
   std::unordered_set<std::string> seen_cmd_ids_;
+  std::unordered_set<int64_t> seen_friend_req_ids_;
   SendFn send_fn_;
   ShutdownFn on_revoke_shutdown_;
   RestartFn on_restart_requested_;
+  FriendActions friend_actions_;
 
   // Desktop activity watcher state
   std::mutex watch_mu_;

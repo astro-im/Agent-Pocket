@@ -14,6 +14,7 @@ class _QrFakeSdk implements ImRelaySdk {
   final StreamController<ConnectionSnapshot> _conn =
       StreamController<ConnectionSnapshot>.broadcast();
   final List<Map<String, dynamic>> sent = [];
+  final List<({String toUid, String message})> friendRequests = [];
 
   @override
   Stream<CustomMessageEvent> get customMessages => _incoming.stream;
@@ -66,7 +67,7 @@ class _QrFakeSdk implements ImRelaySdk {
   @override
   Future<String> signIn(String account, String password) async => 'u_phone';
   @override
-  Future<void> allowEveryoneMessages() async {}
+  Future<void> configureFriendOnlyPrivacy() async {}
   @override
   Future<void> sendCustom({
     required String toUid,
@@ -97,7 +98,15 @@ class _QrFakeSdk implements ImRelaySdk {
   @override
   Stream<ContactPresenceEvent> get presenceEvents => const Stream<ContactPresenceEvent>.empty();
   @override
-  Future<void> addFriend(String targetUserId) async {}
+  Future<void> sendFriendRequest(String targetUserId, String message) async {
+    friendRequests.add((toUid: targetUserId, message: message));
+  }
+  @override
+  Future<void> removeContact(String targetUserId) async {}
+  @override
+  Future<List<ContactEntry>> listContacts() async => const [];
+  @override
+  Future<List<SentFriendRequestEntry>> listSentFriendRequests({int status = 2}) async => const [];
   @override
   Future<Map<String, bool>> batchCheckOnlineStatus(List<String> userIds) async => const {};
   @override
@@ -239,10 +248,9 @@ void main() {
     test('pairWithCode accepts full AGENTPOCKET://PAIR/... QR URI directly', () async {
       await ctrl.pairWithCode('AGENTPOCKET://PAIR/QRHOST99-7M8N9P');
       expect(ctrl.pairState, PairState.connecting);
-      expect(sdk.sent.length, 1);
-      expect(sdk.sent.single['toUid'], 'QRHOST99');
-      expect(sdk.sent.single['envelope']['kind'], 'pair.hello');
-      expect(sdk.sent.single['envelope']['code'], '7M8N9P');
+      expect(sdk.friendRequests.length, 1);
+      expect(sdk.friendRequests.single.toUid, 'QRHOST99');
+      expect(sdk.friendRequests.single.message, '7M8N9P');
       ctrl.cancelPairing();
     });
 
@@ -273,9 +281,9 @@ void main() {
       triggerScan!('https://example.com/not-a-pairing-qr');
       await tester.pump();
       expect(find.textContaining('未识别到有效的语兜配对码'), findsOneWidget);
-      expect(sdk.sent, isEmpty);
+      expect(sdk.friendRequests, isEmpty);
 
-      // 2) Valid Agent-Pocket QR URI shows checkmark, closes scanner & initiates pair.hello
+      // 2) Valid Agent-Pocket QR URI shows checkmark, closes scanner & sends friend request with code
       triggerScan!('AGENTPOCKET://PAIR/QRHOST01-9X8Y7Z');
       await tester.pump();
       expect(find.text('已识别配对码'), findsOneWidget);
@@ -283,10 +291,9 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
 
       expect(ctrl.pairState, PairState.connecting);
-      expect(sdk.sent.length, 1);
-      expect(sdk.sent.single['toUid'], 'QRHOST01');
-      expect(sdk.sent.single['envelope']['kind'], 'pair.hello');
-      expect(sdk.sent.single['envelope']['code'], '9X8Y7Z');
+      expect(sdk.friendRequests.length, 1);
+      expect(sdk.friendRequests.single.toUid, 'QRHOST01');
+      expect(sdk.friendRequests.single.message, '9X8Y7Z');
       ctrl.cancelPairing();
       await tester.pump();
       // Elapse the remaining 2600ms invalidHint timer cleanly
@@ -311,9 +318,9 @@ void main() {
       await tester.pump();
 
       expect(ctrl.pairState, PairState.connecting);
-      expect(sdk.sent.length, 1);
-      expect(sdk.sent.single['toUid'], 'PADHOST8');
-      expect(sdk.sent.single['envelope']['code'], 'A2B3C4');
+      expect(sdk.friendRequests.length, 1);
+      expect(sdk.friendRequests.single.toUid, 'PADHOST8');
+      expect(sdk.friendRequests.single.message, 'A2B3C4');
       ctrl.cancelPairing();
       await tester.pump();
     });
@@ -348,9 +355,8 @@ void main() {
       await tester.pump();
 
       expect(ctrl.pairState, PairState.connecting);
-      expect(sdk.sent.last['toUid'], 'HOST_2ND');
-      expect(sdk.sent.last['envelope']['kind'], 'pair.hello');
-      expect(sdk.sent.last['envelope']['code'], 'K9L8M7');
+      expect(sdk.friendRequests.last.toUid, 'HOST_2ND');
+      expect(sdk.friendRequests.last.message, 'K9L8M7');
       ctrl.cancelPairing();
       await tester.pump();
     });

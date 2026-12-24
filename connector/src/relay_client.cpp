@@ -123,6 +123,50 @@ void OnSdkCustomMessage(const im_sdk_custom_message_event_t* ev, void* user_data
   }
 }
 
+void DispatchFriendRequestRows(const im_sdk_friend_request_t* requests,
+                               uint32_t count,
+                               RelayClient::FriendRequestHandler* handler) {
+  if (!requests) return;
+  for (uint32_t i = 0; i < count; ++i) {
+    const auto& r = requests[i];
+    FriendRequestEvent ev;
+    ev.request_id = r.request_id;
+    if (r.requester_id) ev.requester_id = r.requester_id;
+    if (r.message) ev.message = r.message;
+    ev.status = r.status;
+
+    if (r.requester_id) im_sdk_client_free_callback_buffer(const_cast<char*>(r.requester_id));
+    if (r.requester_name) im_sdk_client_free_callback_buffer(const_cast<char*>(r.requester_name));
+    if (r.requester_avatar) im_sdk_client_free_callback_buffer(const_cast<char*>(r.requester_avatar));
+    if (r.message) im_sdk_client_free_callback_buffer(const_cast<char*>(r.message));
+    if (r.reason) im_sdk_client_free_callback_buffer(const_cast<char*>(r.reason));
+
+    if (handler && *handler) {
+      (*handler)(ev);
+    }
+  }
+}
+
+void OnFriendRequestPush(const im_sdk_friend_request_t* requests,
+                         uint32_t count,
+                         int32_t /*total_count*/,
+                         void* user_data) {
+  auto* handler = static_cast<RelayClient::FriendRequestHandler*>(user_data);
+  DispatchFriendRequestRows(requests, count, handler);
+}
+
+void OnFriendRequestList(uint64_t /*request_id*/,
+                         int code,
+                         const char* message,
+                         const im_sdk_friend_request_t* requests,
+                         uint32_t count,
+                         int32_t /*total_count*/,
+                         void* user_data) {
+  if (message) im_sdk_client_free_callback_buffer(const_cast<char*>(message));
+  auto* handler = static_cast<RelayClient::FriendRequestHandler*>(user_data);
+  DispatchFriendRequestRows(requests, count, code == 0 ? handler : nullptr);
+}
+
 void OnOperationCallback(uint64_t req_id,
                          int code,
                          const char* message,
@@ -225,8 +269,10 @@ PairingCode RelayClient::GeneratePairingCode(const std::string& endpoint_short_i
 
 bool RelayClient::Initialize(const RelayConfig& cfg,
                              CustomMessageHandler on_custom,
-                             std::string* err) {
+                             std::string* err,
+                             FriendRequestHandler on_friend_req) {
   on_custom_ = std::move(on_custom);
+  on_friend_req_ = std::move(on_friend_req);
   im_sdk_client_set_log_level(IM_LOG_LEVEL_WARN);
 
   if (!cfg.storage_dir.empty()) {
@@ -259,6 +305,13 @@ bool RelayClient::Initialize(const RelayConfig& cfg,
   if (im_sdk_message_listen_custom_messages(client_, &OnSdkCustomMessage, &on_custom_, &custom_listen_) != 0) {
     if (err) *err = "im_sdk_message_listen_custom_messages failed";
     return false;
+  }
+  if (on_friend_req_) {
+    if (im_sdk_contact_listen_contact_friend_requests(
+            client_, &OnFriendRequestPush, &on_friend_req_, &friend_req_listen_) != 0) {
+      if (err) *err = "im_sdk_contact_listen_contact_friend_requests failed";
+      return false;
+    }
   }
   return true;
 }
@@ -376,7 +429,8 @@ bool RelayClient::ConnectAndAuthenticate(const std::string& state_dir,
     RestrictPermissions(ep_file, false);
   }
 
-  // 3. Open who_can_message=EVERYONE and verification-free add-by-ID for paired friend presence
+  // 3. Enforce friend_need_verify=1 + who_can_message=FRIENDS so pairing happens via
+  // verified friend requests carrying the 6-char pairing code.
   {
     std::promise<OpOutcome> sprom;
     auto sfut = sprom.get_future();
@@ -385,14 +439,14 @@ bool RelayClient::ConnectAndAuthenticate(const std::string& state_dir,
     patch.has_allow_add_by_id = 1;
     patch.allow_add_by_id = 1;
     patch.has_friend_need_verify = 1;
-    patch.friend_need_verify = 0;
+    patch.friend_need_verify = 1;
     patch.has_who_can_message = 1;
-    patch.who_can_message = IM_WHO_CAN_MESSAGE_EVERYONE;
+    patch.who_can_message = IM_WHO_CAN_MESSAGE_FRIENDS;
     uint64_t sid = im_sdk_user_update_settings(client_, &patch, 10000, &OnSyncSettingsCallback, &sprom);
     if (sid != 0 && sfut.wait_for(std::chrono::seconds(12)) == std::future_status::ready) {
       auto sres = sfut.get();
       if (sres.code != 0) {
-        std::cerr << "  ⚠ who_can_message=EVERYONE 设置返回 code=" << sres.code
+        std::cerr << "  ⚠ 好友验证隐私设置返回 code=" << sres.code
                   << " (" << sres.message << ")\n";
       }
     }
@@ -439,14 +493,98 @@ bool RelayClient::PullAfterSeq(const std::string& peer_uid, int64_t last_conv_se
   return req_id != 0;
 }
 
-void RelayClient::EnsureFriend(const std::string& target_uid) {
-  if (!client_ || target_uid.empty()) return;
-  im_sdk_contact_add_contact(
+void RelayClient::PullPendingFriendRequests() {
+  if (!client_ || !on_friend_req_) return;
+  im_sdk_contact_list_friend_requests(
+      client_, 0 /* PENDING */, 1, 20, 10000, &OnFriendRequestList, &on_friend_req_);
+}
+
+bool RelayClient::SendFriendRequest(const std::string& target_uid,
+                                    const std::string& message,
+                                    std::string* err) {
+  if (!client_ || target_uid.empty()) {
+    if (err) *err = "RelayClient not initialized or empty target_uid";
+    return false;
+  }
+  std::promise<OpOutcome> prom;
+  auto fut = prom.get_future();
+  uint64_t id = im_sdk_contact_add_contact(
       client_, target_uid.c_str(), 0 /* kAddByUserId */, target_uid.c_str(),
-      "agent-pocket", 10000, &OnOperationCallback, nullptr);
+      message.c_str(), 10000, &OnSyncOpCallback, &prom);
+  if (id == 0) {
+    if (err) *err = "im_sdk_contact_add_contact returned 0";
+    return false;
+  }
+  if (fut.wait_for(std::chrono::seconds(12)) != std::future_status::ready) {
+    if (err) *err = "im_sdk_contact_add_contact timed out";
+    return false;
+  }
+  auto res = fut.get();
+  if (res.code != 0) {
+    if (err) *err = "add_contact failed (code=" + std::to_string(res.code) + "): " + res.message;
+    return false;
+  }
+  return true;
+}
+
+bool RelayClient::AcceptFriendRequest(int64_t request_id, std::string* err) {
+  if (!client_ || request_id <= 0) return false;
+  std::promise<OpOutcome> prom;
+  auto fut = prom.get_future();
+  uint64_t id = im_sdk_contact_accept_friend_request(
+      client_, request_id, 10000, &OnSyncOpCallback, &prom);
+  if (id == 0) {
+    if (err) *err = "im_sdk_contact_accept_friend_request returned 0";
+    return false;
+  }
+  if (fut.wait_for(std::chrono::seconds(12)) != std::future_status::ready) {
+    if (err) *err = "im_sdk_contact_accept_friend_request timed out";
+    return false;
+  }
+  auto res = fut.get();
+  if (res.code != 0) {
+    if (err) *err = "accept_friend_request failed (code=" + std::to_string(res.code) + "): " + res.message;
+    return false;
+  }
+  return true;
+}
+
+bool RelayClient::RejectFriendRequest(int64_t request_id,
+                                      const std::string& reason,
+                                      std::string* err) {
+  if (!client_ || request_id <= 0) return false;
+  std::promise<OpOutcome> prom;
+  auto fut = prom.get_future();
+  uint64_t id = im_sdk_contact_reject_friend_request(
+      client_, request_id, reason.c_str(), 10000, &OnSyncOpCallback, &prom);
+  if (id == 0) {
+    if (err) *err = "im_sdk_contact_reject_friend_request returned 0";
+    return false;
+  }
+  if (fut.wait_for(std::chrono::seconds(12)) != std::future_status::ready) {
+    if (err) *err = "im_sdk_contact_reject_friend_request timed out";
+    return false;
+  }
+  auto res = fut.get();
+  if (res.code != 0) {
+    if (err) *err = "reject_friend_request failed (code=" + std::to_string(res.code) + "): " + res.message;
+    return false;
+  }
+  return true;
+}
+
+void RelayClient::RemoveContact(const std::string& target_uid) {
+  if (!client_ || target_uid.empty()) return;
+  im_sdk_client_request_to(
+      client_, "CONTACT", "remove", target_uid.c_str(),
+      nullptr, 0, 10000, &OnOperationCallback, nullptr);
 }
 
 void RelayClient::Shutdown() {
+  if (friend_req_listen_) {
+    im_sdk_client_unlisten(client_, friend_req_listen_);
+    friend_req_listen_ = nullptr;
+  }
   if (custom_listen_) {
     im_sdk_client_unlisten(client_, custom_listen_);
     custom_listen_ = nullptr;

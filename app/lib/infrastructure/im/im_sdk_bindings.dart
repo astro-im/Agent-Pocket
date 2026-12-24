@@ -165,6 +165,8 @@ class _ImSdkBindings {
   late final void Function(Pointer<ImSdkConversationState>) freeConvState;
   late final int Function(Pointer<Void>, Pointer<Utf8>, int, Pointer<NativeFunction<_OpCbNative>>, Pointer<Void>) deleteConversation;
   late final int Function(Pointer<Void>, Pointer<Utf8>, int, Pointer<Utf8>, Pointer<Utf8>, int, Pointer<NativeFunction<_OpCbNative>>, Pointer<Void>) addContact;
+  late final int Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Uint8>, int, int, Pointer<NativeFunction<_OpCbNative>>, Pointer<Void>) clientRequest;
+  late final int Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Uint8>, int, int, Pointer<NativeFunction<_OpCbNative>>, Pointer<Void>) clientRequestTo;
   late final int Function(Pointer<Void>, Pointer<Pointer<Utf8>>, int, int, Pointer<NativeFunction<_OpCbNative>>, Pointer<Void>) batchCheckOnlineStatus;
   late final int Function(Pointer<Void>, Pointer<NativeFunction<_PresenceCbNative>>, Pointer<Pointer<Void>>) listenPresence;
   late final void Function(Pointer<ImSdkContactPresenceEvent>) freePresenceEvent;
@@ -544,6 +546,12 @@ class _ImSdkBindings {
     addContact = _lib.lookupFunction<
         Uint64 Function(Pointer<Void>, Pointer<Utf8>, Int32, Pointer<Utf8>, Pointer<Utf8>, Int64, Pointer<NativeFunction<_OpCbNative>>, Pointer<Void>),
         int Function(Pointer<Void>, Pointer<Utf8>, int, Pointer<Utf8>, Pointer<Utf8>, int, Pointer<NativeFunction<_OpCbNative>>, Pointer<Void>)>('im_sdk_contact_add_contact');
+    clientRequest = _lib.lookupFunction<
+        Uint64 Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Uint8>, Uint32, Int64, Pointer<NativeFunction<_OpCbNative>>, Pointer<Void>),
+        int Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Uint8>, int, int, Pointer<NativeFunction<_OpCbNative>>, Pointer<Void>)>('im_sdk_client_request');
+    clientRequestTo = _lib.lookupFunction<
+        Uint64 Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Uint8>, Uint32, Int64, Pointer<NativeFunction<_OpCbNative>>, Pointer<Void>),
+        int Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Uint8>, int, int, Pointer<NativeFunction<_OpCbNative>>, Pointer<Void>)>('im_sdk_client_request_to');
     batchCheckOnlineStatus = _lib.lookupFunction<
         Uint64 Function(Pointer<Void>, Pointer<Pointer<Utf8>>, Uint32, Int64, Pointer<NativeFunction<_OpCbNative>>, Pointer<Void>),
         int Function(Pointer<Void>, Pointer<Pointer<Utf8>>, int, int, Pointer<NativeFunction<_OpCbNative>>, Pointer<Void>)>('im_sdk_contact_batch_check_online_status');

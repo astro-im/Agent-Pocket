@@ -145,26 +145,8 @@ extension PocketAuthPairingExtension on PocketController {
     if (!relayReady || machines.isEmpty) return;
     final uids = machines.map((m) => m.nodeUid).where((id) => id.isNotEmpty).toList();
     if (uids.isEmpty) return;
-    if (ensureFriends) {
-      for (final uid in uids) {
-        try {
-          await _sdk.addFriend(uid);
-        } catch (_) {}
-      }
-    }
     try {
-      var statuses = await _sdk.batchCheckOnlineStatus(uids);
-      if (!ensureFriends) {
-        final missing = uids.where((id) => !statuses.containsKey(id)).toList();
-        if (missing.isNotEmpty) {
-          for (final uid in missing) {
-            try {
-              await _sdk.addFriend(uid);
-            } catch (_) {}
-          }
-          statuses = await _sdk.batchCheckOnlineStatus(uids);
-        }
-      }
+      final statuses = await _sdk.batchCheckOnlineStatus(uids);
       var changed = false;
       for (final m in machines) {
         final next = statuses[m.nodeUid];
@@ -333,55 +315,54 @@ extension PocketAuthPairingExtension on PocketController {
     _emitChange();
 
     // Run non-blocking background housekeeping in parallel so startup stays instant.
-    final allowKey = 'im_allow_everyone_done_$phoneUid';
-    if (prefs.getBool(allowKey) != true) {
-      unawaited(_sdk.allowEveryoneMessages().then((_) async {
+    final privacyKey = 'im_friend_only_privacy_done_$phoneUid';
+    if (prefs.getBool(privacyKey) != true) {
+      unawaited(_sdk.configureFriendOnlyPrivacy().then((_) async {
         try {
-          await prefs.setBool(allowKey, true);
+          await prefs.setBool(privacyKey, true);
         } catch (_) {}
       }).catchError((_) {}));
     }
 
-    unawaited(syncMachinesFromConversations());
-    unawaited(refreshMachinePresence(ensureFriends: true));
+    unawaited(syncMachinesFromContacts());
+    unawaited(refreshMachinePresence());
 
     if (isPaired) {
       unawaited(syncNode(silent: true));
     }
   }
 
-  /// Syncs paired computers across devices using the IM server's single-chat
-  /// conversation list (each paired computer has a 1:1 conversation with this account).
-  Future<void> syncMachinesFromConversations() async {
+  /// Syncs paired computers across devices using the IM server's verified friend list
+  /// (pairing is completed by verified friend request, so contacts == paired computers).
+  Future<void> syncMachinesFromContacts() async {
     if (!relayReady || phoneUid.isEmpty) return;
     try {
-      final rows = await _sdk.refreshConversations();
-      final singleRows = rows
-          .where((r) =>
-              r.conversationType == 1 &&
-              r.targetId.isNotEmpty &&
-              r.targetId != phoneUid)
-          .toList()
-        ..sort((a, b) => b.updatedAtMs.compareTo(a.updatedAtMs));
-
-      if (singleRows.isEmpty) return;
+      final contacts = await _sdk.listContacts();
+      final validContacts = contacts
+          .where((c) => c.userId.isNotEmpty && c.userId != phoneUid)
+          .toList();
+      if (validContacts.isEmpty) return;
 
       var changed = false;
-      final probeUids = <String>[];
-      for (final row in singleRows) {
-        if (row.targetId == _pendingPairUid) continue;
-        final idx = machines.indexWhere((m) => m.nodeUid == row.targetId);
+      final addedUids = <String>[];
+      for (final c in validContacts) {
+        final displayName = c.nickname.startsWith('PC-') && c.nickname.length > 3
+            ? c.nickname.substring(3)
+            : (c.nickname.isNotEmpty ? c.nickname : '电脑 ${c.userId}');
+        final idx = machines.indexWhere((m) => m.nodeUid == c.userId);
         if (idx >= 0) {
-          if (row.conversationId.isNotEmpty &&
-              machines[idx].conversationId != row.conversationId) {
-            machines[idx].conversationId = row.conversationId;
+          if (machines[idx].hostName == '电脑 ${c.userId}' && displayName != machines[idx].hostName) {
+            machines[idx].hostName = displayName;
             changed = true;
           }
         } else {
-          // Probe unknown 1:1 IM conversations via node.sync before adding to machines,
-          // preventing failed pair.hello conversations from hijacking paired state.
-          _probingConversations[row.targetId] = row.conversationId;
-          probeUids.add(row.targetId);
+          machines.add(PairedMachine(
+            nodeUid: c.userId,
+            hostName: displayName,
+            online: c.online,
+          ));
+          addedUids.add(c.userId);
+          changed = true;
         }
       }
 
@@ -396,23 +377,13 @@ extension PocketAuthPairingExtension on PocketController {
         await _saveMachinesToPrefs();
         _emitChange();
       }
+      if (addedUids.isNotEmpty) {
+        unawaited(refreshMachinePresence());
+      }
 
       final ts = DateTime.now().millisecondsSinceEpoch;
-      for (final uid in probeUids) {
-        unawaited(_sdk
-            .sendCustom(
-              toUid: uid,
-              envelope: {
-                'v': 1,
-                'kind': 'node.sync',
-                'id': 'probe_${uid}_$ts',
-              },
-              needPersist: false,
-            )
-            .catchError((_) {}));
-      }
       for (final m in machines) {
-        if (m.nodeUid == pairedNodeUid) continue;
+        if (m.nodeUid == pairedNodeUid && addedUids.isEmpty) continue;
         unawaited(_sdk
             .sendCustom(
               toUid: m.nodeUid,
@@ -426,7 +397,7 @@ extension PocketAuthPairingExtension on PocketController {
             .catchError((_) {}));
       }
     } catch (_) {
-      // Non-fatal: keep local machine cache if conversation sync fails.
+      // Non-fatal: keep local machine cache if contact sync fails.
     }
   }
 
@@ -477,8 +448,9 @@ extension PocketAuthPairingExtension on PocketController {
     _syncTimeoutTimer?.cancel();
     _pairTimer?.cancel();
     _pairTimer = null;
+    _pairRejectPollTimer?.cancel();
+    _pairRejectPollTimer = null;
     _pendingPairUid = null;
-    _pendingPairCode = null;
     pairState = PairState.idle;
     pairMessage = '';
     lastPairedHostName = '';
@@ -513,13 +485,11 @@ extension PocketAuthPairingExtension on PocketController {
     projects = [];
     _toolsByMachine.clear();
     _projectsByMachine.clear();
-    _probingConversations.clear();
     sessions.clear();
     activeSession = null;
     _pairTimer?.cancel();
     _pairTimer = null;
     _pendingPairUid = null;
-    _pendingPairCode = null;
     pairState = PairState.idle;
     pairMessage = '';
     lastPairedHostName = '';
@@ -539,8 +509,9 @@ extension PocketAuthPairingExtension on PocketController {
   void cancelPairing() {
     _pairTimer?.cancel();
     _pairTimer = null;
+    _pairRejectPollTimer?.cancel();
+    _pairRejectPollTimer = null;
     _pendingPairUid = null;
-    _pendingPairCode = null;
     busy = false;
     pairState = PairState.idle;
     pairMessage = '';
@@ -552,14 +523,58 @@ extension PocketAuthPairingExtension on PocketController {
     _pairTimer?.cancel();
     _pairTimer = Timer(Duration(seconds: seconds), () {
       if (pairState != PairState.connecting) return;
+      _pairRejectPollTimer?.cancel();
+      _pairRejectPollTimer = null;
       _pendingPairUid = null;
-      _pendingPairCode = null;
       busy = false;
       pairState = PairState.timeout;
       pairMessage = '连接超时（电脑 $uid 未响应）。请确认电脑已运行 agent-pocket start（或 agent-pocket up），且配对码未过期后重试。';
       statusBanner = pairMessage;
       _emitChange();
     });
+  }
+
+  void _startPairRejectPoll(String uid, String code) {
+    _pairRejectPollTimer?.cancel();
+    _pairRejectPollTimer = Timer.periodic(const Duration(milliseconds: 1200), (_) {
+      if (pairState != PairState.connecting || _pendingPairUid != uid) {
+        _pairRejectPollTimer?.cancel();
+        _pairRejectPollTimer = null;
+        return;
+      }
+      unawaited(_checkPairRejection(uid, code));
+    });
+  }
+
+  Future<void> _checkPairRejection(String uid, String code) async {
+    try {
+      final rejected = await _sdk.listSentFriendRequests(status: 2);
+      if (pairState != PairState.connecting || _pendingPairUid != uid) return;
+      for (final req in rejected) {
+        if (req.targetId != uid) continue;
+        if (req.message.isNotEmpty && req.message.toUpperCase() != code.toUpperCase()) continue;
+        if (req.requestTimeMs > 0 && _pairSentAtMs > 0 && req.requestTimeMs < _pairSentAtMs - 10000) {
+          continue;
+        }
+        _pairTimer?.cancel();
+        _pairTimer = null;
+        _pairRejectPollTimer?.cancel();
+        _pairRejectPollTimer = null;
+        _pendingPairUid = null;
+        busy = false;
+        pairState = PairState.failed;
+        if (req.reason == 'PAIR_CODE_ROTATED') {
+          pairMessage = '配对码错误或已过期，电脑端已自动换新码，请重新查看后输入。';
+        } else if (req.reason == 'ALREADY_PAIRED') {
+          pairMessage = '该电脑已绑定其他账号。请在电脑终端执行 agent-pocket unpair && agent-pocket restart 后重新连接。';
+        } else {
+          pairMessage = '配对码错误或已过期，请核对电脑端显示的 6 位配对码后重试。';
+        }
+        statusBanner = pairMessage;
+        _emitChange();
+        return;
+      }
+    } catch (_) {}
   }
 
   Future<void> pairWithCode(String rawInput) async {
@@ -581,31 +596,38 @@ extension PocketAuthPairingExtension on PocketController {
     final uid = parsed.nodeUid;
     final code = parsed.oneTimeCode;
     _pendingPairUid = uid;
-    _pendingPairCode = code;
+    _pairSentAtMs = DateTime.now().millisecondsSinceEpoch;
     busy = true;
     pairState = PairState.connecting;
-    pairMessage = '正在向 $uid 发送配对握手，等待电脑响应…';
+    pairMessage = '正在向 $uid 发送好友配对验证，等待电脑通过…';
     statusBanner = pairMessage;
     _armPairTimeout(uid, seconds: 15);
     _emitChange();
 
     try {
-      await _sdk.sendCustom(
-        toUid: uid,
-        envelope: {
-          'v': 1,
-          'kind': 'pair.hello',
-          'id': 'hello_${DateTime.now().millisecondsSinceEpoch}',
-          'code': code,
-        },
-      );
+      try {
+        await _sdk.sendFriendRequest(uid, code);
+      } catch (e) {
+        final lower = e.toString().toLowerCase();
+        if (lower.contains('already') || lower.contains('exist') || lower.contains('已是好友')) {
+          await _sdk.removeContact(uid);
+          await _sdk.sendFriendRequest(uid, code);
+        } else {
+          rethrow;
+        }
+      }
+      if (pairState == PairState.connecting && _pendingPairUid == uid) {
+        _startPairRejectPoll(uid, code);
+      }
     } catch (e) {
       _pairTimer?.cancel();
+      _pairTimer = null;
+      _pairRejectPollTimer?.cancel();
+      _pairRejectPollTimer = null;
       _pendingPairUid = null;
-      _pendingPairCode = null;
       busy = false;
       pairState = PairState.failed;
-      pairMessage = '配对发送失败: $e';
+      pairMessage = '配对请求发送失败: $e';
       statusBanner = pairMessage;
       _emitChange();
     }
@@ -805,6 +827,9 @@ extension PocketAuthPairingExtension on PocketController {
         await _sdk.deleteConversation(removedConvId);
       } catch (_) {}
     }
+    try {
+      await _sdk.removeContact(uid);
+    } catch (_) {}
 
     final wasCurrent = pairedNodeUid == uid;
     machines.removeWhere((m) => m.nodeUid == uid);
@@ -856,7 +881,6 @@ extension PocketAuthPairingExtension on PocketController {
   Future<void> forgetUnauthorizedMachine([String? targetUid]) async {
     final uid = targetUid ?? currentUnauthorizedMachineUid ?? pairedNodeUid;
     if (uid == null || uid.isEmpty) return;
-    _probingConversations.remove(uid);
     final targetMatch = machines.where((m) => m.nodeUid == uid);
     final removedName = targetMatch.isNotEmpty
         ? targetMatch.first.hostName
@@ -867,6 +891,9 @@ extension PocketAuthPairingExtension on PocketController {
         await _sdk.deleteConversation(removedConvId);
       } catch (_) {}
     }
+    try {
+      await _sdk.removeContact(uid);
+    } catch (_) {}
 
     final wasCurrent = pairedNodeUid == uid;
     machines.removeWhere((m) => m.nodeUid == uid);

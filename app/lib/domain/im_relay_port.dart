@@ -142,6 +142,36 @@ class ContactPresenceEvent {
   });
 }
 
+class ContactEntry {
+  final String userId;
+  final String nickname;
+  final bool online;
+
+  const ContactEntry({
+    required this.userId,
+    this.nickname = '',
+    this.online = false,
+  });
+}
+
+class SentFriendRequestEntry {
+  final int requestId;
+  final String targetId;
+  final String message;
+  final String reason;
+  final int status; // 0 PENDING, 1 ACCEPTED, 2 REJECTED, 3 EXPIRED, 4 CANCELLED
+  final int requestTimeMs;
+
+  const SentFriendRequestEntry({
+    required this.requestId,
+    required this.targetId,
+    this.message = '',
+    this.reason = '',
+    this.status = 0,
+    this.requestTimeMs = 0,
+  });
+}
+
 abstract interface class ImRelaySdk {
   Stream<CustomMessageEvent> get customMessages;
   Stream<ConnectionSnapshot> get connectionSnapshots;
@@ -167,7 +197,7 @@ abstract interface class ImRelaySdk {
   Future<AuthSessionResult> authWithToken(String accessToken);
   Future<AuthSessionResult> refreshToken(String userId, String refreshToken);
   Future<String> signIn(String account, String password);
-  Future<void> allowEveryoneMessages();
+  Future<void> configureFriendOnlyPrivacy();
   Future<void> sendCustom({
     required String toUid,
     required Map<String, dynamic> envelope,
@@ -182,7 +212,10 @@ abstract interface class ImRelaySdk {
   Future<void> markConversationRead(String conversationId);
   Future<List<ConversationRow>> refreshConversations();
   Future<void> deleteConversation(String conversationId);
-  Future<void> addFriend(String targetUserId);
+  Future<void> sendFriendRequest(String targetUserId, String message);
+  Future<void> removeContact(String targetUserId);
+  Future<List<ContactEntry>> listContacts();
+  Future<List<SentFriendRequestEntry>> listSentFriendRequests({int status = 2});
   Future<Map<String, bool>> batchCheckOnlineStatus(List<String> userIds);
   void dispose();
 }

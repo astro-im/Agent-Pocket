@@ -18,11 +18,14 @@ class _PairingSpySdk implements ImRelaySdk {
   final StreamController<ContactPresenceEvent> _presence =
       StreamController<ContactPresenceEvent>.broadcast();
   final List<Map<String, dynamic>> sent = [];
-  final List<String> addedFriends = [];
+  final List<({String toUid, String message})> friendRequests = [];
+  final List<String> removedContacts = [];
   final List<String> deletedConversations = [];
-  List<ConversationRow> conversations = [];
+  List<ContactEntry> contacts = [];
+  List<SentFriendRequestEntry> sentRequests = [];
   Map<String, bool> batchOnlineResult = {};
-  bool failNextSend = false;
+  bool failNextFriendRequest = false;
+  bool alreadyFriendOnce = false;
 
   @override
   Stream<CustomMessageEvent> get customMessages => _incoming.stream;
@@ -81,7 +84,7 @@ class _PairingSpySdk implements ImRelaySdk {
   @override
   Future<String> signIn(String account, String password) async => 'u_owner';
   @override
-  Future<void> allowEveryoneMessages() async {}
+  Future<void> configureFriendOnlyPrivacy() async {}
 
   @override
   Future<void> sendCustom({
@@ -89,10 +92,6 @@ class _PairingSpySdk implements ImRelaySdk {
     required Map<String, dynamic> envelope,
     bool needPersist = true,
   }) async {
-    if (failNextSend) {
-      failNextSend = false;
-      throw StateError('network down');
-    }
     sent.add({'toUid': toUid, 'envelope': envelope});
   }
 
@@ -111,16 +110,32 @@ class _PairingSpySdk implements ImRelaySdk {
   @override
   Future<void> markConversationRead(String conversationId) async {}
   @override
-  Future<List<ConversationRow>> refreshConversations() async =>
-      List<ConversationRow>.from(conversations);
+  Future<List<ConversationRow>> refreshConversations() async => const [];
   @override
   Future<void> deleteConversation(String conversationId) async {
     deletedConversations.add(conversationId);
   }
   @override
-  Future<void> addFriend(String targetUserId) async {
-    addedFriends.add(targetUserId);
+  Future<void> sendFriendRequest(String targetUserId, String message) async {
+    if (failNextFriendRequest) {
+      failNextFriendRequest = false;
+      throw StateError('network down');
+    }
+    if (alreadyFriendOnce) {
+      alreadyFriendOnce = false;
+      throw StateError('already friend');
+    }
+    friendRequests.add((toUid: targetUserId, message: message));
   }
+  @override
+  Future<void> removeContact(String targetUserId) async {
+    removedContacts.add(targetUserId);
+  }
+  @override
+  Future<List<ContactEntry>> listContacts() async => List<ContactEntry>.from(contacts);
+  @override
+  Future<List<SentFriendRequestEntry>> listSentFriendRequests({int status = 2}) async =>
+      sentRequests.where((r) => r.status == status).toList();
   @override
   Future<Map<String, bool>> batchCheckOnlineStatus(List<String> userIds) async =>
       Map<String, bool>.from(batchOnlineResult);
@@ -187,45 +202,39 @@ void main() {
     ctrl.relayReady = true;
     await ctrl.pairWithCode(' wu2xsr4a — r4bg5n ');
     expect(ctrl.pairState, PairState.connecting);
-    expect(sdk.sent.length, 1);
-    expect(sdk.sent.first['toUid'], 'WU2XSR4A');
-    expect(sdk.sent.first['envelope']['kind'], 'pair.hello');
-    expect(sdk.sent.first['envelope']['code'], 'R4BG5N');
+    expect(sdk.friendRequests.length, 1);
+    expect(sdk.friendRequests.first.toUid, 'WU2XSR4A');
+    expect(sdk.friendRequests.first.message, 'R4BG5N');
+    ctrl.cancelPairing();
   });
 
-  test('pair.meta does not overwrite existing pairedHostName and handles confirm send failure',
+  test('already-friend error auto-removes contact and retries friend request, and send failure sets failed',
       () async {
     ctrl.pairedNodeUid = 'HOST_A';
     ctrl.pairedHostName = 'Mac-A';
     ctrl.machines.add(PairedMachine(nodeUid: 'HOST_A', hostName: 'Mac-A', online: true));
 
+    sdk.alreadyFriendOnce = true;
     await ctrl.pairWithCode('HOST_B-123456');
     expect(ctrl.pairState, PairState.connecting);
+    expect(sdk.removedContacts, contains('HOST_B'));
+    expect(sdk.friendRequests.single.toUid, 'HOST_B');
+    expect(sdk.friendRequests.single.message, '123456');
+    ctrl.cancelPairing();
 
-    sdk.failNextSend = true;
-    sdk.emitCustom(_customEvent('HOST_B', {
-      'v': 1,
-      'kind': 'pair.meta',
-      'payload': {'host': 'Mac-B'},
-    }, 1));
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-
+    sdk.failNextFriendRequest = true;
+    await ctrl.pairWithCode('HOST_B-123456');
     expect(ctrl.pairedHostName, 'Mac-A');
     expect(ctrl.pairState, PairState.failed);
-    expect(ctrl.pairMessage, contains('配对确认发送失败'));
+    expect(ctrl.pairMessage, contains('配对请求发送失败'));
   });
 
-  test('pair.ack increments pairSuccessSeq, updates lastPairedHostName, and signOut resets state',
+  test('pair.ack completes friend-request pairing, increments pairSuccessSeq, and signOut resets state',
       () async {
     final beforeSeq = ctrl.pairSuccessSeq;
     await ctrl.pairWithCode('HOST_B-654321');
-    sdk.emitCustom(_customEvent('HOST_B', {
-      'v': 1,
-      'kind': 'pair.meta',
-      'payload': {'host': 'Mac-B'},
-    }, 2));
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-    expect(sdk.sent.last['envelope']['kind'], 'pair.confirm');
+    expect(sdk.friendRequests.single.toUid, 'HOST_B');
+    expect(sdk.friendRequests.single.message, '654321');
 
     sdk.emitCustom(_customEvent('HOST_B', {
       'v': 1,
@@ -294,8 +303,7 @@ void main() {
     expect(ctrl.onlineMachineCount, 0);
 
     sdk.batchOnlineResult = {'HOST_A': true, 'HOST_B': false};
-    await ctrl.refreshMachinePresence(ensureFriends: true);
-    expect(sdk.addedFriends, containsAll(['HOST_A', 'HOST_B']));
+    await ctrl.refreshMachinePresence();
     expect(ctrl.isMachineOnline('HOST_A'), isTrue);
     expect(ctrl.isMachineOnline('HOST_B'), isFalse);
     expect(ctrl.onlineMachineCount, 1);
@@ -318,65 +326,37 @@ void main() {
     expect(ctrl.onlineMachineCount, 0);
   });
 
-  test('failed pairing cleans stray IM conversation and unverified conversation does not hijack paired state',
+  test('syncMachinesFromContacts imports verified friends and rejected friend request surfaces exact reason',
       () async {
     expect(ctrl.isPaired, isFalse);
     await ctrl.pairWithCode('HOST_FAIL-000000');
     expect(ctrl.pairState, PairState.connecting);
 
-    sdk.emitCustom(_customEvent('HOST_FAIL', {
-      'v': 1,
-      'kind': 'error',
-      'payload': {'code': 'PAIR_CODE_INVALID', 'rotated': false},
-    }, 20));
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+    sdk.sentRequests = [
+      SentFriendRequestEntry(
+        requestId: 77,
+        targetId: 'HOST_FAIL',
+        message: '000000',
+        reason: 'PAIR_CODE_ROTATED',
+        status: 2,
+        requestTimeMs: DateTime.now().millisecondsSinceEpoch,
+      ),
+    ];
+    await Future<void>.delayed(const Duration(milliseconds: 1350));
 
     expect(ctrl.isPaired, isFalse);
     expect(ctrl.pairState, PairState.failed);
-    expect(sdk.deletedConversations, contains('c_HOST_FAIL'));
+    expect(ctrl.pairMessage, contains('自动换新码'));
 
-    // Even if IM server still reports a 1:1 conversation from a failed attempt,
-    // syncMachinesFromConversations probes first instead of blindly entering HomeShell.
-    sdk.conversations = [
-      ConversationRow(
-        conversationId: 'c_STRAY',
-        conversationType: 1,
-        targetId: 'HOST_STRAY',
-        updatedAtMs: 1000,
-        source: 1,
-      ),
-      ConversationRow(
-        conversationId: 'c_VALID',
-        conversationType: 1,
-        targetId: 'HOST_VALID',
-        updatedAtMs: 2000,
-        source: 1,
-      ),
+    // Multi-device sync pulls verified computers directly from IM friend list
+    sdk.contacts = const [
+      ContactEntry(userId: 'HOST_VALID', nickname: 'PC-Studio-Mac', online: true),
     ];
-    await ctrl.syncMachinesFromConversations();
-    // Still not paired until a computer confirms ownership via node.sync
-    expect(ctrl.isPaired, isFalse);
-
-    // Stray computer rejects probe with UNAUTHORIZED_OWNER -> cleaned up silently
-    sdk.emitCustom(_customEvent('HOST_STRAY', {
-      'v': 1,
-      'kind': 'error',
-      'payload': {'code': 'UNAUTHORIZED_OWNER', 'message': '当前账号未绑定此电脑'},
-    }, 21));
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-    expect(ctrl.isPaired, isFalse);
-    expect(sdk.deletedConversations, contains('c_STRAY'));
-
-    // Legitimately paired computer responds with node.sync -> admitted as paired machine
-    sdk.emitCustom(_customEvent('HOST_VALID', {
-      'v': 1,
-      'kind': 'node.sync',
-      'payload': {'host': 'Studio-Mac', 'tools': [], 'projects': [], 'sessions': []},
-    }, 22));
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await ctrl.syncMachinesFromContacts();
     expect(ctrl.isPaired, isTrue);
     expect(ctrl.pairedNodeUid, 'HOST_VALID');
     expect(ctrl.pairedHostName, 'Studio-Mac');
+    expect(ctrl.isMachineOnline('HOST_VALID'), isTrue);
   });
 
   test('UNAUTHORIZED_OWNER marks machine unauthorized and supports re-pairing or forgetting back to ConnectPage',
@@ -398,14 +378,8 @@ void main() {
     expect(ctrl.currentUnauthorizedMachineUid, 'HOST_U');
     expect(ctrl.lastSyncLabel, contains('无权访问'));
 
-    // Re-entering pairing code for HOST_U clears unauthorized state in place
+    // Re-entering pairing code for HOST_U clears unauthorized state on pair.ack
     await ctrl.pairWithCode('HOST_U-998877');
-    sdk.emitCustom(_customEvent('HOST_U', {
-      'v': 1,
-      'kind': 'pair.meta',
-      'payload': {'host': 'Mac-U'},
-    }, 31));
-    await Future<void>.delayed(const Duration(milliseconds: 20));
     sdk.emitCustom(_customEvent('HOST_U', {
       'v': 1,
       'kind': 'pair.ack',
@@ -416,7 +390,7 @@ void main() {
     expect(ctrl.isCurrentMachineUnauthorized, isFalse);
     expect(ctrl.machines.single.unauthorized, isFalse);
 
-    // If unauthorized again, forgetUnauthorizedMachine removes it and returns to ConnectPage (isPaired == false)
+    // If unauthorized again, forgetUnauthorizedMachine removes contact & returns to ConnectPage
     sdk.emitCustom(_customEvent('HOST_U', {
       'v': 1,
       'kind': 'error',
@@ -429,6 +403,7 @@ void main() {
     expect(ctrl.isPaired, isFalse);
     expect(ctrl.machines, isEmpty);
     expect(sdk.deletedConversations, contains('c_HOST_U'));
+    expect(sdk.removedContacts, contains('HOST_U'));
   });
 
   testWidgets('Unauthorized empty state shows re-pair button and accepts 6-digit pairing code',
@@ -459,17 +434,16 @@ void main() {
 
     expect(find.text('重新配对电脑'), findsOneWidget);
 
-    sdk.sent.clear();
+    sdk.friendRequests.clear();
     await tester.enterText(find.byType(TextField), 'r4bg5n');
     await tester.ensureVisible(find.text('确认连接电脑'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('确认连接电脑'));
     await tester.pump();
 
-    expect(sdk.sent.length, 1);
-    expect(sdk.sent.single['toUid'], 'WU2XSR4A');
-    expect(sdk.sent.single['envelope']['kind'], 'pair.hello');
-    expect(sdk.sent.single['envelope']['code'], 'R4BG5N');
+    expect(sdk.friendRequests.length, 1);
+    expect(sdk.friendRequests.single.toUid, 'WU2XSR4A');
+    expect(sdk.friendRequests.single.message, 'R4BG5N');
 
     ctrl.cancelPairing();
     await tester.pump();

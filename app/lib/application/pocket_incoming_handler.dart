@@ -62,45 +62,15 @@ extension PocketIncomingHandlerExtension on PocketController {
         ? data['payload'] as Map<String, dynamic>
         : <String, dynamic>{};
 
-    if (kind == 'pair.meta' && ev.senderUserId == _pendingPairUid) {
-      final pendingHost = (payload['host'] ?? ev.senderUserId).toString();
-      pairMessage = '校验通过（$pendingHost），正在确认绑定…';
-      statusBanner = pairMessage;
-      _armPairTimeout(_pendingPairUid!, seconds: 12);
-      _emitChange();
-      try {
-        await _sdk.sendCustom(
-          toUid: _pendingPairUid!,
-          envelope: {
-            'v': 1,
-            'kind': 'pair.confirm',
-            'id': 'confirm_${DateTime.now().millisecondsSinceEpoch}',
-            'code': _pendingPairCode ?? '',
-            'owner_pub': 'ed25519_flutter_sim',
-          },
-        );
-      } catch (e) {
-        _pairTimer?.cancel();
-        _pairTimer = null;
-        _pendingPairUid = null;
-        _pendingPairCode = null;
-        busy = false;
-        pairState = PairState.failed;
-        pairMessage = '配对确认发送失败: $e';
-        statusBanner = pairMessage;
-        _emitChange();
-      }
-      return;
-    }
-
-    if (kind == 'pair.ack' && ev.senderUserId == _pendingPairUid) {
+    if (kind == 'pair.ack' &&
+        (ev.senderUserId == _pendingPairUid || _isPairedMachineUid(ev.senderUserId))) {
       _pairTimer?.cancel();
       _pairTimer = null;
+      _pairRejectPollTimer?.cancel();
+      _pairRejectPollTimer = null;
       _pendingPairUid = null;
-      _pendingPairCode = null;
       pairState = PairState.idle;
       pairMessage = '';
-      _probingConversations.remove(ev.senderUserId);
       final host = (payload['host'] ?? ev.senderUserId).toString();
       final existing = machines.where((m) => m.nodeUid == ev.senderUserId);
       if (existing.isNotEmpty) {
@@ -119,7 +89,6 @@ extension PocketIncomingHandlerExtension on PocketController {
         ));
       }
       _applyMachineMeta(ev.senderUserId, payload);
-      unawaited(_sdk.addFriend(ev.senderUserId));
       pairedNodeUid = ev.senderUserId;
       pairedHostName = host;
       lastPairedHostName = host;
@@ -138,28 +107,8 @@ extension PocketIncomingHandlerExtension on PocketController {
       return;
     }
 
-    if (kind == 'node.sync' &&
-        (_isPairedMachineUid(ev.senderUserId) ||
-            _probingConversations.containsKey(ev.senderUserId))) {
-      final probedConvId = _probingConversations.remove(ev.senderUserId);
+    if (kind == 'node.sync' && _isPairedMachineUid(ev.senderUserId)) {
       final host = (payload['host'] ?? pairedHostName ?? ev.senderUserId).toString();
-      var newlyDiscovered = false;
-      if (!_isPairedMachineUid(ev.senderUserId)) {
-        machines.add(PairedMachine(
-          nodeUid: ev.senderUserId,
-          hostName: host,
-          conversationId: ev.conversationId.isNotEmpty
-              ? ev.conversationId
-              : (probedConvId ?? ''),
-          online: true,
-        ));
-        newlyDiscovered = true;
-        if (pairedNodeUid == null || pairedNodeUid!.isEmpty) {
-          pairedNodeUid = ev.senderUserId;
-          pairedHostName = host;
-        }
-        unawaited(_sdk.addFriend(ev.senderUserId));
-      }
       for (final m in machines) {
         if (m.nodeUid == ev.senderUserId && m.unauthorized) {
           m.unauthorized = false;
@@ -173,9 +122,6 @@ extension PocketIncomingHandlerExtension on PocketController {
       }
       _mergeRemoteSessions(payload['sessions'], ev.senderUserId, host, true);
       unawaited(_saveMachinesToPrefs());
-      if (newlyDiscovered) {
-        unawaited(refreshMachinePresence(ensureFriends: true));
-      }
       _scheduleSaveWorkspaceCache();
       if (selectedMachineFilter == 'all' || ev.senderUserId == pairedNodeUid) {
         syncing = false;
@@ -571,37 +517,7 @@ extension PocketIncomingHandlerExtension on PocketController {
       busy = false;
       syncing = false;
       _syncTimeoutTimer?.cancel();
-      if (pairState == PairState.connecting ||
-          code == 'PAIR_CODE_INVALID' ||
-          code == 'ALREADY_PAIRED') {
-        _pairTimer?.cancel();
-        _pendingPairUid = null;
-        _pendingPairCode = null;
-        pairState = PairState.failed;
-        if (!_isPairedMachineUid(ev.senderUserId)) {
-          _probingConversations.remove(ev.senderUserId);
-          if (ev.conversationId.isNotEmpty) {
-            unawaited(_sdk.deleteConversation(ev.conversationId).catchError((_) {}));
-          }
-        }
-        if (code == 'PAIR_CODE_INVALID') {
-          final rotated = payload['rotated'] == true;
-          pairMessage = rotated
-              ? '配对码错误或已过期，电脑端已自动换新码，请重新查看后输入。'
-              : '配对码错误或已过期，请核对电脑端显示的 6 位配对码后重试。';
-        } else if (code == 'ALREADY_PAIRED') {
-          pairMessage = '该电脑已绑定其他账号。请在电脑终端执行 agent-pocket unpair && agent-pocket restart 后重新连接。';
-        } else {
-          pairMessage = hint.isEmpty ? msg : '$msg（$hint）';
-        }
-        statusBanner = pairMessage;
-      } else if (code == 'UNAUTHORIZED_OWNER' && !_isPairedMachineUid(ev.senderUserId)) {
-        final convId = _probingConversations.remove(ev.senderUserId) ?? ev.conversationId;
-        if (convId.isNotEmpty) {
-          unawaited(_sdk.deleteConversation(convId).catchError((_) {}));
-        }
-        return;
-      } else if (code == 'AUTH_REQUIRED' || code == 'TOOL_NOT_READY') {
+      if (code == 'AUTH_REQUIRED' || code == 'TOOL_NOT_READY') {
         statusBanner = hint.isEmpty ? '需要先完成工具授权：$msg' : '$msg\n👉 $hint';
       } else {
         statusBanner = hint.isEmpty ? '错误: $msg' : '错误: $msg（$hint）';

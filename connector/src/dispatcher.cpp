@@ -25,14 +25,16 @@ ConnectorDispatcher::ConnectorDispatcher(std::string state_dir,
                                          PairingCode initial_pairing,
                                          SendFn send_fn,
                                          ShutdownFn on_revoke_shutdown,
-                                         RestartFn on_restart_requested)
+                                         RestartFn on_restart_requested,
+                                         FriendActions friend_actions)
     : state_dir_(std::move(state_dir)),
       owner_file_(state_dir_ + "/owner.json"),
       self_endpoint_uid_(initial_pairing.endpoint_short_id),
       pairing_(std::move(initial_pairing)),
       send_fn_(std::move(send_fn)),
       on_revoke_shutdown_(std::move(on_revoke_shutdown)),
-      on_restart_requested_(std::move(on_restart_requested)) {
+      on_restart_requested_(std::move(on_restart_requested)),
+      friend_actions_(std::move(friend_actions)) {
   std::error_code ec;
   fs::create_directories(state_dir_, ec);
   RestrictPermissions(state_dir_, true);
@@ -175,80 +177,82 @@ bool ConnectorDispatcher::ConsumeClearedQuestion(const std::string& tool,
   return ConsumeClearedQuestionLocked(tool, sid, out_client_sid, out_data_json);
 }
 
-bool ConnectorDispatcher::HandlePairingHandshake(const std::string& kind,
-                                                 const IncomingCustomEvent& ev) {
-  if (kind == "pair.hello") {
-    if (IsPaired()) {
-      SendReply(ev.sender_user_id, "error",
-                "{\"code\":\"ALREADY_PAIRED\",\"message\":\"该电脑已绑定其他主人\"}",
-                true, false);
-      return false;
-    }
-    std::string code = ExtractJsonStringField(ev.custom_data, "code");
-    bool invalid = false;
-    bool rotated = false;
-    PairingCode rotated_pair;
-    {
-      std::lock_guard<std::mutex> plk(pair_mu_);
-      if (NowSec() > pairing_.expires_at_sec || code != pairing_.one_time_code) {
-        invalid = true;
-        ++pairing_.failed_attempts;
-        if (pairing_.failed_attempts >= 3 || NowSec() > pairing_.expires_at_sec) {
-          pairing_ = RelayClient::GeneratePairingCode(pairing_.endpoint_short_id);
-          WritePairingQrFiles(state_dir_, pairing_);
-          rotated = true;
-          rotated_pair = pairing_;
-        }
-      }
-    }
-    if (invalid) {
-      if (rotated) {
-        std::cout << "\n  [安全换码] 配对码已失效并自动换新: " << rotated_pair.Formatted() << "\n"
-                  << RenderPairingQrTerminal(rotated_pair, "    ") << std::flush;
-      }
-      SendReply(ev.sender_user_id, "error",
-                std::string("{\"code\":\"PAIR_CODE_INVALID\",\"rotated\":") +
-                    (rotated ? "true" : "false") + "}",
-                true, false);
-      return false;
-    }
-    SendReply(ev.sender_user_id, "pair.meta",
-              "{\"host\":\"" + JsonEscape(HostName()) + "\",\"os\":\"macos\","
-              "\"sdk_version\":\"" + JsonEscape(RelayClient::SdkVersion()) + "\"}",
-              true, false);
-    return true;
+bool ConnectorDispatcher::HandleFriendRequest(const FriendRequestEvent& req) {
+  if (revoked_.load()) return false;
+  if (req.status != 0 || req.request_id <= 0 || req.requester_id.empty()) return false;
+  if (!self_endpoint_uid_.empty() && req.requester_id == self_endpoint_uid_) return false;
+
+  if (seen_friend_req_ids_.count(req.request_id) > 0) return false;
+  if (seen_friend_req_ids_.size() > 1024) seen_friend_req_ids_.clear();
+  seen_friend_req_ids_.insert(req.request_id);
+
+  std::string code = Trim(req.message);
+  for (char& c : code) {
+    if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
   }
 
-  // kind == "pair.confirm"
-  std::string code = ExtractJsonStringField(ev.custom_data, "code");
-  std::string pub = ExtractJsonStringField(ev.custom_data, "owner_pub");
-  bool already_paired = false;
-  bool code_invalid = false;
+  bool already_other_owner = false;
+  bool same_owner = false;
+  bool invalid = false;
+  bool rotated = false;
+  PairingCode rotated_pair;
   {
     std::lock_guard<std::mutex> plk(pair_mu_);
     if (!owner_user_id_.empty()) {
-      already_paired = true;
+      if (owner_user_id_ == req.requester_id) {
+        same_owner = true;
+      } else {
+        already_other_owner = true;
+      }
     } else if (NowSec() > pairing_.expires_at_sec || code != pairing_.one_time_code) {
-      code_invalid = true;
+      invalid = true;
+      ++pairing_.failed_attempts;
+      if (pairing_.failed_attempts >= 3 || NowSec() > pairing_.expires_at_sec) {
+        pairing_ = RelayClient::GeneratePairingCode(pairing_.endpoint_short_id);
+        WritePairingQrFiles(state_dir_, pairing_);
+        rotated = true;
+        rotated_pair = pairing_;
+      }
     } else {
-      owner_user_id_ = ev.sender_user_id;
-      owner_pub_key_ = pub;
+      owner_user_id_ = req.requester_id;
+      owner_pub_key_ = "im_friend_verified";
       SaveOwnerState();
       RemovePairingQrFiles(state_dir_);
     }
   }
-  if (already_paired) return false;
-  if (code_invalid) {
-    SendReply(ev.sender_user_id, "error", "{\"code\":\"PAIR_CODE_INVALID\"}", true, false);
+
+  if (already_other_owner) {
+    if (friend_actions_.reject) friend_actions_.reject(req.request_id, "ALREADY_PAIRED");
     return false;
   }
+  if (invalid) {
+    if (rotated) {
+      std::cout << "\n  [安全换码] 配对码已失效并自动换新: " << rotated_pair.Formatted() << "\n"
+                << RenderPairingQrTerminal(rotated_pair, "    ") << std::flush;
+    }
+    if (friend_actions_.reject) {
+      friend_actions_.reject(req.request_id, rotated ? "PAIR_CODE_ROTATED" : "PAIR_CODE_INVALID");
+    }
+    return false;
+  }
+
+  if (friend_actions_.accept && !friend_actions_.accept(req.request_id)) {
+    if (!same_owner) {
+      std::lock_guard<std::mutex> plk(pair_mu_);
+      ClearOwnerState();
+      WritePairingQrFiles(state_dir_, pairing_);
+    }
+    return false;
+  }
+
+  std::cout << "\n  ✓ 好友配对验证通过，已绑定主人账号: " << req.requester_id << "\n" << std::flush;
   auto projects = ListToolProjects("all");
-  SendReply(ev.sender_user_id, "pair.ack",
+  SendReply(req.requester_id, "pair.ack",
             "{\"host\":\"" + JsonEscape(HostName()) + "\"," + BuildVersionFieldsJson() +
                 ",\"tools\":" + BuildToolsJson() +
                 ",\"projects\":" + BuildProjectsJson(projects) +
                 ",\"sessions\":" + BuildSessionsJson(projects) + "}",
-            true, false);
+            true, true);
   return true;
 }
 
@@ -269,10 +273,6 @@ bool ConnectorDispatcher::HandleIncoming(const IncomingCustomEvent& ev) {
     if (seen_cmd_ids_.count(cmd_id) > 0) return false;
     if (seen_cmd_ids_.size() > 4096) seen_cmd_ids_.clear();
     seen_cmd_ids_.insert(cmd_id);
-  }
-
-  if (kind == "pair.hello" || kind == "pair.confirm") {
-    return HandlePairingHandshake(kind, ev);
   }
 
   // Strict owner gate for every operational command
@@ -298,6 +298,7 @@ bool ConnectorDispatcher::HandleIncoming(const IncomingCustomEvent& ev) {
     SendReply(cur_owner, "pair.revoked",
               std::string("{\"stopped\":true,\"uninstalled\":") + (uninstall ? "true" : "false") + "}",
               true, false);
+    if (friend_actions_.remove) friend_actions_.remove(cur_owner);
     if (on_revoke_shutdown_) on_revoke_shutdown_(uninstall);
     return true;
   }

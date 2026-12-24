@@ -172,7 +172,7 @@ mixin _ImSdkAuthOps on _ImSdkBase {
     return res.userId;
   }
 
-  Future<void> allowEveryoneMessages() async {
+  Future<void> configureFriendOnlyPrivacy() async {
     final completer = Completer<void>();
     late final NativeCallable<_SettingsCbNative> cb;
     cb = NativeCallable<_SettingsCbNative>.listener((
@@ -194,7 +194,7 @@ mixin _ImSdkAuthOps on _ImSdkBase {
       patch.ref.hasFriendNeedVerify = 1;
       patch.ref.friendNeedVerify = 0;
       patch.ref.hasWhoCanMessage = 1;
-      patch.ref.whoCanMessage = 1; // IM_WHO_CAN_MESSAGE_EVERYONE
+      patch.ref.whoCanMessage = 0; // IM_WHO_CAN_MESSAGE_FRIENDS
       final slot = _b.allocCbSlot(cb.nativeFunction.cast());
       final id = _b.updateSettings(_client, patch, 10000, _b.settingsTrampoline, slot);
       if (id == 0) {

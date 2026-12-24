@@ -29,7 +29,7 @@ namespace fs = std::filesystem;
 using namespace agent_pocket;
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.3"
+#define AGENT_POCKET_VERSION "0.3.4"
 #endif
 #ifndef AGENT_POCKET_DEFAULT_APP_ID
 #define AGENT_POCKET_DEFAULT_APP_ID ""
@@ -433,6 +433,7 @@ int main(int argc, char** argv) {
     std::mutex inbound_mu;
     std::condition_variable inbound_cv;
     std::deque<IncomingCustomEvent> inbound_queue;
+    std::deque<FriendRequestEvent> friend_req_queue;
     std::atomic<bool> inbound_stop{false};
     std::string err;
     if (!relay.Initialize(
@@ -443,16 +444,23 @@ int main(int argc, char** argv) {
                         << " seq=" << ev.server_seq
                         << " persist=" << ev.is_persistent
                         << " data=" << ev.custom_data.substr(0, 120) << "\n" << std::flush;
-              // Never run HandleIncoming synchronously on im_net_sdk's owner thread:
-              // doing so causes AB-BA deadlock when PollDesktopActivity holds dispatcher::mu_
-              // and calls SendCustom -> ClientContext::run_on_owner().
               {
                 std::lock_guard<std::mutex> lk(inbound_mu);
                 inbound_queue.push_back(ev);
               }
               inbound_cv.notify_one();
             },
-            &err)) {
+            &err,
+            [&](const FriendRequestEvent& req) {
+              if (req.status != 0) return;
+              std::cout << "[PC friend_req] id=" << req.request_id
+                        << " from=" << req.requester_id << "\n" << std::flush;
+              {
+                std::lock_guard<std::mutex> lk(inbound_mu);
+                friend_req_queue.push_back(req);
+              }
+              inbound_cv.notify_one();
+            })) {
       std::cerr << "\n  ✗ IM 中转层初始化失败: " << err << "\n";
       return 1;
     }
@@ -465,6 +473,19 @@ int main(int argc, char** argv) {
     }
 
     auto pair = RelayClient::GeneratePairingCode(endpoint_uid);
+    FriendActions friend_actions{
+        [&](int64_t req_id) {
+          std::string ferr;
+          bool ok = relay.AcceptFriendRequest(req_id, &ferr);
+          if (!ok && !ferr.empty()) std::cerr << "  ⚠ accept_friend_request: " << ferr << "\n";
+          return ok;
+        },
+        [&](int64_t req_id, const std::string& reason) {
+          std::string ferr;
+          return relay.RejectFriendRequest(req_id, reason, &ferr);
+        },
+        [&](const std::string& target_uid) { relay.RemoveContact(target_uid); },
+    };
     ConnectorDispatcher dispatcher(
         state_dir,
         pair,
@@ -487,30 +508,40 @@ int main(int argc, char** argv) {
                     << std::flush;
           g_restart_requested.store(true);
           g_stop_requested.store(true);
-        });
+        },
+        std::move(friend_actions));
     std::thread inbound_worker([&]() {
       while (true) {
+        bool has_freq = false;
+        FriendRequestEvent freq;
+        bool has_msg = false;
         IncomingCustomEvent ev;
         {
           std::unique_lock<std::mutex> lk(inbound_mu);
           inbound_cv.wait(lk, [&]() {
-            return inbound_stop.load() || !inbound_queue.empty();
+            return inbound_stop.load() || !friend_req_queue.empty() || !inbound_queue.empty();
           });
-          if (inbound_queue.empty()) {
-            if (inbound_stop.load()) break;
-            continue;
+          if (!friend_req_queue.empty()) {
+            freq = std::move(friend_req_queue.front());
+            friend_req_queue.pop_front();
+            has_freq = true;
+          } else if (!inbound_queue.empty()) {
+            ev = std::move(inbound_queue.front());
+            inbound_queue.pop_front();
+            has_msg = true;
+          } else if (inbound_stop.load()) {
+            break;
           }
-          ev = std::move(inbound_queue.front());
-          inbound_queue.pop_front();
         }
-        dispatcher.HandleIncoming(ev);
+        if (has_freq) dispatcher.HandleFriendRequest(freq);
+        if (has_msg) dispatcher.HandleIncoming(ev);
       }
     });
 
     std::cout << "  ✓ 已接入 Astro IM 中转通道！本机端点 ID: " << endpoint_uid << "\n";
+    relay.PullPendingFriendRequests();
     if (dispatcher.IsPaired()) {
       std::cout << "  ✓ 已绑定主人账号: " << dispatcher.OwnerUserId() << "（自动恢复监听中）\n";
-      relay.EnsureFriend(dispatcher.OwnerUserId());
     } else {
       std::cout << "    配对码    " << pair.Formatted()
                 << "     10 分钟后失效（错 3 次或超时自动换新码）\n"
@@ -642,33 +673,19 @@ int main(int argc, char** argv) {
               << " → 目标电脑=" << target_uid << "）\n" << std::flush;
 
     std::string send_err;
-    // Step 1: pair.hello
-    phone_relay.SendCustom(
-        target_uid,
-        "{\"v\":1,\"kind\":\"pair.hello\",\"id\":\"mp_hello_" + pair_code +
-            "\",\"code\":\"" + JsonEscape(pair_code) + "\"}",
-        true, false, &send_err);
-    std::string r1 = wait_for_kind("pair.meta", 15);
-    if (r1.empty() || ExtractJsonStringField(r1, "kind") != "pair.meta") {
-      std::cerr << "[Phone] ✗ pair.hello 失败或超时: " << r1 << "\n";
+    // Step 1: send friend request carrying 6-char pairing code -> wait for pair.ack
+    if (!phone_relay.SendFriendRequest(target_uid, pair_code, &send_err)) {
+      std::cerr << "[Phone] ✗ 好友配对请求发送失败: " << send_err << "\n";
       phone_relay.Shutdown();
       return 1;
     }
-    std::cout << "[Phone] ✓ Step 1 收到 pair.meta: " << r1 << "\n" << std::flush;
-
-    // Step 2: pair.confirm
-    phone_relay.SendCustom(
-        target_uid,
-        "{\"v\":1,\"kind\":\"pair.confirm\",\"id\":\"mp_confirm_" + pair_code +
-            "\",\"code\":\"" + JsonEscape(pair_code) + "\",\"owner_pub\":\"ed25519_mock_phone\"}",
-        true, false, &send_err);
     std::string r2 = wait_for_kind("pair.ack", 15);
     if (r2.empty() || ExtractJsonStringField(r2, "kind") != "pair.ack") {
-      std::cerr << "[Phone] ✗ pair.confirm 失败或超时: " << r2 << "\n";
+      std::cerr << "[Phone] ✗ 好友配对失败或超时: " << r2 << "\n";
       phone_relay.Shutdown();
       return 1;
     }
-    std::cout << "[Phone] ✓ Step 2 收到 pair.ack（电脑已锁主并返回四工具状态）\n" << std::flush;
+    std::cout << "[Phone] ✓ Step 1 好友配对通过并收到 pair.ack（电脑已锁主并返回工具状态）\n" << std::flush;
 
     // Step 3: session.create
     phone_relay.SendCustom(
@@ -749,6 +766,9 @@ int main(int argc, char** argv) {
     fs::remove_all(tmp_dir, ec);
 
     std::vector<OutgoingEnvelope> sent;
+    std::vector<int64_t> accepted_reqs;
+    std::vector<std::string> rejected_reasons;
+    std::vector<std::string> removed_friends;
     bool shutdown_called = false;
     bool uninstall_requested = false;
     auto initial_pair = RelayClient::GeneratePairingCode("104829");
@@ -763,6 +783,18 @@ int main(int argc, char** argv) {
         [&](bool uninstall) {
           shutdown_called = true;
           uninstall_requested = uninstall;
+        },
+        nullptr,
+        FriendActions{
+            [&](int64_t id) {
+              accepted_reqs.push_back(id);
+              return true;
+            },
+            [&](int64_t /*id*/, const std::string& reason) {
+              rejected_reasons.push_back(reason);
+              return true;
+            },
+            [&](const std::string& uid) { removed_friends.push_back(uid); },
         });
 
     auto fail = [&](const char* name) {
@@ -780,36 +812,40 @@ int main(int argc, char** argv) {
       return fail("pairing QR files generated on startup");
     }
 
-    // 1. 3 wrong pairing attempts must rotate the code & refresh pairing.json
+    // 1. 3 wrong friend-request pairing attempts must rotate code & reject with reason
     for (int i = 0; i < 3; ++i) {
-      d.HandleIncoming({"m" + std::to_string(i), "phone_1", "pc_1",
-                        "{\"v\":1,\"kind\":\"pair.hello\",\"id\":\"bad_" + std::to_string(i) +
-                            "\",\"code\":\"WRONG0\"}",
-                        "", i + 1, true});
+      if (d.HandleFriendRequest({100 + i, "phone_1", "WRONG0", 0})) {
+        return fail("wrong friend request unexpectedly accepted");
+      }
     }
     if (d.ActivePairingCode().one_time_code == orig_code) return fail("3-strike code rotation");
+    if (rejected_reasons.size() != 3 || rejected_reasons.back() != "PAIR_CODE_ROTATED") {
+      return fail("friend request reject reasons");
+    }
     PairingCode loaded_rotated;
     if (!TryLoadActivePairingCode(tmp_dir, &loaded_rotated) ||
         loaded_rotated.one_time_code != d.ActivePairingCode().one_time_code) {
       return fail("pairing.json updated on rotation");
     }
 
-    // 2. Valid pair.hello + pair.confirm locks owner_user_id & cleans up pairing QR files
+    // 2. Valid friend request accepts, locks owner_user_id, sends pair.ack & cleans QR files
     std::string valid_code = d.ActivePairingCode().one_time_code;
-    if (!d.HandleIncoming({"m10", "phone_owner", "pc_1",
-                           "{\"v\":1,\"kind\":\"pair.hello\",\"id\":\"h1\",\"code\":\"" + valid_code + "\"}",
-                           "", 10, true})) {
-      return fail("pair.hello");
+    if (!d.HandleFriendRequest({200, "phone_owner", valid_code, 0})) {
+      return fail("valid friend request pairing");
     }
-    if (!d.HandleIncoming({"m11", "phone_owner", "pc_1",
-                           "{\"v\":1,\"kind\":\"pair.confirm\",\"id\":\"c1\",\"code\":\"" + valid_code +
-                               "\",\"owner_pub\":\"ed25519_test\"}",
-                           "", 11, true})) {
-      return fail("pair.confirm");
+    if (!d.IsPaired() || d.OwnerUserId() != "phone_owner" || accepted_reqs.size() != 1) {
+      return fail("owner lock & friend accept");
     }
-    if (!d.IsPaired() || d.OwnerUserId() != "phone_owner") return fail("owner lock");
+    if (sent.empty() || ExtractJsonStringField(sent.back().json, "kind") != "pair.ack") {
+      return fail("pair.ack after friend accept");
+    }
     if (PathExists(tmp_dir + "/pairing.json") || PathExists(tmp_dir + "/pair-qr.html")) {
-      return fail("pairing QR files removed after pair.confirm");
+      return fail("pairing QR files removed after accept");
+    }
+    // Another account's friend request after pairing must be rejected with ALREADY_PAIRED
+    if (d.HandleFriendRequest({201, "phone_other", valid_code, 0}) ||
+        rejected_reasons.back() != "ALREADY_PAIRED") {
+      return fail("already-paired friend request rejection");
     }
 
     // 2b. Self-echoed outgoing messages must be ignored without replying
@@ -851,8 +887,9 @@ int main(int argc, char** argv) {
                            "{\"v\":1,\"kind\":\"pair.revoke\",\"id\":\"rev_1\",\"uninstall\":true}", "", 16, true})) {
       return fail("pair.revoke");
     }
-    if (!d.IsRevoked() || d.IsPaired() || !shutdown_called || !uninstall_requested) {
-      return fail("revoke shutdown/uninstall");
+    if (!d.IsRevoked() || d.IsPaired() || !shutdown_called || !uninstall_requested ||
+        removed_friends.size() != 1 || removed_friends.front() != "phone_owner") {
+      return fail("revoke shutdown/uninstall/remove_friend");
     }
 
     fs::remove_all(tmp_dir, ec);

@@ -38,9 +38,17 @@ struct IncomingCustomEvent {
   bool is_persistent = true;
 };
 
+struct FriendRequestEvent {
+  int64_t request_id = 0;
+  std::string requester_id;
+  std::string message;
+  int32_t status = 0;  // 0 PENDING, 1 ACCEPTED, 2 REJECTED, 3 EXPIRED, 4 CANCELLED
+};
+
 class RelayClient {
  public:
   using CustomMessageHandler = std::function<void(const IncomingCustomEvent&)>;
+  using FriendRequestHandler = std::function<void(const FriendRequestEvent&)>;
 
   RelayClient() = default;
   ~RelayClient();
@@ -54,11 +62,14 @@ class RelayClient {
   // Generates a local pairing code ({endpoint-id}-{6-char-code}, 10 min TTL).
   static PairingCode GeneratePairingCode(const std::string& endpoint_short_id = "");
 
-  // Initializes im_net_sdk client, storage dir, nav source, and custom listener.
-  bool Initialize(const RelayConfig& cfg, CustomMessageHandler on_custom, std::string* err);
+  // Initializes im_net_sdk client, storage dir, nav source, custom & friend-request listeners.
+  bool Initialize(const RelayConfig& cfg,
+                  CustomMessageHandler on_custom,
+                  std::string* err,
+                  FriendRequestHandler on_friend_req = nullptr);
 
   // Connects to Astro IM, auto-registers or signs in the computer endpoint account,
-  // and opens who_can_message=EVERYONE so phones can pair by uid without friend requests.
+  // and enforces friend_need_verify=1 + who_can_message=FRIENDS.
   bool ConnectAndAuthenticate(const std::string& state_dir,
                               std::string* out_endpoint_uid,
                               std::string* err);
@@ -73,15 +84,25 @@ class RelayClient {
   // Cursor-based forward pull via im_sdk_message_pull_messages (no 200-seq truncation).
   bool PullAfterSeq(const std::string& peer_uid, int64_t last_conv_seq, int32_t limit = 200);
 
-  // Best-effort auto-add paired owner as IM contact so real-time SDK presence works.
-  void EnsureFriend(const std::string& target_uid);
+  // Friend-request pairing & contact lifecycle primitives.
+  void PullPendingFriendRequests();
+  bool SendFriendRequest(const std::string& target_uid,
+                         const std::string& message,
+                         std::string* err = nullptr);
+  bool AcceptFriendRequest(int64_t request_id, std::string* err = nullptr);
+  bool RejectFriendRequest(int64_t request_id,
+                           const std::string& reason,
+                           std::string* err = nullptr);
+  void RemoveContact(const std::string& target_uid);
 
   void Shutdown();
 
  private:
   im_sdk_client* client_ = nullptr;
   im_sdk_listen* custom_listen_ = nullptr;
+  im_sdk_listen* friend_req_listen_ = nullptr;
   CustomMessageHandler on_custom_;
+  FriendRequestHandler on_friend_req_;
 };
 
 }  // namespace agent_pocket

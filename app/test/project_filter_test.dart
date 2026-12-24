@@ -62,7 +62,7 @@ class _DummyRelaySdk implements ImRelaySdk {
       EnsureConnectionOutcome.healthy;
 
   @override
-  Future<void> allowEveryoneMessages() async {}
+  Future<void> configureFriendOnlyPrivacy() async {}
 
   @override
   Future<void> sendCustom({

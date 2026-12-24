@@ -844,14 +844,14 @@ class PocketController extends ChangeNotifier {
       projects.where((p) => p.toolId == toolId).toList();
 
   String? _pendingPairUid;
-  String? _pendingPairCode;
   Timer? _pairTimer;
+  Timer? _pairRejectPollTimer;
+  int _pairSentAtMs = 0;
   PairState pairState = PairState.idle;
   String pairMessage = '';
   int pairSuccessSeq = 0;
   String lastPairedHostName = '';
   final Set<String> _seenMessageKeys = {};
-  final Map<String, String> _probingConversations = {};
 
   bool get isPaired => pairedNodeUid != null && pairedNodeUid!.isNotEmpty;
 
@@ -874,6 +874,7 @@ class PocketController extends ChangeNotifier {
     }
     _historyTimers.clear();
     _pairTimer?.cancel();
+    _pairRejectPollTimer?.cancel();
     for (final t in _updateTimers.values) {
       t.cancel();
     }

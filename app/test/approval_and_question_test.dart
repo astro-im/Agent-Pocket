@@ -90,7 +90,7 @@ class _FakeRelaySdk implements ImRelaySdk {
   Future<String> signIn(String account, String password) async => signedInUid;
 
   @override
-  Future<void> allowEveryoneMessages() async {}
+  Future<void> configureFriendOnlyPrivacy() async {}
 
   @override
   Future<void> sendCustom({
@@ -132,7 +132,16 @@ class _FakeRelaySdk implements ImRelaySdk {
   Stream<ContactPresenceEvent> get presenceEvents => const Stream<ContactPresenceEvent>.empty();
 
   @override
-  Future<void> addFriend(String targetUserId) async {}
+  Future<void> sendFriendRequest(String targetUserId, String message) async {}
+
+  @override
+  Future<void> removeContact(String targetUserId) async {}
+
+  @override
+  Future<List<ContactEntry>> listContacts() async => const [];
+
+  @override
+  Future<List<SentFriendRequestEntry>> listSentFriendRequests({int status = 2}) async => const [];
 
   @override
   Future<Map<String, bool>> batchCheckOnlineStatus(List<String> userIds) async => const {};

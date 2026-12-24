@@ -112,8 +112,8 @@ class _SpyRelaySdk implements ImRelaySdk {
       (await signInWithSession(account, password)).userId;
 
   @override
-  Future<void> allowEveryoneMessages() async {
-    calls.add('allowEveryoneMessages');
+  Future<void> configureFriendOnlyPrivacy() async {
+    calls.add('configureFriendOnlyPrivacy');
   }
 
   @override
@@ -165,7 +165,13 @@ class _SpyRelaySdk implements ImRelaySdk {
   Stream<ContactPresenceEvent> get presenceEvents => const Stream<ContactPresenceEvent>.empty();
 
   @override
-  Future<void> addFriend(String targetUserId) async {}
+  Future<void> sendFriendRequest(String targetUserId, String message) async {}
+  @override
+  Future<void> removeContact(String targetUserId) async {}
+  @override
+  Future<List<ContactEntry>> listContacts() async => const [];
+  @override
+  Future<List<SentFriendRequestEntry>> listSentFriendRequests({int status = 2}) async => const [];
 
   @override
   Future<Map<String, bool>> batchCheckOnlineStatus(List<String> userIds) async => const {};
@@ -202,7 +208,7 @@ void main() {
       'im_access_token': 'at_cached',
       'im_refresh_token': 'rt_cached',
       'im_token_expires_at': futureExp,
-      'im_allow_everyone_done_u_alice': true,
+      'im_friend_only_privacy_done_u_alice': true,
       'paired_machines_u_alice': jsonEncode([
         {'node_uid': 'mac_1', 'host_name': 'MacBook'},
       ]),
@@ -222,7 +228,7 @@ void main() {
     expect(sdk.calls, contains('openUserDb:u_alice'));
     expect(sdk.calls, contains('authWithToken:at_cached'));
     expect(sdk.calls.where((c) => c.startsWith('signInWithSession')), isEmpty);
-    expect(sdk.calls.where((c) => c == 'allowEveryoneMessages'), isEmpty);
+    expect(sdk.calls.where((c) => c == 'configureFriendOnlyPrivacy'), isEmpty);
 
     // Foreground resume when connection is healthy does not trigger re-login or syncing spinner.
     sdk.nextEnsureOutcome = EnsureConnectionOutcome.healthy;

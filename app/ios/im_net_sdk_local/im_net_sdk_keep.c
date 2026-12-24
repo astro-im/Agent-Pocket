@@ -23,6 +23,8 @@ extern int im_sdk_client_set_system_network_available(void*, int32_t);
 extern int im_sdk_client_logged_in_user(void*, char*, uint32_t);
 extern void im_sdk_client_cancel(void*, uint64_t);
 extern void im_sdk_client_cancel_request(void*, uint64_t);
+extern uint64_t im_sdk_client_request(void*, const char*, const char*, const uint8_t*, uint32_t, int64_t, void*, void*);
+extern uint64_t im_sdk_client_request_to(void*, const char*, const char*, const char*, const uint8_t*, uint32_t, int64_t, void*, void*);
 extern uint64_t im_sdk_client_open_user_db(void*, const char*, const char*, void*, void*);
 extern uint64_t im_sdk_client_close_user_db(void*, void*, void*);
 extern int im_sdk_client_has_user_db(void*);
@@ -584,6 +586,8 @@ __attribute__((used)) void* agent_pocket_keep_im_sdk_symbols(void) {
       (void*)&im_sdk_client_logged_in_user,
       (void*)&im_sdk_client_cancel,
       (void*)&im_sdk_client_cancel_request,
+      (void*)&im_sdk_client_request,
+      (void*)&im_sdk_client_request_to,
       (void*)&im_sdk_client_open_user_db,
       (void*)&im_sdk_client_close_user_db,
       (void*)&im_sdk_client_has_user_db,
