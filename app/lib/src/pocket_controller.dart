@@ -13,12 +13,14 @@ import 'env_config.dart';
 import 'im_sdk_ffi.dart';
 import '../domain/pairing_qr_parser.dart';
 
+export '../domain/im_relay_port.dart'
+    show ChatAttachment, MediaSendResult, MediaUploadProgress, MediaUploadStatus, OutgoingAttachment, PrivateMediaKind;
 export '../domain/pairing_qr_parser.dart';
-
 
 part '../domain/pocket_models.dart';
 part '../application/pocket_auth_pairing.dart';
 part '../application/pocket_session_actions.dart';
+part '../application/pocket_media_actions.dart';
 part '../application/pocket_interaction_sync.dart';
 part '../application/pocket_incoming_handler.dart';
 
@@ -65,6 +67,7 @@ class PocketController extends ChangeNotifier {
   SdkAvailability sdkAvailability = SdkAvailability.offline;
   bool busy = false;
   bool syncing = false;
+  MediaUploadStatus? activeMediaUpload;
 
   /// True while the IM SDK is actively establishing or recovering its transport.
   bool get isRelayConnecting =>

@@ -476,26 +476,18 @@ extension PocketSessionActionsExtension on PocketController {
       }
       await _sdk.sendCustom(
         toUid: targetNodeUid,
-        envelope: sess.runtimeSessionId.isEmpty
-            ? {
-                'v': 1,
-                'kind': 'session.create',
-                'id': envId,
-                'session_id': sess.localId,
-                'tool': sess.toolId,
-                'cwd': sess.cwd,
-                'prompt': entry.text,
-              }
-            : {
-                'v': 1,
-                'kind': 'task.submit',
-                'id': envId,
-                'session_id': sess.localId,
-                'tool': sess.toolId,
-                'runtime_session_id': sess.runtimeSessionId,
-                'cwd': sess.cwd,
-                'prompt': entry.text,
-              },
+        envelope: {
+          'v': 1,
+          'kind': sess.runtimeSessionId.isEmpty ? 'session.create' : 'task.submit',
+          'id': envId,
+          'session_id': sess.localId,
+          'tool': sess.toolId,
+          if (sess.runtimeSessionId.isNotEmpty) 'runtime_session_id': sess.runtimeSessionId,
+          'cwd': sess.cwd,
+          'prompt': entry.text,
+          if (entry.attachments.isNotEmpty)
+            'attachments': entry.attachments.map((a) => a.toWireJson()).toList(),
+        },
       );
       entry.status = 2;
     } catch (_) {

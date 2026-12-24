@@ -7,6 +7,15 @@ extension PocketIncomingHandlerExtension on PocketController {
 
   void _onIncomingCustom(CustomMessageEvent ev) async {
     if (ev.senderUserId == phoneUid) {
+      if (ev.conversationId.isNotEmpty && ev.targetId.isNotEmpty) {
+        for (final m in machines) {
+          if (m.nodeUid == ev.targetId && m.conversationId != ev.conversationId) {
+            m.conversationId = ev.conversationId;
+            unawaited(_saveMachinesToPrefs());
+            break;
+          }
+        }
+      }
       // Correlate persisted outgoing echo with local ChatEntry to attach IM server messageId.
       if (ev.messageId.isNotEmpty) {
         try {
@@ -176,10 +185,18 @@ extension PocketIncomingHandlerExtension on PocketController {
             if (item is Map<String, dynamic>) {
               final role = (item['role'] ?? '').toString();
               final text = (item['text'] ?? '').toString();
-              if (text.trim().isEmpty) continue;
+              final rawAtts = item['attachments'];
+              final atts = rawAtts is List
+                  ? rawAtts
+                      .whereType<Map>()
+                      .map((e) => ChatAttachment.fromJson(Map<String, dynamic>.from(e)))
+                      .toList()
+                  : const <ChatAttachment>[];
+              if (text.trim().isEmpty && atts.isEmpty) continue;
               parsed.add(ChatEntry(
                 kind: role == 'user' ? MessageKind.user : MessageKind.assistant,
                 text: text,
+                attachments: atts,
               ));
             }
           }

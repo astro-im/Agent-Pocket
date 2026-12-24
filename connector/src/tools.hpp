@@ -18,6 +18,7 @@ enum class ToolState {
 struct SessionOptions {
   std::string model;            // empty = engine default
   std::string permission_mode;  // empty | "plan" | "ask" | "auto"
+  std::vector<std::string> image_paths;  // per-turn local image paths (never persisted)
 };
 
 struct ToolCheckResult {

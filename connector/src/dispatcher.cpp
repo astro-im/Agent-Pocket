@@ -26,7 +26,8 @@ ConnectorDispatcher::ConnectorDispatcher(std::string state_dir,
                                          SendFn send_fn,
                                          ShutdownFn on_revoke_shutdown,
                                          RestartFn on_restart_requested,
-                                         FriendActions friend_actions)
+                                         FriendActions friend_actions,
+                                         MediaDownloadFn media_download_fn)
     : state_dir_(std::move(state_dir)),
       owner_file_(state_dir_ + "/owner.json"),
       self_endpoint_uid_(initial_pairing.endpoint_short_id),
@@ -34,7 +35,8 @@ ConnectorDispatcher::ConnectorDispatcher(std::string state_dir,
       send_fn_(std::move(send_fn)),
       on_revoke_shutdown_(std::move(on_revoke_shutdown)),
       on_restart_requested_(std::move(on_restart_requested)),
-      friend_actions_(std::move(friend_actions)) {
+      friend_actions_(std::move(friend_actions)),
+      media_download_fn_(std::move(media_download_fn)) {
   std::error_code ec;
   fs::create_directories(state_dir_, ec);
   RestrictPermissions(state_dir_, true);

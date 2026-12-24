@@ -110,6 +110,13 @@ class _FakeRelaySdk implements ImRelaySdk {
   }
 
   @override
+  Future<void> sendPrivateMedia(
+    PrivateMediaUploadRequest request, {
+    int timeoutMs = 120000,
+    void Function(MediaUploadProgress progress)? onProgress,
+  }) async {}
+
+  @override
   bool cancelSend(String clientMsgId) => true;
 
   @override

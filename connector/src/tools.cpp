@@ -105,6 +105,7 @@ ActionResult SendToolMessage(const std::string& tool_id,
   if (!session_id.empty() && (!options.model.empty() || !options.permission_mode.empty())) {
     SessionConfigStore::Save(tool_id, session_id, effective);
   }
+  effective.image_paths = options.image_paths;
   return engine->SendMessage(session_id, cwd, prompt, mode_override, on_progress, effective);
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "application/attachment_resolver.hpp"
 #include "relay_client.hpp"
 
 #include <atomic>
@@ -37,7 +38,8 @@ class ConnectorDispatcher {
                       SendFn send_fn,
                       ShutdownFn on_revoke_shutdown = nullptr,
                       RestartFn on_restart_requested = nullptr,
-                      FriendActions friend_actions = {});
+                      FriendActions friend_actions = {},
+                      MediaDownloadFn media_download_fn = nullptr);
 
   // Handles one incoming friend request carrying the 6-char pairing code.
   // Accepts & locks owner on match (then pushes pair.ack), or rejects with error code reason.
@@ -125,6 +127,7 @@ class ConnectorDispatcher {
   ShutdownFn on_revoke_shutdown_;
   RestartFn on_restart_requested_;
   FriendActions friend_actions_;
+  MediaDownloadFn media_download_fn_;
 
   // Desktop activity watcher state
   std::mutex watch_mu_;

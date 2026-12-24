@@ -170,6 +170,8 @@ class _ImSdkBindings {
   late final int Function(Pointer<Void>, Pointer<Pointer<Utf8>>, int, int, Pointer<NativeFunction<_OpCbNative>>, Pointer<Void>) batchCheckOnlineStatus;
   late final int Function(Pointer<Void>, Pointer<NativeFunction<_PresenceCbNative>>, Pointer<Pointer<Void>>) listenPresence;
   late final void Function(Pointer<ImSdkContactPresenceEvent>) freePresenceEvent;
+  late final int Function(Pointer<Void>, Pointer<ImSdkPrivateMedia>, int, Pointer<NativeFunction<_OpCbNative>>, Pointer<Void>) fileSendPrivate;
+  late final int Function(Pointer<Void>, int, Pointer<Uint32>, Pointer<Uint64>, Pointer<Uint64>) filePrivateProgress;
 
   _ImSdkBindings()
       : _lib = Platform.isAndroid
@@ -561,5 +563,11 @@ class _ImSdkBindings {
     freePresenceEvent = _bridgeLib.lookupFunction<
         Void Function(Pointer<ImSdkContactPresenceEvent>),
         void Function(Pointer<ImSdkContactPresenceEvent>)>('agent_pocket_free_presence_event');
+    fileSendPrivate = _lib.lookupFunction<
+        Uint64 Function(Pointer<Void>, Pointer<ImSdkPrivateMedia>, Int64, Pointer<NativeFunction<_OpCbNative>>, Pointer<Void>),
+        int Function(Pointer<Void>, Pointer<ImSdkPrivateMedia>, int, Pointer<NativeFunction<_OpCbNative>>, Pointer<Void>)>('im_sdk_file_send_private');
+    filePrivateProgress = _lib.lookupFunction<
+        Int32 Function(Pointer<Void>, Uint64, Pointer<Uint32>, Pointer<Uint64>, Pointer<Uint64>),
+        int Function(Pointer<Void>, int, Pointer<Uint32>, Pointer<Uint64>, Pointer<Uint64>)>('im_sdk_file_private_progress');
   }
 }

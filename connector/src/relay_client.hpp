@@ -36,6 +36,7 @@ struct IncomingCustomEvent {
   std::string ext;
   int64_t server_seq = 0;
   bool is_persistent = true;
+  std::string conversation_id;
 };
 
 struct FriendRequestEvent {
@@ -83,6 +84,16 @@ class RelayClient {
 
   // Cursor-based forward pull via im_sdk_message_pull_messages (no 200-seq truncation).
   bool PullAfterSeq(const std::string& peer_uid, int64_t last_conv_seq, int32_t limit = 200);
+
+  // Downloads a private-chat media attachment to destination_path via im_sdk_file_download_private.
+  bool DownloadPrivateMedia(const std::string& peer,
+                            const std::string& conversation_id,
+                            const std::string& sender_id,
+                            const std::string& client_msg_id,
+                            bool thumbnail,
+                            const std::string& destination_path,
+                            int64_t timeout_ms,
+                            std::string* err);
 
   // Friend-request pairing & contact lifecycle primitives.
   void PullPendingFriendRequests();

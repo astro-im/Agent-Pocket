@@ -382,6 +382,7 @@ const MessageRendererRegistry defaultMessageRendererRegistry =
     ApprovalCardMessageRenderer(),
     QuestionCardMessageRenderer(),
     StatusMessageRenderer(),
+    UserMediaMessageRenderer(),
     UserTextMessageRenderer(),
     CliOutputMessageRenderer(),
     ErrorMessageRenderer(),

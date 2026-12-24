@@ -1,4 +1,6 @@
-"CFBundleDisplayName" = "语兜";
-"CFBundleName" = "语兜";
-"NSMicrophoneUsageDescription" = "用於按住語音輸入，將你的口述即時轉為文字發送給電腦 Agent";
+"CFBundleDisplayName" = "語兜";
+"CFBundleName" = "語兜";
+"NSCameraUsageDescription" = "用於掃描電腦配對二維碼，以及拍照或錄製影片發送給電腦 Agent";
+"NSPhotoLibraryUsageDescription" = "用於從相簿選擇圖片或影片發送給電腦 Agent";
+"NSMicrophoneUsageDescription" = "用於按住語音輸入以及錄製影片聲音發送給電腦 Agent";
 "NSSpeechRecognitionUsageDescription" = "用於將你的語音即時識別為文字填入輸入框";

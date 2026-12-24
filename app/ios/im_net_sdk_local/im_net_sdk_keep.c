@@ -49,6 +49,9 @@ extern uint64_t im_sdk_conversation_mark_conversation_read(void*, const char*, v
 extern uint64_t im_sdk_contact_add_contact(void*, const char*, int32_t, const char*, const char*, int64_t, void*, void*);
 extern uint64_t im_sdk_contact_batch_check_online_status(void*, const char* const*, uint32_t, int64_t, void*, void*);
 extern int im_sdk_contact_listen_presence(void*, void*, void*, void**);
+extern uint64_t im_sdk_file_send_private(void*, const void*, int64_t, void*, void*);
+extern int im_sdk_file_private_progress(void*, uint64_t, uint32_t*, uint64_t*, uint64_t*);
+extern uint64_t im_sdk_file_abort_private(void*, const char*, const char*, const char*, int64_t, void*, void*);
 
 typedef struct ap_custom_event_t {
   uint32_t struct_size;
@@ -612,6 +615,9 @@ __attribute__((used)) void* agent_pocket_keep_im_sdk_symbols(void) {
       (void*)&im_sdk_contact_add_contact,
       (void*)&im_sdk_contact_batch_check_online_status,
       (void*)&im_sdk_contact_listen_presence,
+      (void*)&im_sdk_file_send_private,
+      (void*)&im_sdk_file_private_progress,
+      (void*)&im_sdk_file_abort_private,
       (void*)&agent_pocket_create_client,
       (void*)&agent_pocket_release_client,
       (void*)&agent_pocket_cancel_id,

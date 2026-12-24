@@ -1,11 +1,15 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'src/app_l10n.dart';
 import 'src/app_updater.dart';
@@ -30,10 +34,12 @@ part 'presentation/widgets/session_card.dart';
 part 'presentation/pages/session_detail_page.dart';
 part 'presentation/pages/session_detail_voice.dart';
 part 'presentation/pages/session_detail_messages.dart';
+part 'presentation/widgets/composer_media_widgets.dart';
 part 'presentation/widgets/session_info_sheet.dart';
 part 'presentation/messages/message_renderer_contract.dart';
 part 'presentation/messages/message_row_shell.dart';
 part 'presentation/messages/basic_message_renderers.dart';
+part 'presentation/messages/media_message_renderer.dart';
 part 'presentation/messages/card_message_renderers.dart';
 part 'presentation/pages/settings_tab.dart';
 part 'presentation/widgets/settings_tools_section.dart';

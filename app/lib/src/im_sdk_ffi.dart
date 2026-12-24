@@ -15,6 +15,7 @@ part '../infrastructure/im/im_sdk_native_types.dart';
 part '../infrastructure/im/im_sdk_bindings.dart';
 part '../infrastructure/im/im_sdk_auth_ops.dart';
 part '../infrastructure/im/im_sdk_messaging_ops.dart';
+part '../infrastructure/im/im_sdk_media_ops.dart';
 part '../infrastructure/im/im_sdk_presence_ops.dart';
 
 abstract class _ImSdkBase {
@@ -92,7 +93,7 @@ abstract class _ImSdkBase {
 }
 
 class ImSdkFfi extends _ImSdkBase
-    with _ImSdkAuthOps, _ImSdkMessagingOps, _ImSdkPresenceOps
+    with _ImSdkAuthOps, _ImSdkMessagingOps, _ImSdkMediaOps, _ImSdkPresenceOps
     implements ImRelaySdk {
   NativeCallable<_CustomMsgCbNative>? _customCallable;
   NativeCallable<_ConnWatchCbNative>? _connWatchCallable;

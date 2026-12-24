@@ -174,6 +174,202 @@ class SentFriendRequestEntry {
   });
 }
 
+/// Matches `im_sdk_private_media_t.kind` in `im_sdk/file.h`.
+enum PrivateMediaKind {
+  file(1, 'file'),
+  image(2, 'image'),
+  video(3, 'video'),
+  voice(4, 'voice');
+
+  const PrivateMediaKind(this.sdkCode, this.wireName);
+  final int sdkCode;
+  final String wireName;
+
+  static PrivateMediaKind fromWireName(String raw) {
+    for (final v in values) {
+      if (v.wireName == raw) return v;
+    }
+    return PrivateMediaKind.file;
+  }
+}
+
+/// Progress snapshot reported by `im_sdk_file_private_progress`.
+class MediaUploadProgress {
+  /// 0 = preparing, 1 = original, 2 = thumbnail.
+  final int role;
+  final int transferred;
+  final int total;
+
+  const MediaUploadProgress({
+    required this.role,
+    required this.transferred,
+    required this.total,
+  });
+
+  double get fraction => total > 0 ? (transferred / total).clamp(0.0, 1.0) : 0.0;
+}
+
+/// Parameters for `ImRelaySdk.sendPrivateMedia` (`im_sdk_file_send_private`).
+class PrivateMediaUploadRequest {
+  final PrivateMediaKind kind;
+  final String peer;
+  final String conversationId;
+  final String clientMsgId;
+  final String sourcePath;
+  final String displayName;
+  final String mimeType;
+  final String thumbnailPath;
+  final String thumbnailMimeType;
+  final int width;
+  final int height;
+  final int durationMs;
+
+  const PrivateMediaUploadRequest({
+    required this.kind,
+    required this.peer,
+    required this.conversationId,
+    required this.clientMsgId,
+    required this.sourcePath,
+    required this.displayName,
+    required this.mimeType,
+    this.thumbnailPath = '',
+    this.thumbnailMimeType = '',
+    this.width = 0,
+    this.height = 0,
+    this.durationMs = 0,
+  });
+}
+
+/// Local draft attachment queued in the composer before uploading.
+class OutgoingAttachment {
+  final String localId;
+  final PrivateMediaKind kind;
+  final String localPath;
+  final String name;
+  final String mime;
+  final int size;
+  final int width;
+  final int height;
+  final int durationMs;
+
+  const OutgoingAttachment({
+    required this.localId,
+    required this.kind,
+    required this.localPath,
+    required this.name,
+    required this.mime,
+    this.size = 0,
+    this.width = 0,
+    this.height = 0,
+    this.durationMs = 0,
+  });
+
+  bool get isImage => kind == PrivateMediaKind.image;
+  bool get isVideo => kind == PrivateMediaKind.video;
+}
+
+/// Attachment persisted on a chat message and sent in `task.submit` / `session.create`.
+class ChatAttachment {
+  final String kind; // "image" | "video" | "file"
+  final String clientMsgId;
+  final String senderId;
+  final String conversationId;
+  final String peer;
+  final String name;
+  final String mime;
+  final int size;
+  final int width;
+  final int height;
+  final int durationMs;
+  final String localPath;
+
+  const ChatAttachment({
+    required this.kind,
+    required this.clientMsgId,
+    required this.senderId,
+    required this.conversationId,
+    required this.peer,
+    required this.name,
+    required this.mime,
+    this.size = 0,
+    this.width = 0,
+    this.height = 0,
+    this.durationMs = 0,
+    this.localPath = '',
+  });
+
+  bool get isImage => kind == 'image';
+  bool get isVideo => kind == 'video';
+
+  /// Wire payload for `task.submit` / `session.create` `attachments[]` contract.
+  Map<String, dynamic> toWireJson() => {
+        'kind': kind,
+        'client_msg_id': clientMsgId,
+        'sender_id': senderId,
+        'conversation_id': conversationId,
+        'peer': peer,
+        'name': name,
+        'mime': mime,
+        if (size > 0) 'size': size,
+        if (width > 0) 'width': width,
+        if (height > 0) 'height': height,
+        if (durationMs > 0) 'duration_ms': durationMs,
+      };
+
+  /// Local cache JSON (retains `local_path` for offline thumbnail preview).
+  Map<String, dynamic> toJson() => {
+        ...toWireJson(),
+        if (localPath.isNotEmpty) 'local_path': localPath,
+      };
+
+  factory ChatAttachment.fromJson(Map<String, dynamic> j) => ChatAttachment(
+        kind: (j['kind'] ?? 'file').toString(),
+        clientMsgId: (j['client_msg_id'] ?? '').toString(),
+        senderId: (j['sender_id'] ?? '').toString(),
+        conversationId: (j['conversation_id'] ?? '').toString(),
+        peer: (j['peer'] ?? '').toString(),
+        name: (j['name'] ?? '').toString(),
+        mime: (j['mime'] ?? '').toString(),
+        size: (j['size'] as num?)?.toInt() ?? 0,
+        width: (j['width'] as num?)?.toInt() ?? 0,
+        height: (j['height'] as num?)?.toInt() ?? 0,
+        durationMs: (j['duration_ms'] as num?)?.toInt() ?? 0,
+        localPath: (j['local_path'] ?? '').toString(),
+      );
+}
+
+/// Active media upload status observed by the session composer UI.
+class MediaUploadStatus {
+  final String sessionLocalId;
+  final int currentIndex;
+  final int totalCount;
+  final String currentName;
+  final double progress;
+  final String phaseLabel;
+
+  const MediaUploadStatus({
+    required this.sessionLocalId,
+    required this.currentIndex,
+    required this.totalCount,
+    required this.currentName,
+    required this.progress,
+    required this.phaseLabel,
+  });
+}
+
+/// Outcome returned when sending a message with media attachments.
+class MediaSendResult {
+  final bool ok;
+  final String errorMessage;
+  final bool entryAdded;
+
+  const MediaSendResult({
+    required this.ok,
+    this.errorMessage = '',
+    this.entryAdded = false,
+  });
+}
+
 abstract interface class ImRelaySdk {
   Stream<CustomMessageEvent> get customMessages;
   Stream<ConnectionSnapshot> get connectionSnapshots;
@@ -204,6 +400,11 @@ abstract interface class ImRelaySdk {
     required String toUid,
     required Map<String, dynamic> envelope,
     bool needPersist = true,
+  });
+  Future<void> sendPrivateMedia(
+    PrivateMediaUploadRequest request, {
+    int timeoutMs = 120000,
+    void Function(MediaUploadProgress progress)? onProgress,
   });
   bool cancelSend(String clientMsgId);
   void cancelOperation(int operationId);

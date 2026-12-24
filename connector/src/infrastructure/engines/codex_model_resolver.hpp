@@ -20,6 +20,7 @@ class CodexModelResolver {
  public:
   static bool IsAutoModel(const std::string& model);
   static std::string BuildModelFlag(const std::string& model);
+  static std::string BuildImageFlags(const std::vector<std::string>& image_paths);
 
   // Reads ~/.codex/auth.json (and OPENAI_API_KEY fallback) to identify "chatgpt" or "apikey".
   static std::string ReadAuthMode(const std::string& codex_dir);

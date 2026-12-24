@@ -103,6 +103,7 @@ void OnSdkCustomMessage(const im_sdk_custom_message_event_t* ev, void* user_data
   auto* handler = static_cast<RelayClient::CustomMessageHandler*>(user_data);
   IncomingCustomEvent msg;
   if (ev->message_id) msg.message_id = ev->message_id;
+  if (ev->conversation_id) msg.conversation_id = ev->conversation_id;
   if (ev->sender_user_id) msg.sender_user_id = ev->sender_user_id;
   if (ev->target_id) msg.target_id = ev->target_id;
   if (ev->custom_data) msg.custom_data = ev->custom_data;
@@ -118,9 +119,7 @@ void OnSdkCustomMessage(const im_sdk_custom_message_event_t* ev, void* user_data
   if (ev->custom_data) im_sdk_client_free_callback_buffer(const_cast<char*>(ev->custom_data));
   if (ev->ext) im_sdk_client_free_callback_buffer(const_cast<char*>(ev->ext));
 
-  if (*handler) {
-    (*handler)(msg);
-  }
+  if (*handler) (*handler)(msg);
 }
 
 void DispatchFriendRequestRows(const im_sdk_friend_request_t* requests,
@@ -141,9 +140,7 @@ void DispatchFriendRequestRows(const im_sdk_friend_request_t* requests,
     if (r.message) im_sdk_client_free_callback_buffer(const_cast<char*>(r.message));
     if (r.reason) im_sdk_client_free_callback_buffer(const_cast<char*>(r.reason));
 
-    if (handler && *handler) {
-      (*handler)(ev);
-    }
+    if (handler && *handler) (*handler)(ev);
   }
 }
 
@@ -199,6 +196,7 @@ void OnPullCallback(uint64_t /*req_id*/,
         if (im_sdk_message_decode_custom(m.content, m.content_len, &custom_data, &ext) == 0) {
           IncomingCustomEvent ev;
           if (m.message_id) ev.message_id = m.message_id;
+          if (m.conversation_id) ev.conversation_id = m.conversation_id;
           if (m.sender_user_id) ev.sender_user_id = m.sender_user_id;
           if (m.target_id) ev.target_id = m.target_id;
           if (custom_data) ev.custom_data = custom_data;

@@ -130,6 +130,13 @@ class _SpyRelaySdk implements ImRelaySdk {
   }
 
   @override
+  Future<void> sendPrivateMedia(
+    PrivateMediaUploadRequest request, {
+    int timeoutMs = 120000,
+    void Function(MediaUploadProgress progress)? onProgress,
+  }) async {}
+
+  @override
   bool cancelSend(String clientMsgId) {
     calls.add('cancelSend:$clientMsgId');
     return true;

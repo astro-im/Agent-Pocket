@@ -41,6 +41,17 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
   int _lastMsgCount = 0;
   int _lastTailLen = 0;
   bool _restoringDraft = false;
+  final Map<String, List<OutgoingAttachment>> _draftAttachmentsBySession = {};
+
+  List<OutgoingAttachment> _attachmentsFor(String sid) =>
+      sid.isEmpty ? const [] : (_draftAttachmentsBySession[sid] ?? const []);
+
+  bool get _hasDraftAttachments {
+    final sid = _lastSessionId.isNotEmpty
+        ? _lastSessionId
+        : (widget.ctrl.activeSession?.localId ?? '');
+    return _attachmentsFor(sid).isNotEmpty;
+  }
 
   @override
   void initState() {
@@ -113,98 +124,46 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
     super.dispose();
   }
 
-  void _openCliDrawer(BuildContext context, _PocketPalette p, PocketSession s) {
-    final presets = const [
-      ('git status -sb', '查看工作区状态'),
-      ('git diff --stat', '查看改动统计'),
-      ('git log -n 5 --oneline', '最近 5 条提交'),
-      ('pwd && ls -la', '查看当前目录'),
-    ];
-
-    _showAdaptiveSheet(
+  void _openPlusMenu(BuildContext context, _PocketPalette p, PocketSession s) {
+    _openComposerPlusMenu(
       context: context,
       p: p,
-      maxDialogWidth: 500,
-      builder: (ctx) {
-        final padDialog = _isPadLayout(ctx);
-        return SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (!padDialog) ...[
-                  Center(
-                    child: Container(
-                      width: 36,
-                      height: 4,
-                      decoration: BoxDecoration(color: p.border, borderRadius: BorderRadius.circular(99)),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                ],
-              Row(
-                children: [
-                  Text('单次 CLI 命令', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: p.text)),
-                  const Spacer(),
-                  TextButton.icon(
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      setState(() => _commandMode = !_commandMode);
-                    },
-                    icon: Icon(Icons.terminal_rounded, size: 15, color: p.accent),
-                    label: Text(
-                      _commandMode ? '切回对话模式' : '切到命令输入模式',
-                      style: TextStyle(fontSize: 12.5, color: p.accent),
-                    ),
-                  ),
-                ],
-              ),
-              Text(
-                '工作目录：${s.cwd.isEmpty ? "默认目录" : s.cwd}',
-                style: TextStyle(fontSize: 12, fontFamily: 'Menlo', color: p.text3),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              const SizedBox(height: 12),
-              for (final item in presets) ...[
-                Material(
-                  color: p.surface2,
-                  borderRadius: BorderRadius.circular(10),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      widget.ctrl.sendInActiveSession('/run ${item.$1}');
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                      child: Row(
-                        children: [
-                          Icon(Icons.terminal_rounded, size: 15, color: p.accent),
-                          const SizedBox(width: 9),
-                          Expanded(
-                            child: Text(
-                              item.$1,
-                              style: TextStyle(fontFamily: 'Menlo', fontSize: 13, color: p.text),
-                            ),
-                          ),
-                          Text(item.$2, style: TextStyle(fontSize: 11.5, color: p.text3)),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 7),
-              ],
-            ],
-          ),
-        ),
-        );
-      },
+      l: widget.ctrl.l10n,
+      session: s,
+      commandMode: _commandMode,
+      onPickMedia: (src) => unawaited(_handlePickMedia(src, s.localId)),
+      onToggleCommandMode: () => setState(() => _commandMode = !_commandMode),
+      onRunPreset: (cmd) => widget.ctrl.sendInActiveSession(cmd),
     );
+  }
+
+  Future<void> _handlePickMedia(ComposerMediaSource src, String sid) async {
+    try {
+      final picked = await _pickComposerMedia(src);
+      if (!mounted || picked.isEmpty) return;
+      setState(() {
+        _commandMode = false;
+        final list = _draftAttachmentsBySession.putIfAbsent(sid, () => []);
+        list.addAll(picked);
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('选择媒体失败：$e'),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    }
+  }
+
+  void _removeDraftAttachment(String sid, String localId) {
+    final list = _draftAttachmentsBySession[sid];
+    if (list == null) return;
+    setState(() {
+      list.removeWhere((a) => a.localId == localId);
+      if (list.isEmpty) _draftAttachmentsBySession.remove(sid);
+    });
   }
 
   double _composerBottomInset(BuildContext context) {
@@ -220,23 +179,56 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
         : safeBottom;
   }
 
-  void _submitInput() {
-    final t = _inputCtrl.text.trim();
-    if (t.isEmpty) return;
-    _dismissKeyboard();
+  Future<void> _submitInput() async {
     final sid = _lastSessionId.isNotEmpty
         ? _lastSessionId
         : (widget.ctrl.activeSession?.localId ?? '');
+    final t = _inputCtrl.text.trim();
+    final pending = List<OutgoingAttachment>.from(_attachmentsFor(sid));
+
+    if (_commandMode) {
+      if (t.isEmpty) return;
+      _dismissKeyboard();
+      _clearInputDraft(sid);
+      widget.ctrl.sendInActiveSession(t.startsWith('/run ') ? t : '/run $t');
+      return;
+    }
+
+    if (t.isEmpty && pending.isEmpty) return;
+    if (widget.ctrl.isUploadingMedia) return;
+    _dismissKeyboard();
+
+    if (pending.isEmpty) {
+      _clearInputDraft(sid);
+      widget.ctrl.sendInActiveSession(t);
+      return;
+    }
+
+    final result = await widget.ctrl.sendInActiveSessionWithMedia(
+      text: t,
+      attachments: pending,
+    );
+    if (!mounted) return;
+    if (result.ok || result.entryAdded) {
+      setState(() => _draftAttachmentsBySession.remove(sid));
+      _clearInputDraft(sid);
+    }
+    if (!result.ok && result.errorMessage.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(result.errorMessage),
+          duration: const Duration(seconds: 4),
+        ),
+      );
+    }
+  }
+
+  void _clearInputDraft(String sid) {
     _restoringDraft = true;
     _inputCtrl.clear();
     _restoringDraft = false;
     if (sid.isNotEmpty) {
       widget.ctrl.updateSessionDraft(sid, '', immediate: true);
-    }
-    if (_commandMode && !t.startsWith('/run ')) {
-      widget.ctrl.sendInActiveSession('/run $t');
-    } else {
-      widget.ctrl.sendInActiveSession(t);
     }
   }
 
@@ -482,6 +474,14 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
         final timelineItems = _buildSessionTimelineItems(s.messages);
         final keyboardVisible =
             MediaQuery.viewInsetsOf(context).bottom > 0 || _inputFocusNode.hasFocus;
+        final pendingAttachments = _attachmentsFor(s.localId);
+        final activeUpload = widget.ctrl.activeMediaUpload;
+        final sessionUpload =
+            activeUpload != null && activeUpload.sessionLocalId == s.localId
+                ? activeUpload
+                : null;
+        final hasText = _inputCtrl.text.trim().isNotEmpty;
+        final canSend = _commandMode ? hasText : (hasText || pendingAttachments.isNotEmpty);
 
         return Stack(
           children: [
@@ -605,6 +605,16 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                                   if (keyboardVisible) _buildKeyboardDismissButton(p, l),
                                 ],
                               ),
+                            ),
+                          if (!_commandMode &&
+                              (pendingAttachments.isNotEmpty || sessionUpload != null))
+                            _ComposerAttachmentStrip(
+                              attachments: pendingAttachments,
+                              uploadStatus: sessionUpload,
+                              palette: p,
+                              l10n: l,
+                              onRemove: (id) => _removeDraftAttachment(s.localId, id),
+                              onAddMore: () => _openPlusMenu(context, p, s),
                             ),
                           Padding(
                             padding: const EdgeInsets.fromLTRB(10, 6, 10, 4),
@@ -749,11 +759,12 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                                 ),
                                 const SizedBox(width: 6),
 
-                                // Right: WeChat-style ⊕ when empty, crisp Send/Run pill when has text
-                                if (!_commandMode && _inputCtrl.text.trim().isEmpty)
+                                // Right: WeChat-style ⊕ when empty, Send/Run pill when text or attachments exist
+                                if (!_commandMode && !canSend)
                                   GestureDetector(
+                                    key: const ValueKey('composer_plus_btn'),
                                     behavior: HitTestBehavior.opaque,
-                                    onTap: () => _openCliDrawer(context, p, s),
+                                    onTap: () => _openPlusMenu(context, p, s),
                                     child: SizedBox(
                                       width: 34,
                                       height: 36,
@@ -764,11 +775,29 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                                       ),
                                     ),
                                   )
-                                else
+                                else ...[
+                                  if (!_commandMode && sessionUpload == null) ...[
+                                    GestureDetector(
+                                      key: const ValueKey('composer_plus_btn'),
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () => _openPlusMenu(context, p, s),
+                                      child: SizedBox(
+                                        width: 30,
+                                        height: 36,
+                                        child: Icon(
+                                          Icons.add_circle_outline_rounded,
+                                          size: 23,
+                                          color: p.text2,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                  ],
                                   SizedBox(
                                     height: 34,
                                     child: FilledButton(
-                                      onPressed: _submitInput,
+                                      key: const ValueKey('composer_send_btn'),
+                                      onPressed: sessionUpload != null ? null : _submitInput,
                                       style: FilledButton.styleFrom(
                                         backgroundColor: p.accent,
                                         foregroundColor: Colors.white,
@@ -778,12 +807,25 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                                           borderRadius: BorderRadius.circular(8),
                                         ),
                                       ),
-                                      child: Text(
-                                        _commandMode ? l.t('运行', 'Run') : l.t('发送', 'Send'),
-                                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                                      ),
+                                      child: sessionUpload != null
+                                          ? const SizedBox(
+                                              width: 14,
+                                              height: 14,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                                color: Colors.white,
+                                              ),
+                                            )
+                                          : Text(
+                                              _commandMode ? l.t('运行', 'Run') : l.t('发送', 'Send'),
+                                              style: const TextStyle(
+                                                fontSize: 13,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
                                     ),
                                   ),
+                                ],
                               ],
                             ),
                           ),

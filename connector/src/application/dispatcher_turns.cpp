@@ -1,5 +1,6 @@
 #include "dispatcher.hpp"
 
+#include "application/attachment_resolver.hpp"
 #include "application/dispatcher_payloads.hpp"
 #include "application/turn_approval_watcher.hpp"
 #include "shell_util.hpp"
@@ -48,7 +49,20 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
       send_fn({to_uid, os.str(), need_persist, need_push});
     };
 
-    std::thread([this, client_sid, tool, cwd, project_id, prompt, title, options, emit]() {
+    std::thread([this, ev, client_sid, tool, cwd, project_id, prompt, title, options, emit]() {
+      std::string effective_prompt = prompt;
+      SessionOptions effective_options = options;
+      std::string att_err, att_hint;
+      if (!PrepareTurnPromptWithAttachments(state_dir_, self_endpoint_uid_, ev, media_download_fn_,
+                                            &effective_prompt, &effective_options,
+                                            &att_err, &att_hint)) {
+        emit("error",
+             "{\"session_id\":\"" + JsonEscape(client_sid) +
+                 "\",\"code\":\"ATTACHMENT_DOWNLOAD_FAILED\",\"message\":\"" +
+                 JsonEscape(att_err) + "\",\"fix_hint\":\"" + JsonEscape(att_hint) + "\"}",
+             true, true);
+        return;
+      }
       ToolProgressFn on_progress = nullptr;
       const bool is_streaming_cli = IsStreamingCliTool(tool);
       if (is_streaming_cli) {
@@ -73,7 +87,8 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
                false, false);
         };
       }
-      auto res = CreateToolSession(tool, cwd, prompt, title, project_id, on_progress, options);
+      auto res = CreateToolSession(tool, cwd, effective_prompt, title, project_id,
+                                   on_progress, effective_options);
       if (!res.ok) {
         emit("error",
              "{\"session_id\":\"" + JsonEscape(client_sid) +
@@ -259,7 +274,20 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
       send_fn({to_uid, os.str(), need_persist, need_push});
     };
 
-    std::thread([this, client_sid, tool, sid, cwd, prompt, mode, options, emit]() {
+    std::thread([this, ev, client_sid, tool, sid, cwd, prompt, mode, options, emit]() {
+      std::string effective_prompt = prompt;
+      SessionOptions effective_options = options;
+      std::string att_err, att_hint;
+      if (!PrepareTurnPromptWithAttachments(state_dir_, self_endpoint_uid_, ev, media_download_fn_,
+                                            &effective_prompt, &effective_options,
+                                            &att_err, &att_hint)) {
+        emit("error",
+             "{\"session_id\":\"" + JsonEscape(client_sid) +
+                 "\",\"code\":\"ATTACHMENT_DOWNLOAD_FAILED\",\"message\":\"" +
+                 JsonEscape(att_err) + "\",\"fix_hint\":\"" + JsonEscape(att_hint) + "\"}",
+             true, true);
+        return;
+      }
       // Snapshot previous messages before sending so we detect the new turn's reply.
       std::string prev_assistant;
       size_t prev_assistant_count = 0;
@@ -319,7 +347,8 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
             emit);
       }
 
-      auto res = SendToolMessage(tool, sid, cwd, prompt, mode, on_progress, options);
+      auto res = SendToolMessage(tool, sid, cwd, effective_prompt, mode, on_progress,
+                                 effective_options);
       if (approval_watcher) approval_watcher->Stop();
       if (!res.ok) {
         emit("error",

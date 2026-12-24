@@ -45,6 +45,13 @@ class _TestRelaySdk implements ImRelaySdk {
   }
 
   @override
+  Future<void> sendPrivateMedia(
+    PrivateMediaUploadRequest request, {
+    int timeoutMs = 120000,
+    void Function(MediaUploadProgress progress)? onProgress,
+  }) async {}
+
+  @override
   String sdkVersion() => 'test-1.0';
   @override
   Future<void> initialize({

@@ -98,7 +98,8 @@ extension _SessionDetailVoice on _SessionDetailBodyState {
                       ),
                     const Spacer(),
                     FilledButton.icon(
-                      onPressed: _inputCtrl.text.trim().isEmpty
+                      onPressed: (_inputCtrl.text.trim().isEmpty &&
+                              (_commandMode || !_hasDraftAttachments))
                           ? null
                           : () => Navigator.pop(ctx, 'send'),
                       style: FilledButton.styleFrom(

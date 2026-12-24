@@ -385,9 +385,10 @@ ActionResult CodexEngine::CreateSession(const std::string& cwd,
   }
   std::string effective_cwd = JsonlMirrorStore::ResolveWorkspaceDir(cwd);
   std::string perm_flag = (options.permission_mode == "plan") ? " -s read-only" : "";
+  std::string img_flags = CodexModelResolver::BuildImageFlags(options.image_paths);
   auto run_exec = [&](const std::string& mflag) {
-    std::string cmd = cmd_bin + " exec --skip-git-repo-check --json" + perm_flag + mflag + " " +
-                      ShellQuote(prompt);
+    std::string cmd = cmd_bin + " exec" + img_flags + " --skip-git-repo-check --json" + perm_flag +
+                      mflag + " " + ShellQuote(prompt);
     return RunCommand(cmd, effective_cwd, 180000);
   };
   auto fb = CodexModelResolver::RunWithFallback(HomeDir() + "/.codex", options.model, run_exec);
@@ -412,9 +413,11 @@ ActionResult RunCodexExecResume(const std::string& cmd_bin, const std::string& c
                                 const std::string& prompt, const SessionOptions& options,
                                 bool* hit_conflict) {
   std::string perm_flag = (options.permission_mode == "plan") ? " -s read-only" : "";
+  std::string img_flags = CodexModelResolver::BuildImageFlags(options.image_paths);
   auto run_resume = [&](const std::string& mflag) {
-    return RunCommand(cmd_bin + " exec" + perm_flag + " resume --skip-git-repo-check --json" +
-                          mflag + " " + ShellQuote(sid) + " " + ShellQuote(prompt),
+    return RunCommand(cmd_bin + " exec" + perm_flag + " resume" + img_flags +
+                          " --skip-git-repo-check --json" + mflag + " " + ShellQuote(sid) + " " +
+                          ShellQuote(prompt),
                       cwd, 180000);
   };
   const auto& r = CodexModelResolver::RunWithFallback(codex_dir, options.model, run_resume).exec;
@@ -474,7 +477,7 @@ ActionResult CodexEngine::SendMessage(const std::string& session_id,
   }
   const bool daemon_running = CodexModelResolver::IsLocalDaemonRunning(codex_dir);
   const bool thread_locked = CodexModelResolver::IsThreadWriterLocked(codex_dir, session_id);
-  if (CodexModelResolver::ShouldPreferDesktopQueue(
+  if (options.image_paths.empty() && CodexModelResolver::ShouldPreferDesktopQueue(
           daemon_running, thread_locked, options.model, options.permission_mode)) {
     bool fallback_exec = false;
     ActionResult qr =

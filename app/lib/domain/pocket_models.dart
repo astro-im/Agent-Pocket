@@ -401,6 +401,7 @@ class ChatEntry {
   int status;
   bool recalled;
   bool edited;
+  final List<ChatAttachment> attachments;
 
   ChatEntry({
     required this.kind,
@@ -431,8 +432,10 @@ class ChatEntry {
     this.status = 2,
     this.recalled = false,
     this.edited = false,
+    List<ChatAttachment>? attachments,
     DateTime? at,
   })  : selectedOptions = selectedOptions ?? const [],
+        attachments = attachments ?? const [],
         at = at ?? DateTime.now();
 
   Map<String, dynamic> toJson() => {
@@ -463,6 +466,8 @@ class ChatEntry {
         if (status != 2) 'status': status,
         if (recalled) 'recalled': true,
         if (edited) 'edited': true,
+        if (attachments.isNotEmpty)
+          'attachments': attachments.map((a) => a.toJson()).toList(),
         'at_ms': at.millisecondsSinceEpoch,
       };
 
@@ -478,6 +483,19 @@ class ChatEntry {
     final selOpts = (j['selected_options'] is List)
         ? (j['selected_options'] as List).map((e) => e.toString()).toList()
         : const <String>[];
+    final rawAttachments = j['attachments'];
+    final parsedAttachments = <ChatAttachment>[];
+    if (rawAttachments is List) {
+      for (final item in rawAttachments) {
+        if (item is Map<String, dynamic>) {
+          parsedAttachments.add(ChatAttachment.fromJson(item));
+        } else if (item is Map) {
+          parsedAttachments.add(
+            ChatAttachment.fromJson(Map<String, dynamic>.from(item)),
+          );
+        }
+      }
+    }
     final atMs = (j['at_ms'] as num?)?.toInt();
     return ChatEntry(
       kind: kind,
@@ -508,6 +526,7 @@ class ChatEntry {
       status: (j['status'] as num?)?.toInt() ?? 2,
       recalled: j['recalled'] == true,
       edited: j['edited'] == true,
+      attachments: parsedAttachments,
       at: atMs != null ? DateTime.fromMillisecondsSinceEpoch(atMs) : null,
     );
   }

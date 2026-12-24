@@ -29,7 +29,7 @@ namespace fs = std::filesystem;
 using namespace agent_pocket;
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.8"
+#define AGENT_POCKET_VERSION "0.3.9"
 #endif
 #ifndef AGENT_POCKET_DEFAULT_APP_ID
 #define AGENT_POCKET_DEFAULT_APP_ID ""
@@ -523,7 +523,11 @@ int main(int argc, char** argv) {
           g_restart_requested.store(true);
           g_stop_requested.store(true);
         },
-        std::move(friend_actions));
+        std::move(friend_actions),
+        [&](const std::string& p, const std::string& c, const std::string& s,
+            const std::string& m, bool th, const std::string& dst, int64_t to, std::string* e) {
+          return relay.DownloadPrivateMedia(p, c, s, m, th, dst, to, e);
+        });
     std::thread inbound_worker([&]() {
       while (true) {
         bool has_freq = false;
@@ -824,6 +828,9 @@ int main(int argc, char** argv) {
       return fail("pairing.json generated on startup");
     }
 
+    // 0b. Attachment resolver & offline DownloadPrivateMedia safety
+    if (std::string att_err; !RunAttachmentResolverSelfTest(&att_err)) return fail(att_err.c_str());
+
     // 1. 3 wrong friend-request pairing attempts must rotate code & reject with reason
     for (int i = 0; i < 3; ++i) {
       if (d.HandleFriendRequest({100 + i, "phone_1", "WRONG0", 0})) {
@@ -863,40 +870,36 @@ int main(int argc, char** argv) {
     // 2b. Self-echoed outgoing messages must be ignored without replying
     size_t sent_before_echo = sent.size();
     if (d.HandleIncoming({"m11b", "104829", "phone_owner",
-                          "{\"v\":1,\"kind\":\"pair.meta\",\"ts\":1}", "", 0, true}) ||
-        sent.size() != sent_before_echo) {
-      return fail("self-echo suppression");
-    }
+                          "{\"v\":1,\"kind\":\"pair.meta\",\"ts\":1}", "", 0, true, ""}) ||
+        sent.size() != sent_before_echo) return fail("self-echo suppression");
 
     // 3. Stranger command must be dropped
     if (d.HandleIncoming({"m12", "stranger", "pc_1",
-                          "{\"v\":1,\"kind\":\"node.sync\",\"id\":\"s1\"}", "", 12, true})) {
+                          "{\"v\":1,\"kind\":\"node.sync\",\"id\":\"s1\"}", "", 12, true, ""})) {
       return fail("stranger rejection");
     }
 
     // 4. Owner node.sync + duplicate id dedup
     if (!d.HandleIncoming({"m13", "phone_owner", "pc_1",
-                           "{\"v\":1,\"kind\":\"node.sync\",\"id\":\"sync_1\"}", "", 13, true})) {
+                           "{\"v\":1,\"kind\":\"node.sync\",\"id\":\"sync_1\"}", "", 13, true, ""})) {
       return fail("owner node.sync");
     }
     if (d.HandleIncoming({"m14", "phone_owner", "pc_1",
-                          "{\"v\":1,\"kind\":\"node.sync\",\"id\":\"sync_1\"}", "", 14, true})) {
+                          "{\"v\":1,\"kind\":\"node.sync\",\"id\":\"sync_1\"}", "", 14, true, ""})) {
       return fail("client_msg_id dedup");
     }
 
     // 5. Owner cli.exec
     if (!d.HandleIncoming({"m15", "phone_owner", "pc_1",
                            "{\"v\":1,\"kind\":\"cli.exec\",\"id\":\"cli_1\",\"cwd\":\"/tmp\",\"cmd\":\"echo pocket_ok\"}",
-                           "", 15, true})) {
-      return fail("cli.exec");
-    }
+                           "", 15, true, ""})) return fail("cli.exec");
     if (sent.empty() || sent.back().json.find("pocket_ok") == std::string::npos) {
       return fail("cli.exec output");
     }
 
     // 6. Owner pair.revoke (with uninstall:true) clears owner & invokes shutdown
     if (!d.HandleIncoming({"m16", "phone_owner", "pc_1",
-                           "{\"v\":1,\"kind\":\"pair.revoke\",\"id\":\"rev_1\",\"uninstall\":true}", "", 16, true})) {
+                           "{\"v\":1,\"kind\":\"pair.revoke\",\"id\":\"rev_1\",\"uninstall\":true}", "", 16, true, ""})) {
       return fail("pair.revoke");
     }
     if (!d.IsRevoked() || d.IsPaired() || !shutdown_called || !uninstall_requested ||

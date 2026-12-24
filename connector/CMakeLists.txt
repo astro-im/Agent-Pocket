@@ -77,7 +77,9 @@ add_executable(agent-pocket
   src/shell_util.cpp
   src/tools.cpp
   src/relay_client.cpp
+  src/relay_client_media.cpp
   src/dispatcher.cpp
+  src/application/attachment_resolver.cpp
   src/application/dispatcher_payloads.cpp
   src/application/dispatcher_turns.cpp
   src/application/dispatcher_commands.cpp
@@ -133,7 +135,7 @@ execute_process(
 if(_ap_git_tag)
   string(REGEX REPLACE "^v" "" AGENT_POCKET_VERSION "${_ap_git_tag}")
 else()
-  set(AGENT_POCKET_VERSION "0.3.8")
+  set(AGENT_POCKET_VERSION "0.3.9")
 endif()
 get_filename_component(AGENT_POCKET_REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 

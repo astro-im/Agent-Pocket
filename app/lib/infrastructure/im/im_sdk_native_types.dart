@@ -170,3 +170,25 @@ typedef _EnsureConnCbNative = Void Function(
   Pointer<Void> error,
   Pointer<Void> userData,
 );
+
+/// Matches `im_sdk_private_media_t` in `include/im_sdk/file.h`.
+final class ImSdkPrivateMedia extends Struct {
+  @Uint32()
+  external int structSize;
+  @Int32()
+  external int kind;
+  external Pointer<Utf8> peer;
+  external Pointer<Utf8> conversationId;
+  external Pointer<Utf8> clientMsgId;
+  external Pointer<Utf8> sourcePath;
+  external Pointer<Utf8> displayName;
+  external Pointer<Utf8> mimeType;
+  external Pointer<Utf8> thumbnailPath;
+  external Pointer<Utf8> thumbnailMimeType;
+  @Uint32()
+  external int width;
+  @Uint32()
+  external int height;
+  @Uint64()
+  external int durationMs;
+}

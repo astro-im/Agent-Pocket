@@ -50,6 +50,13 @@ class _RenameFakeSdk implements ImRelaySdk {
   }) async {}
 
   @override
+  Future<void> sendPrivateMedia(
+    PrivateMediaUploadRequest request, {
+    int timeoutMs = 120000,
+    void Function(MediaUploadProgress progress)? onProgress,
+  }) async {}
+
+  @override
   Future<Map<String, bool>> batchCheckOnlineStatus(List<String> userIds) async => const {};
 
   @override

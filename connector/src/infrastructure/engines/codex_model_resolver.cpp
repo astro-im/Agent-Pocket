@@ -217,6 +217,14 @@ std::string CodexModelResolver::BuildModelFlag(const std::string& model) {
   return " -m " + ShellQuote(Trim(model));
 }
 
+std::string CodexModelResolver::BuildImageFlags(const std::vector<std::string>& image_paths) {
+  std::string out;
+  for (const auto& p : image_paths) {
+    if (!p.empty() && PathExists(p)) out += " -i " + ShellQuote(p);
+  }
+  return out;
+}
+
 std::string CodexModelResolver::ReadAuthMode(const std::string& codex_dir) {
   std::string content = ReadFileText(codex_dir + "/auth.json");
   if (!content.empty()) {

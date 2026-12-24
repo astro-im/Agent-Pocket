@@ -1,4 +1,6 @@
 "CFBundleDisplayName" = "Agent-Pocket";
 "CFBundleName" = "Agent-Pocket";
-"NSMicrophoneUsageDescription" = "Used for push-to-talk voice input to transcribe your speech into text and send it to your desktop Agent.";
+"NSCameraUsageDescription" = "Used to scan pairing QR codes and take photos or videos to send to your desktop Agent.";
+"NSPhotoLibraryUsageDescription" = "Used to select photos and videos from your library to send to your desktop Agent.";
+"NSMicrophoneUsageDescription" = "Used for push-to-talk voice input and recording videos with audio to send to your desktop Agent.";
 "NSSpeechRecognitionUsageDescription" = "Used to transcribe your speech into text in the message input box.";
