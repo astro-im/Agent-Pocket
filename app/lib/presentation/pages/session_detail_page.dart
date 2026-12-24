@@ -34,6 +34,7 @@ class _SessionDetailBodyState extends State<_SessionDetailBody>
   bool _wasNearBottom = true;
   bool _keepBottomOnKeyboard = false;
   bool _keyboardScrollScheduled = false;
+  bool _userDraggingList = false;
   bool _commandMode = false;
   bool _voiceBarMode = false;
   bool _voicePointerActive = false;
@@ -91,6 +92,7 @@ class _SessionDetailBodyState extends State<_SessionDetailBody>
 
   void _onInputFocusChanged() {
     if (_inputFocusNode.hasFocus) {
+      _userDraggingList = false;
       _keepBottomOnKeyboard = true;
       if (_lastBottomInset > 0 || _wasNearBottom) _scheduleKeyboardScrollToBottom();
     } else {
@@ -121,7 +123,8 @@ class _SessionDetailBodyState extends State<_SessionDetailBody>
     if ((newInset - prevInset).abs() < 0.5) return;
     _lastBottomInset = newInset;
     if (newInset > prevInset) {
-      if (_wasNearBottom || _keepBottomOnKeyboard || _isNearBottom()) {
+      if (!_userDraggingList &&
+          (_wasNearBottom || _keepBottomOnKeyboard || _isNearBottom())) {
         _scheduleKeyboardScrollToBottom();
       }
     } else if (newInset <= 0.5) {
@@ -130,11 +133,11 @@ class _SessionDetailBodyState extends State<_SessionDetailBody>
   }
 
   void _scheduleKeyboardScrollToBottom({int remainingPasses = 1}) {
-    if (_keyboardScrollScheduled) return;
+    if (_keyboardScrollScheduled || _userDraggingList) return;
     _keyboardScrollScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _keyboardScrollScheduled = false;
-      if (!mounted || !_scrollCtrl.hasClients) return;
+      if (!mounted || !_scrollCtrl.hasClients || _userDraggingList) return;
       if (!_wasNearBottom && !_keepBottomOnKeyboard) return;
       final pos = _scrollCtrl.position;
       if (!pos.hasContentDimensions || pos.maxScrollExtent <= 0) return;
@@ -152,24 +155,38 @@ class _SessionDetailBodyState extends State<_SessionDetailBody>
   }
 
   bool _onScrollNotification(ScrollNotification n) {
-    if (n is UserScrollNotification ||
-        (n is ScrollUpdateNotification && n.dragDetails != null)) {
+    if (n.depth != 0) return false;
+    if (n is ScrollStartNotification && n.dragDetails != null) {
+      _userDraggingList = true;
       _keepBottomOnKeyboard = false;
-      _wasNearBottom = _isNearBottom();
+    } else if (n is UserScrollNotification) {
+      if (n.direction != ScrollDirection.idle) {
+        _keepBottomOnKeyboard = false;
+        _wasNearBottom = n.direction == ScrollDirection.forward
+            ? false
+            : _isNearBottom();
+      }
+    } else if (n is ScrollUpdateNotification && n.dragDetails != null) {
+      _userDraggingList = true;
+      _keepBottomOnKeyboard = false;
+      _wasNearBottom = (n.scrollDelta ?? 0) < 0 ? false : _isNearBottom();
     } else if (n is ScrollEndNotification) {
+      _userDraggingList = false;
       _wasNearBottom = _isNearBottom();
     }
     return false;
   }
 
   bool _onScrollMetricsNotification(ScrollMetricsNotification n) {
+    if (n.depth != 0) return false;
     final nextViewport = n.metrics.viewportDimension;
     final prevViewport = _lastListViewportHeight;
     _lastListViewportHeight = nextViewport;
-    if (prevViewport > 0 && nextViewport < prevViewport - 0.5) {
+    if (!_userDraggingList && prevViewport > 0 && nextViewport < prevViewport - 0.5) {
       final prevDist =
           (n.metrics.maxScrollExtent - n.metrics.pixels) - (prevViewport - nextViewport);
       if (_wasNearBottom || _keepBottomOnKeyboard || prevDist <= _kNearBottomThreshold) {
+        if (prevDist <= _kNearBottomThreshold) _wasNearBottom = true;
         _scheduleKeyboardScrollToBottom();
       }
     }
@@ -286,40 +303,51 @@ class _SessionDetailBodyState extends State<_SessionDetailBody>
         : safeBottom;
   }
 
+  String get _currentSessionId {
+    final activeId = widget.ctrl.activeSession?.localId ?? '';
+    return activeId.isNotEmpty ? activeId : _lastSessionId;
+  }
+
   Future<void> _submitInput() async {
-    final sid = _lastSessionId.isNotEmpty
-        ? _lastSessionId
-        : (widget.ctrl.activeSession?.localId ?? '');
-    final t = _inputCtrl.text.trim();
+    final sid = _currentSessionId;
+    final rawText = _inputCtrl.text;
+    final t = rawText.trim();
     final pending = List<OutgoingAttachment>.from(_attachmentsFor(sid));
 
     if (_commandMode) {
       if (t.isEmpty) return;
-      _dismissKeyboard();
+      _userDraggingList = false;
+      _wasNearBottom = true;
       _clearInputDraft(sid);
+      _dismissKeyboard();
       widget.ctrl.sendInActiveSession(t.startsWith('/run ') ? t : '/run $t');
       return;
     }
 
     if (t.isEmpty && pending.isEmpty) return;
     if (widget.ctrl.isUploadingMedia) return;
-    _dismissKeyboard();
+    _userDraggingList = false;
+    _wasNearBottom = true;
 
     if (pending.isEmpty) {
       _clearInputDraft(sid);
+      _dismissKeyboard();
       widget.ctrl.sendInActiveSession(t);
       return;
     }
+
+    setState(() => _draftAttachmentsBySession.remove(sid));
+    _clearInputDraft(sid);
+    _dismissKeyboard();
 
     final result = await widget.ctrl.sendInActiveSessionWithMedia(
       text: t,
       attachments: pending,
     );
-    if (!mounted) return;
-    if (result.ok || result.entryAdded) {
-      setState(() => _draftAttachmentsBySession.remove(sid));
-      _clearInputDraft(sid);
+    if (!result.ok && !result.entryAdded) {
+      _restoreFailedMediaDraft(sid, rawText, pending);
     }
+    if (!mounted) return;
     if (!result.ok && result.errorMessage.isNotEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -330,13 +358,53 @@ class _SessionDetailBodyState extends State<_SessionDetailBody>
     }
   }
 
+  void _restoreFailedMediaDraft(
+    String sid,
+    String rawText,
+    List<OutgoingAttachment> pending,
+  ) {
+    if (sid.isEmpty) return;
+    if (mounted) {
+      setState(() {
+        final existing =
+            _draftAttachmentsBySession[sid] ?? const <OutgoingAttachment>[];
+        _draftAttachmentsBySession[sid] = [...pending, ...existing];
+      });
+      if (_currentSessionId == sid &&
+          _inputCtrl.text.isEmpty &&
+          rawText.isNotEmpty) {
+        _restoringDraft = true;
+        try {
+          _inputCtrl.value = TextEditingValue(
+            text: rawText,
+            selection: TextSelection.collapsed(offset: rawText.length),
+          );
+        } finally {
+          _restoringDraft = false;
+        }
+        widget.ctrl.updateSessionDraft(sid, rawText, immediate: true);
+        return;
+      }
+    }
+    if (rawText.isEmpty) return;
+    final target =
+        widget.ctrl.sessions.where((s) => s.localId == sid).firstOrNull;
+    if (target == null || target.draftText.isEmpty) {
+      widget.ctrl.updateSessionDraft(sid, rawText, immediate: true);
+    }
+  }
+
   void _clearInputDraft(String sid) {
     _restoringDraft = true;
-    _inputCtrl.clear();
-    _restoringDraft = false;
+    try {
+      _inputCtrl.value = TextEditingValue.empty;
+    } finally {
+      _restoringDraft = false;
+    }
     if (sid.isNotEmpty) {
       widget.ctrl.updateSessionDraft(sid, '', immediate: true);
     }
+    if (mounted) setState(() {});
   }
 
   Widget _buildKeyboardDismissButton(_PocketPalette p, AppL10n l) {
@@ -393,6 +461,7 @@ class _SessionDetailBodyState extends State<_SessionDetailBody>
         if (sessionChanged) {
           _wasNearBottom = true;
           _keepBottomOnKeyboard = false;
+          _userDraggingList = false;
           _lastListViewportHeight = 0;
           if (_lastSessionId.isNotEmpty) {
             widget.ctrl.updateSessionDraft(_lastSessionId, _inputCtrl.text);
@@ -403,183 +472,17 @@ class _SessionDetailBodyState extends State<_SessionDetailBody>
           });
         }
         if (sessionChanged || grew) {
+          final forceBottom = sessionChanged || initialLoad;
           _lastSessionId = s.localId;
           _lastMsgCount = s.messages.length;
           _lastTailLen = tailLen;
-          if (s.messages.isNotEmpty) {
-            _scrollToBottom(immediate: sessionChanged || initialLoad);
+          if (s.messages.isNotEmpty &&
+              (forceBottom || (!_userDraggingList && _wasNearBottom))) {
+            _scrollToBottom(immediate: forceBottom);
           }
         }
 
-        final statusText = s.hasPendingApproval
-            ? l.t('待审批', 'Needs approval')
-            : (s.hasUnansweredQuestion
-                ? l.t('等待选择', 'Needs input')
-                : (s.running ? l.t('进行中', 'Running') : l.t('已完成', 'Done')));
-        final statusColor = s.hasPendingApproval
-            ? p.warning
-            : (s.hasUnansweredQuestion
-                ? p.warning
-                : (s.running ? p.accent : p.success));
-        final detailProj = s.projectName.isNotEmpty && s.projectName != s.toolId
-            ? s.projectName
-            : (s.cwd.isNotEmpty
-                ? s.cwd.split(RegExp(r'[/\\]')).where((e) => e.isNotEmpty).last
-                : '');
-        final hostName = widget.ctrl.machineDisplayName(
-          s.machineUid,
-          fallback: s.machineName.isNotEmpty
-              ? s.machineName
-              : (widget.ctrl.pairedHostName ?? ''),
-        );
-
-        final header = AppBar(
-          automaticallyImplyLeading: !widget.embedded,
-          backgroundColor: p.bg,
-          toolbarHeight: 64,
-          titleSpacing: widget.embedded ? 16 : 0,
-          title: GestureDetector(
-            behavior: HitTestBehavior.translucent,
-            onTap: _dismissKeyboard,
-            child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                s.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600, color: p.text),
-              ),
-              const SizedBox(height: 3),
-              Row(
-                children: [
-                  _ToolAvatar(
-                    toolId: s.toolId,
-                    size: 15,
-                    p: p,
-                  ),
-                  const SizedBox(width: 5),
-                  Container(
-                    width: 6,
-                    height: 6,
-                    decoration: BoxDecoration(color: statusColor, shape: BoxShape.circle),
-                  ),
-                  const SizedBox(width: 5),
-                  Text(statusText, style: TextStyle(fontSize: 11.5, color: statusColor)),
-                  if (detailProj.isNotEmpty) ...[
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: Tooltip(
-                        message: s.cwd.isNotEmpty ? s.cwd : detailProj,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-                          decoration: BoxDecoration(
-                            color: p.surface2,
-                            borderRadius: BorderRadius.circular(5),
-                            border: Border.all(color: p.border),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.folder_outlined, size: 11, color: p.text2),
-                              const SizedBox(width: 3.5),
-                              Flexible(
-                                child: Text(
-                                  detailProj,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w500,
-                                    color: p.text2,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                  if (hostName.isNotEmpty) ...[
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: Text(
-                        hostName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 11.5, color: p.text3),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ],
-          ),
-          ),
-          actions: [
-            Center(
-              child: _SessionPermissionBadge(
-                ctrl: widget.ctrl,
-                session: s,
-                p: p,
-              ),
-            ),
-            if (s.runtimeSessionId.isNotEmpty)
-              IconButton(
-                tooltip: '重新拉取记录',
-                icon: Icon(Icons.refresh_rounded, size: 20, color: p.text2),
-                onPressed: () {
-                  _dismissKeyboard();
-                  s.messages.clear();
-                  widget.ctrl.openSession(s, forceRefresh: true);
-                },
-              ),
-            PopupMenuButton<String>(
-              icon: Icon(Icons.more_vert_rounded, size: 20, color: p.text2),
-              color: p.sheetBg,
-              onOpened: _dismissKeyboard,
-              onSelected: (v) async {
-                _dismissKeyboard();
-                if (v == 'detail') {
-                  _showSessionInfoSheet(context, widget.ctrl, s, p);
-                } else if (v == 'rename') {
-                  _showRenameSessionDialog(context, widget.ctrl, s, p);
-                } else if (v == 'delete') {
-                  final deleted = await _showDeleteSessionDialog(context, widget.ctrl, s, p);
-                  if (deleted && !widget.embedded && context.mounted) Navigator.pop(context);
-                }
-              },
-              itemBuilder: (_) => [
-                PopupMenuItem(
-                  value: 'detail',
-                  child: Text(l.t('会话详情', 'Session Details'), style: TextStyle(color: p.text, fontSize: 14)),
-                ),
-                PopupMenuItem(
-                  value: 'rename',
-                  child: Text(l.t('重命名', 'Rename'), style: TextStyle(color: p.text, fontSize: 14)),
-                ),
-                PopupMenuItem(
-                  value: 'delete',
-                  child: Text(l.t('删除会话', 'Delete Session'), style: TextStyle(color: p.danger, fontSize: 14)),
-                ),
-              ],
-            ),
-          ],
-          bottom: (s.loadingHistory || s.running)
-              ? PreferredSize(
-                  preferredSize: const Size.fromHeight(2),
-                  child: LinearProgressIndicator(
-                    minHeight: 2,
-                    color: p.accent,
-                    backgroundColor: Colors.transparent,
-                  ),
-                )
-              : PreferredSize(
-                  preferredSize: const Size.fromHeight(1),
-                  child: Divider(height: 1, color: p.border),
-                ),
-        );
+        final header = _buildSessionDetailAppBar(context, s, p, l);
 
         final timelineItems = _buildSessionTimelineItems(s.messages);
         final bottomInset = _currentBottomInset(context);

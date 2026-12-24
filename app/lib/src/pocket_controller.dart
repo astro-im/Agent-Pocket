@@ -23,6 +23,7 @@ part '../application/pocket_session_actions.dart';
 part '../application/pocket_media_actions.dart';
 part '../application/pocket_interaction_sync.dart';
 part '../application/pocket_incoming_handler.dart';
+part '../application/pocket_delivery_tracker.dart';
 
 class PocketController extends ChangeNotifier {
   static const _appId = EnvConfig.imAppId;
@@ -35,17 +36,21 @@ class PocketController extends ChangeNotifier {
     ImRelaySdk? sdk,
     Future<Directory> Function()? docsDirProvider,
     @visibleForTesting String? clientSecretOverride,
+    @visibleForTesting Duration deliveryAckTimeout = const Duration(seconds: 20),
   })  : _sdk = sdk ?? ImSdkFfi(),
         _docsDirProvider = docsDirProvider,
-        _clientSecretOverride = clientSecretOverride;
+        _clientSecretOverride = clientSecretOverride,
+        _deliveryAckTimeout = deliveryAckTimeout;
 
   final ImRelaySdk _sdk;
   final Future<Directory> Function()? _docsDirProvider;
   final String? _clientSecretOverride;
+  final Duration _deliveryAckTimeout;
   Directory? _appDocsDirCache;
   Timer? _cacheSaveTimer;
   Timer? _syncTimeoutTimer;
   final Map<String, Timer> _historyTimers = <String, Timer>{};
+  final Map<String, Timer> _deliveryAckTimers = <String, Timer>{};
   Future<void>? _activeCacheWrite;
   bool _cacheWriteDirty = false;
   String _loadedCacheUid = '';
@@ -357,6 +362,7 @@ class PocketController extends ChangeNotifier {
   List<ProjectItem> projects = [];
   final Map<String, List<ToolBadge>> _toolsByMachine = {};
   final Map<String, List<ProjectItem>> _projectsByMachine = {};
+  final Set<String> _projectLoadedSessionKeys = {};
   final List<PocketSession> sessions = [];
   PocketSession? activeSession;
 
@@ -543,6 +549,7 @@ class PocketController extends ChangeNotifier {
     selectedProjectFilter = value;
     _scheduleSaveWorkspaceCache();
     notifyListeners();
+    unawaited(_fetchSessionsForActiveProject());
   }
 
   Future<void> setMachineFilter(String value) async {
@@ -967,24 +974,17 @@ class PocketController extends ChangeNotifier {
   void dispose() {
     _cacheSaveTimer?.cancel();
     _syncTimeoutTimer?.cancel();
-    for (final t in _historyTimers.values) {
-      t.cancel();
-    }
+    for (final t in _historyTimers.values) { t.cancel(); }
     _historyTimers.clear();
+    _clearAllDeliveryAckTimers();
     _pairTimer?.cancel();
     _pairRejectPollTimer?.cancel();
-    for (final t in _updateTimers.values) {
-      t.cancel();
-    }
+    for (final t in _updateTimers.values) { t.cancel(); }
     _updateTimers.clear();
-    for (final t in _launchTimers.values) {
-      t.cancel();
-    }
+    for (final t in _launchTimers.values) { t.cancel(); }
     _launchTimers.clear();
     _launchingTools.clear();
-    for (final t in _loginTimers.values) {
-      t.cancel();
-    }
+    for (final t in _loginTimers.values) { t.cancel(); }
     _loginTimers.clear();
     _loggingInTools.clear();
     _sub?.cancel();

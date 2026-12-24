@@ -86,6 +86,11 @@ std::vector<ProjectSummary> ListToolProjects(const std::string& tool_filter = "a
 std::vector<SessionSummary> ListToolSessions(const std::string& tool_filter = "all",
                                              int limit_per_tool = 5);
 
+// Lists recent sessions belonging to a specific project path across requested tool(s).
+std::vector<SessionSummary> ListToolSessionsForProject(const std::string& tool_filter,
+                                                       const std::string& project_path,
+                                                       int limit_per_tool = 60);
+
 // Reads recent user/assistant messages from a session across any of the 4 tools.
 std::vector<SessionMessage> ReadToolSession(const std::string& tool_id,
                                             const std::string& session_id,

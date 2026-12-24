@@ -203,6 +203,7 @@ void main() {
   });
 
   tearDown(() async {
+    await Future<void>.delayed(const Duration(milliseconds: 25));
     if (await tempDir.exists()) {
       await tempDir.delete(recursive: true);
     }
@@ -366,6 +367,232 @@ void main() {
     ctrl.cancelSendingMessage(sess, sendingMsg);
     expect(sendingMsg.status, 4);
     expect(sdk.calls, contains('cancelSend:submit_123'));
+
+    ctrl.dispose();
+  });
+
+  test('createSession marks first message failed on send error and supports resend', () async {
+    SharedPreferences.setMockInitialValues({
+      'phone_account': 'alice',
+      'phone_password': 'secret',
+      'phone_uid': 'u_alice',
+      'im_access_token': 'at_ok',
+      'im_token_expires_at': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600,
+      'paired_machines_u_alice': jsonEncode([
+        {'node_uid': 'mac_1', 'host_name': 'MacBook'},
+      ]),
+      'paired_node_uid_u_alice': 'mac_1',
+    });
+
+    final sdk = _SpyRelaySdk();
+    final ctrl = PocketController(
+      sdk: sdk,
+      docsDirProvider: () async => tempDir,
+      clientSecretOverride: 'test_secret',
+    );
+    await ctrl.bootstrap();
+
+    sdk.failNextSend = true;
+    final sess = await ctrl.createSession(
+      toolId: 'codex',
+      cwd: '/tmp/demo',
+      prompt: 'hello create',
+    );
+    expect(sess, isNotNull);
+    expect(sess!.messages.length, 1);
+    expect(sess.messages.first.status, 3);
+    expect(sess.messages.first.clientNonce, startsWith('create_'));
+    expect(sess.running, isFalse);
+
+    await ctrl.resendFailedMessage(sess, sess.messages.first);
+    expect(sess.messages.first.status, 2);
+    expect(sess.running, isTrue);
+
+    ctrl.dispose();
+  });
+
+  test('marks message failed if desktop does not ack in time, and upgrades to delivered on task.ack', () async {
+    SharedPreferences.setMockInitialValues({
+      'phone_account': 'alice',
+      'phone_password': 'secret',
+      'phone_uid': 'u_alice',
+      'im_access_token': 'at_ok',
+      'im_token_expires_at': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600,
+      'paired_machines_u_alice': jsonEncode([
+        {'node_uid': 'mac_1', 'host_name': 'MacBook'},
+      ]),
+      'paired_node_uid_u_alice': 'mac_1',
+    });
+
+    final sdk = _SpyRelaySdk();
+    final ctrl = PocketController(
+      sdk: sdk,
+      docsDirProvider: () async => tempDir,
+      clientSecretOverride: 'test_secret',
+      deliveryAckTimeout: const Duration(milliseconds: 60),
+    );
+    await ctrl.bootstrap();
+
+    final sess = PocketSession(
+      localId: 's_ack',
+      runtimeSessionId: 'rt_ack',
+      machineUid: 'mac_1',
+      machineName: 'MacBook',
+      toolId: 'codex',
+      projectName: 'Demo',
+      cwd: '/tmp',
+      title: 'Demo',
+      updatedAt: '刚刚',
+    );
+    ctrl.sessions.add(sess);
+    ctrl.activeSession = sess;
+
+    // 1) No desktop ack within timeout -> status transitions 2 -> 3 (failed)
+    await ctrl.sendInActiveSession('sent while mac asleep');
+    final timedOutMsg = sess.messages.last;
+    expect(timedOutMsg.status, 2);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(timedOutMsg.status, 3);
+    expect(sess.running, isFalse);
+
+    // 2) Desktop replies task.ack before timeout -> status transitions 2 -> 5 (delivered)
+    await ctrl.sendInActiveSession('sent while mac awake');
+    final ackedMsg = sess.messages.last;
+    expect(ackedMsg.status, 2);
+    sdk.emitCustom(CustomMessageEvent(
+      messageId: 'ack_1',
+      conversationId: 'conv_1',
+      clientNonce: '',
+      senderUserId: 'mac_1',
+      targetId: 'u_alice',
+      direction: 1,
+      customData: jsonEncode({
+        'v': 1,
+        'kind': 'task.ack',
+        'payload': {
+          'session_id': 's_ack',
+          'runtime_session_id': 'rt_ack',
+          'mode': 'cli',
+        },
+      }),
+      serverSeq: 50,
+      isPersistent: false,
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(ackedMsg.status, 5);
+
+    ctrl.dispose();
+  });
+
+  test('session.history preserves unsynced local failed/pending messages and deduplicates synced ones', () async {
+    SharedPreferences.setMockInitialValues({
+      'phone_account': 'alice',
+      'phone_password': 'secret',
+      'phone_uid': 'u_alice',
+      'im_access_token': 'at_ok',
+      'im_token_expires_at': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600,
+      'paired_machines_u_alice': jsonEncode([
+        {'node_uid': 'mac_1', 'host_name': 'MacBook'},
+      ]),
+      'paired_node_uid_u_alice': 'mac_1',
+    });
+
+    final sdk = _SpyRelaySdk();
+    final ctrl = PocketController(
+      sdk: sdk,
+      docsDirProvider: () async => tempDir,
+      clientSecretOverride: 'test_secret',
+      deliveryAckTimeout: const Duration(seconds: 5),
+    );
+    await ctrl.bootstrap();
+
+    final sess = PocketSession(
+      localId: 's_hist',
+      runtimeSessionId: 'rt_hist',
+      machineUid: 'mac_1',
+      machineName: 'MacBook',
+      toolId: 'codex',
+      projectName: 'Demo',
+      cwd: '/tmp',
+      title: 'Demo',
+      updatedAt: '刚刚',
+    );
+    ctrl.sessions.add(sess);
+    ctrl.activeSession = sess;
+
+    sdk.failNextSend = true;
+    await ctrl.sendInActiveSession('failed prompt');
+    expect(sess.messages.last.status, 3);
+
+    await ctrl.sendInActiveSession('awaiting ack prompt');
+    expect(sess.messages.last.status, 2);
+
+    // Remote history only has an older turn -> both local unsynced messages must survive
+    sdk.emitCustom(CustomMessageEvent(
+      messageId: 'hist_1',
+      conversationId: 'conv_1',
+      clientNonce: '',
+      senderUserId: 'mac_1',
+      targetId: 'u_alice',
+      direction: 1,
+      customData: jsonEncode({
+        'v': 1,
+        'kind': 'session.history',
+        'payload': {
+          'session_id': 's_hist',
+          'runtime_session_id': 'rt_hist',
+          'running': false,
+          'messages': [
+            {'role': 'user', 'text': 'old question'},
+            {'role': 'assistant', 'text': 'old answer'},
+          ],
+        },
+      }),
+      serverSeq: 60,
+      isPersistent: false,
+    ));
+    await Future<void>.delayed(Duration.zero);
+
+    expect(
+      sess.messages.map((m) => m.text).toList(),
+      ['old question', 'old answer', 'failed prompt', 'awaiting ack prompt'],
+    );
+    expect(sess.messages[2].status, 3);
+    expect(sess.running, isTrue);
+
+    // Next remote history includes 'awaiting ack prompt' -> deduplicated, while failed prompt stays
+    sdk.emitCustom(CustomMessageEvent(
+      messageId: 'hist_2',
+      conversationId: 'conv_1',
+      clientNonce: '',
+      senderUserId: 'mac_1',
+      targetId: 'u_alice',
+      direction: 1,
+      customData: jsonEncode({
+        'v': 1,
+        'kind': 'session.history',
+        'payload': {
+          'session_id': 's_hist',
+          'runtime_session_id': 'rt_hist',
+          'running': false,
+          'messages': [
+            {'role': 'user', 'text': 'old question'},
+            {'role': 'assistant', 'text': 'old answer'},
+            {'role': 'user', 'text': 'awaiting ack prompt'},
+          ],
+        },
+      }),
+      serverSeq: 61,
+      isPersistent: false,
+    ));
+    await Future<void>.delayed(Duration.zero);
+
+    expect(
+      sess.messages.map((m) => m.text).toList(),
+      ['old question', 'old answer', 'awaiting ack prompt', 'failed prompt'],
+    );
+    expect(sess.messages.last.status, 3);
+    expect(sess.running, isFalse);
 
     ctrl.dispose();
   });

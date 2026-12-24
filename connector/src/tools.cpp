@@ -62,6 +62,14 @@ std::vector<SessionSummary> ListToolSessions(const std::string& tool_filter, int
   return EngineRegistry::Instance().ListSessions(tool_filter, limit_per_tool);
 }
 
+std::vector<SessionSummary> ListToolSessionsForProject(const std::string& tool_filter,
+                                                       const std::string& project_path,
+                                                       int limit_per_tool) {
+  EnsureEnginesRegistered();
+  return EngineRegistry::Instance().ListSessionsForProject(tool_filter, project_path,
+                                                           limit_per_tool);
+}
+
 std::vector<SessionMessage> ReadToolSession(const std::string& tool_id,
                                             const std::string& session_id,
                                             int max_messages) {

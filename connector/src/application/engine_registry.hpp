@@ -21,6 +21,9 @@ class EngineRegistry {
   std::vector<ToolCheckResult> RunDoctorAll() const;
   std::vector<ProjectSummary> ListProjects(const std::string& tool_filter) const;
   std::vector<SessionSummary> ListSessions(const std::string& tool_filter, int limit_per_tool) const;
+  std::vector<SessionSummary> ListSessionsForProject(const std::string& tool_filter,
+                                                     const std::string& project_path,
+                                                     int limit_per_tool) const;
 
  private:
   EngineRegistry() = default;

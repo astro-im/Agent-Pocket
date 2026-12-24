@@ -18,6 +18,7 @@ class _MediaSpyRelaySdk implements ImRelaySdk {
   final List<Map<String, dynamic>> sentEnvelopes = [];
   List<ConversationRow> conversationsToReturn = [];
   bool failNextUpload = false;
+  Completer<void>? uploadGate;
   List<MediaUploadProgress> simulatedProgress = const [
     MediaUploadProgress(role: 0, transferred: 0, total: 1000),
     MediaUploadProgress(role: 1, transferred: 500, total: 1000),
@@ -38,6 +39,10 @@ class _MediaSpyRelaySdk implements ImRelaySdk {
     void Function(MediaUploadProgress progress)? onProgress,
   }) async {
     uploadedMedia.add(request);
+    if (uploadGate != null) {
+      onProgress?.call(const MediaUploadProgress(role: 1, transferred: 300, total: 1000));
+      await uploadGate!.future;
+    }
     for (final p in simulatedProgress) {
       onProgress?.call(p);
     }
@@ -484,6 +489,208 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('remove_attachment_draft_vid_2')));
     await tester.pump();
     expect(find.byKey(const ValueKey('composer_attachment_strip')), findsNothing);
+
+    ctrl.dispose();
+  });
+
+  testWidgets('BUG-013: sending image+text clears composer and draft immediately, even if user leaves mid-upload', (
+    tester,
+  ) async {
+    final gate = Completer<void>();
+    final sdk = _MediaSpyRelaySdk()..uploadGate = gate;
+    final ctrl = _makeConnectedController(sdk);
+    ctrl.localeMode = AppLocaleMode.zh;
+
+    composerMediaPickerOverride = (source) async => const [
+          OutgoingAttachment(
+            localId: 'draft_img_bug013',
+            kind: PrivateMediaKind.image,
+            localPath: '/nonexistent/bug013.png',
+            name: 'bug013.png',
+            mime: 'image/png',
+            size: 8192,
+          ),
+        ];
+
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(AgentPocketApp(controllerOverride: ctrl));
+    await tester.pumpAndSettle();
+
+    // Open session detail on phone
+    await tester.tap(find.text('媒体联调测试'));
+    await tester.pumpAndSettle();
+
+    // Type text and pick an image
+    final composerField = find.byWidgetPredicate(
+      (w) => w is TextField && w.decoration?.hintText == '发消息…',
+    );
+    await tester.enterText(composerField, '请帮我分析这张报错截图');
+    await tester.pump();
+    expect(ctrl.activeSession!.draftText, '请帮我分析这张报错截图');
+
+    await tester.tap(find.byKey(const ValueKey('composer_plus_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('plus_menu_gallery')));
+    await tester.pumpAndSettle();
+    expect(find.text('bug013.png'), findsOneWidget);
+
+    // Tap Send while upload is still in flight
+    await tester.tap(find.byKey(const ValueKey('composer_send_btn')));
+    await tester.pump();
+
+    // Editor text, attachment draft thumbnail, and session draft must be cleared immediately
+    final tfDuringUpload = tester.widget<TextField>(composerField);
+    expect(tfDuringUpload.controller!.text, isEmpty);
+    expect(ctrl.activeSession!.draftText, isEmpty);
+    expect(find.byKey(const ValueKey('remove_attachment_draft_img_bug013')), findsNothing);
+
+    // User pops back to session list BEFORE upload finishes
+    Navigator.of(tester.element(composerField)).pop();
+    await tester.pumpAndSettle();
+
+    // Complete upload after detail page is disposed
+    gate.complete();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
+
+    expect(ctrl.activeSession!.draftText, isEmpty);
+    expect(ctrl.activeSession!.messages, hasLength(1));
+    expect(ctrl.activeSession!.messages.first.text, '请帮我分析这张报错截图');
+    expect(ctrl.activeSession!.messages.first.attachments.first.name, 'bug013.png');
+
+    // Re-entering session detail must have empty composer and no leftover draft
+    await tester.tap(find.text('媒体联调测试'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final tfAfterReopen = tester.widget<TextField>(composerField);
+    expect(tfAfterReopen.controller!.text, isEmpty);
+    expect(ctrl.activeSession!.draftText, isEmpty);
+
+    ctrl.dispose();
+  });
+
+  testWidgets('BUG-013: switching session mid-upload clears sent session draft without wiping target draft', (
+    tester,
+  ) async {
+    final gate = Completer<void>();
+    final sdk = _MediaSpyRelaySdk()..uploadGate = gate;
+    final ctrl = _makeConnectedController(sdk);
+    ctrl.localeMode = AppLocaleMode.zh;
+
+    final sessA = ctrl.sessions.first;
+    final sessB = PocketSession(
+      localId: 's_media_2',
+      runtimeSessionId: 'rt_100',
+      machineUid: 'pc_node_1',
+      machineName: 'MacBook-Pro',
+      toolId: 'codex',
+      projectName: 'Agent-Pocket',
+      cwd: '/Users/dev/Agent-Pocket',
+      title: '另一个会话B',
+      draftText: '会话B已有草稿',
+    );
+    ctrl.sessions.add(sessB);
+
+    composerMediaPickerOverride = (source) async => const [
+          OutgoingAttachment(
+            localId: 'draft_img_split',
+            kind: PrivateMediaKind.image,
+            localPath: '/nonexistent/split.png',
+            name: 'split.png',
+            mime: 'image/png',
+            size: 2048,
+          ),
+        ];
+
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(AgentPocketApp(controllerOverride: ctrl));
+    await tester.pumpAndSettle();
+
+    final composerField = find.byWidgetPredicate(
+      (w) => w is TextField && w.decoration?.hintText == '发消息…',
+    );
+    await tester.enterText(composerField, '发给A的图片说明');
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('composer_plus_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('plus_menu_gallery')));
+    await tester.pumpAndSettle();
+
+    // Send on session A, then switch to session B while upload is still in flight
+    await tester.tap(find.byKey(const ValueKey('composer_send_btn')));
+    await tester.pump();
+    expect(sessA.draftText, isEmpty);
+
+    await tester.tap(find.text('另一个会话B'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(tester.widget<TextField>(composerField).controller!.text, '会话B已有草稿');
+
+    // Finish upload for session A
+    gate.complete();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(sessA.draftText, isEmpty);
+    expect(sessA.messages, hasLength(1));
+    expect(sessB.draftText, '会话B已有草稿');
+    expect(tester.widget<TextField>(composerField).controller!.text, '会话B已有草稿');
+
+    ctrl.dispose();
+  });
+
+  testWidgets('BUG-013: failed media upload restores unsent text and attachment draft cleanly', (
+    tester,
+  ) async {
+    final sdk = _MediaSpyRelaySdk()..failNextUpload = true;
+    final ctrl = _makeConnectedController(sdk);
+    ctrl.localeMode = AppLocaleMode.zh;
+
+    composerMediaPickerOverride = (source) async => const [
+          OutgoingAttachment(
+            localId: 'draft_img_retry',
+            kind: PrivateMediaKind.image,
+            localPath: '/nonexistent/retry.png',
+            name: 'retry.png',
+            mime: 'image/png',
+            size: 4096,
+          ),
+        ];
+
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(AgentPocketApp(controllerOverride: ctrl));
+    await tester.pumpAndSettle();
+
+    final composerField = find.byWidgetPredicate(
+      (w) => w is TextField && w.decoration?.hintText == '发消息…',
+    );
+    await tester.enterText(composerField, '重试这条图文消息');
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('composer_plus_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('plus_menu_gallery')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('composer_send_btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
+
+    expect(ctrl.activeSession!.messages, isEmpty);
+    expect(tester.widget<TextField>(composerField).controller!.text, '重试这条图文消息');
+    expect(ctrl.activeSession!.draftText, '重试这条图文消息');
+    expect(find.text('retry.png'), findsOneWidget);
 
     ctrl.dispose();
   });

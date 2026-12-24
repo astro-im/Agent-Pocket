@@ -142,6 +142,24 @@ extension PocketIncomingHandlerExtension on PocketController {
         statusBanner = '已在线 · $displayHost';
       }
       _emitChange();
+      unawaited(_fetchSessionsForActiveProject(onlyMachineUid: ev.senderUserId));
+      return;
+    }
+
+    if (kind == 'sessions.list.ack' && _isPairedMachineUid(ev.senderUserId)) {
+      final host = (payload['host'] ?? pairedHostName ?? ev.senderUserId).toString();
+      final effectiveName = _machineNameForUid(ev.senderUserId);
+      final displayHost = effectiveName.isNotEmpty ? effectiveName : host;
+      final projPath = (payload['project_path'] ?? '').toString();
+      _mergeRemoteSessionsInternal(
+        payload['sessions'],
+        machineUid: ev.senderUserId,
+        machineName: displayHost,
+        pruneMissing: false,
+        pruneProjectPath: projPath,
+      );
+      _scheduleSaveWorkspaceCache();
+      _emitChange();
       return;
     }
 
@@ -201,12 +219,23 @@ extension PocketIncomingHandlerExtension on PocketController {
             }
           }
           if (parsed.isNotEmpty) {
+            final preservedLocalOutgoing =
+                _collectUnsyncedLocalOutgoing(target, parsed);
+            final hasInFlightOutgoing = preservedLocalOutgoing.any(
+              (m) =>
+                  m.status == 0 ||
+                  m.status == 1 ||
+                  (m.status == 2 && _deliveryAckTimers.containsKey(m.clientNonce)),
+            );
             target.messages
               ..clear()
               ..addAll(parsed)
-              ..addAll(preservedPending);
+              ..addAll(preservedPending)
+              ..addAll(preservedLocalOutgoing);
             target.needsAttention = preservedPending.isNotEmpty;
-            if (payload.containsKey('running') && preservedPending.isEmpty) {
+            if (payload.containsKey('running') &&
+                preservedPending.isEmpty &&
+                !hasInFlightOutgoing) {
               target.running = payload['running'] == true;
             }
             _scheduleSaveWorkspaceCache();
@@ -244,6 +273,7 @@ extension PocketIncomingHandlerExtension on PocketController {
       if (target != null) {
         if (sid.isNotEmpty) target.runtimeSessionId = sid;
         _applySessionMetaFromPayload(target, payload);
+        _markSessionOutgoingDelivered(target);
         target.running = true;
         target.messages.add(ChatEntry(
           kind: MessageKind.status,
@@ -261,6 +291,7 @@ extension PocketIncomingHandlerExtension on PocketController {
       final sid = (payload['runtime_session_id'] ?? '').toString();
       if (target != null && md.isNotEmpty) {
         if (sid.isNotEmpty) target.runtimeSessionId = sid;
+        _markSessionOutgoingDelivered(target);
         _markPendingApprovalsResolved(target);
         ChatEntry? streamingEntry;
         for (int i = target.messages.length - 1; i >= 0; --i) {
@@ -291,6 +322,7 @@ extension PocketIncomingHandlerExtension on PocketController {
       if (target != null) {
         if (sid.isNotEmpty) target.runtimeSessionId = sid;
         _applySessionMetaFromPayload(target, payload);
+        _markSessionOutgoingDelivered(target);
         target.running = false;
         _markPendingApprovalsResolved(target);
         ChatEntry? streamingEntry;
@@ -390,6 +422,7 @@ extension PocketIncomingHandlerExtension on PocketController {
       final code = payload['exit_code'];
       final out = (payload['output'] ?? '').toString();
       if (target != null) {
+        _markSessionOutgoingDelivered(target);
         target.running = false;
         target.messages.add(ChatEntry(
           kind: MessageKind.cli,
@@ -579,6 +612,7 @@ extension PocketIncomingHandlerExtension on PocketController {
         }
       }
       if (target != null) {
+        _markSessionOutgoingDelivered(target);
         target.running = false;
         target.loadingHistory = false;
         target.messages.add(ChatEntry(kind: MessageKind.error, text: statusBanner));
@@ -659,6 +693,21 @@ extension PocketIncomingHandlerExtension on PocketController {
     String machineName = '',
     bool pruneMissing = false,
   ]) {
+    _mergeRemoteSessionsInternal(
+      raw,
+      machineUid: machineUid,
+      machineName: machineName,
+      pruneMissing: pruneMissing,
+    );
+  }
+
+  void _mergeRemoteSessionsInternal(
+    dynamic raw, {
+    String machineUid = '',
+    String machineName = '',
+    bool pruneMissing = false,
+    String pruneProjectPath = '',
+  }) {
     if (raw is! List) return;
     final existingByKey = <String, PocketSession>{};
     for (final s in sessions) {
@@ -730,12 +779,38 @@ extension PocketIncomingHandlerExtension on PocketController {
       sessions.add(created);
     }
 
+    final normPruneProj = ProjectFilterGroup.normalizePath(pruneProjectPath);
+    if (normPruneProj.isNotEmpty) {
+      _projectLoadedSessionKeys.addAll(seenKeys);
+    }
+
     // Prune sessions that were deleted/archived on this computer since last sync.
     if (pruneMissing && effUid.isNotEmpty) {
+      final activeProjKey = activeProjectFilterKey;
       sessions.removeWhere((s) {
         if (s.machineUid != effUid) return false;
         if (s.runtimeSessionId.isEmpty) return false;
         if (s.running) return false;
+        final key = '${s.machineUid}:${s.toolId}:${s.runtimeSessionId}';
+        if (seenKeys.contains(key)) return false;
+        // Preserve on-demand project sessions for the active project filter until
+        // the follow-up sessions.list.ack prunes that project authoritatively.
+        if (activeProjKey != ProjectFilterGroup.allKey &&
+            s.projectGroupKey == activeProjKey &&
+            _projectLoadedSessionKeys.contains(key)) {
+          return false;
+        }
+        return true;
+      });
+      if (activeSession != null && !sessions.contains(activeSession)) {
+        activeSession = null;
+      }
+    } else if (normPruneProj.isNotEmpty && effUid.isNotEmpty) {
+      sessions.removeWhere((s) {
+        if (s.machineUid != effUid) return false;
+        if (s.runtimeSessionId.isEmpty) return false;
+        if (s.running) return false;
+        if (s.normalizedProjectPath != normPruneProj) return false;
         final key = '${s.machineUid}:${s.toolId}:${s.runtimeSessionId}';
         return !seenKeys.contains(key);
       });

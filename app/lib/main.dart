@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
@@ -32,6 +33,7 @@ part 'presentation/widgets/workspace_pickers.dart';
 part 'presentation/pages/sessions_tab.dart';
 part 'presentation/widgets/session_card.dart';
 part 'presentation/pages/session_detail_page.dart';
+part 'presentation/pages/session_detail_header.dart';
 part 'presentation/pages/session_detail_voice.dart';
 part 'presentation/pages/session_detail_messages.dart';
 part 'presentation/widgets/composer_media_widgets.dart';

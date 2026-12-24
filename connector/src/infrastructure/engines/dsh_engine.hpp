@@ -11,6 +11,8 @@ class DshEngine final : public IAgentEngine {
  public:
   std::string Id() const override { return "dsh"; }
   std::string DisplayName() const override { return "DSH"; }
+  bool SupportsInteractivePrompts() const override { return true; }
+  bool SupportsRemoteApproval() const override { return true; }
 
   ToolCheckResult Check() override;
   bool IsDesktopAppRunning() override;
@@ -34,6 +36,13 @@ class DshEngine final : public IAgentEngine {
                            const ToolProgressFn& on_progress,
                            const SessionOptions& options = {}) override;
   ActionResult DeleteSession(const std::string& session_id) override;
+
+  bool IsSessionRunning(const std::string& session_id) override;
+  PendingInteraction DetectPendingApproval(const std::string& session_id) override;
+  ActionResult SubmitApprovalDecision(const std::string& session_id,
+                                      const std::string& approval_id,
+                                      const std::string& decision,
+                                      const std::string& reason) override;
 };
 
 }  // namespace agent_pocket

@@ -544,6 +544,76 @@ std::vector<ProjectSummary> CursorEngine::ListProjects() {
   return out;
 }
 
+std::vector<SessionSummary> CursorEngine::ListSessionsForProject(const std::string& project_path,
+                                                                 int limit) {
+  std::string target = StripTrailingSlash(Trim(project_path));
+  if (target.empty() || limit <= 0) return {};
+
+  struct Row {
+    int64_t upd_ms = 0;
+    std::string sort_iso;
+    SessionSummary summary;
+  };
+  std::map<std::string, Row> by_sid;
+
+  std::string sock = FindGrokDaemonSocket();
+  if (!sock.empty()) {
+    for (auto& s : ListGrokDaemonSessions(sock, 200)) {
+      if (StripTrailingSlash(s.project_path) != target) continue;
+      std::string sid = s.session_id;
+      std::string iso = s.updated_at;
+      by_sid[sid] = Row{0, std::move(iso), std::move(s)};
+    }
+  }
+
+  std::error_code ec;
+  fs::path sess_dir = fs::path(HomeDir()) / ".grok" / "agent-host-daemon" / "sessions";
+  if (fs::is_directory(sess_dir, ec)) {
+    for (const auto& entry : fs::directory_iterator(sess_dir, ec)) {
+      nlohmann::json m;
+      if (!LoadJsonFile((entry.path() / "meta.json").string(), &m) || !m.is_object()) continue;
+      if (JsonBool(m, "isArchived")) continue;
+      std::string cwd;
+      if (m.contains("workspacePaths") && m["workspacePaths"].is_array() &&
+          !m["workspacePaths"].empty() && m["workspacePaths"][0].is_string()) {
+        cwd = StripTrailingSlash(m["workspacePaths"][0].get<std::string>());
+      }
+      if (cwd != target) continue;
+      std::string dir_sid = entry.path().filename().string();
+      std::string real_sid = JsonString(m, "sessionId", dir_sid);
+      if (real_sid.empty()) real_sid = dir_sid;
+      int64_t upd_ms = JsonInt64(m, "updatedAtMs", JsonInt64(m, "createdAtMs", 0));
+      auto it = by_sid.find(real_sid);
+      if (it != by_sid.end()) {
+        it->second.upd_ms = upd_ms;
+        continue;
+      }
+      std::string title = SanitizeInlineText(JsonString(m, "title"));
+      SessionSummary ss;
+      ss.tool_id = Id();
+      ss.session_id = real_sid;
+      ss.title = title.empty() ? real_sid : title;
+      ss.project_path = target;
+      ss.updated_at = FormatEpochIsoUtc(static_cast<double>(upd_ms));
+      ss.status = "grok_desktop";
+      by_sid[real_sid] = Row{upd_ms, ss.updated_at, std::move(ss)};
+    }
+  }
+
+  std::vector<Row> rows;
+  rows.reserve(by_sid.size());
+  for (auto& [_, row] : by_sid) rows.push_back(std::move(row));
+  std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
+    if (a.upd_ms != b.upd_ms && a.upd_ms > 0 && b.upd_ms > 0) return a.upd_ms > b.upd_ms;
+    return a.sort_iso > b.sort_iso;
+  });
+  std::vector<SessionSummary> out;
+  for (size_t i = 0; i < rows.size() && static_cast<int>(i) < limit; ++i) {
+    out.push_back(std::move(rows[i].summary));
+  }
+  return out;
+}
+
 std::vector<SessionSummary> CursorEngine::ListSessions(int limit) {
   std::string sock = FindGrokDaemonSocket();
   if (!sock.empty()) {

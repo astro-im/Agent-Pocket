@@ -111,6 +111,26 @@ std::string BuildFsReadPayload(const std::string& req_id,
 
 bool ConnectorDispatcher::HandleSessionCommand(const std::string& kind,
                                                const IncomingCustomEvent& ev) {
+  if (kind == "sessions.list") {
+    std::string req_id = ExtractJsonStringField(ev.custom_data, "req_id");
+    if (req_id.empty()) req_id = ExtractJsonStringField(ev.custom_data, "id");
+    std::string project_path = ExtractJsonStringField(ev.custom_data, "project_path");
+    std::string tool = ExtractJsonStringField(ev.custom_data, "tool");
+    if (tool.empty()) tool = "all";
+    auto projects = ListToolProjects("all");
+    std::string sessions_json =
+        project_path.empty()
+            ? BuildSessionsJson(projects)
+            : BuildProjectSessionsJson(projects, project_path, tool);
+    SendReply(owner_user_id_, "sessions.list.ack",
+              "{\"req_id\":\"" + JsonEscape(req_id) +
+                  "\",\"project_path\":\"" + JsonEscape(project_path) +
+                  "\",\"tool\":\"" + JsonEscape(tool) +
+                  "\",\"sessions\":" + sessions_json + "}",
+              true, false);
+    return true;
+  }
+
   if (kind == "session.read") {
     std::string client_sid = ExtractJsonStringField(ev.custom_data, "session_id");
     std::string tool = ExtractJsonStringField(ev.custom_data, "tool");

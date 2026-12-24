@@ -115,53 +115,26 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
       if (tool == "antigravity" || (tool == "dsh" && res.mode == "desktop_live")) {
         std::string last_text;
         std::string last_question_sig;
-        std::string last_approval_sig;
+        TurnApprovalPollState approval_state;
         int stable_ticks = 0;
-        int approval_wait_ticks = 0;
+        auto remember_a = [this](const std::string& t, const std::string& r, const std::string& c,
+                                 const std::string& d) { RememberPendingApproval(t, r, c, d); };
+        auto consume_a = [this](const std::string& t, const std::string& r, std::string* oc,
+                                std::string* od) { return ConsumeClearedApproval(t, r, oc, od); };
         for (int tick = 0; tick < 80; ++tick) {
           std::this_thread::sleep_for(std::chrono::milliseconds(1500));
 
-          bool still_running = false;
-          if (tool == "antigravity") {
-            MarkPhoneActivity("antigravity", res.session_id);
-            still_running = IsAntigravityConversationRunning(res.session_id);
-          }
+          MarkPhoneActivity(tool, res.session_id);
+          bool still_running = IsToolSessionRunning(tool, res.session_id);
 
-          auto pending_a = DetectPendingToolApproval(tool, res.session_id);
-          if (pending_a.found) {
-            RememberPendingApproval(tool, res.session_id, client_sid, pending_a.data_json);
-            if (pending_a.data_json != last_approval_sig) {
-              last_approval_sig = pending_a.data_json;
-              emit("approval.request",
-                   "{\"session_id\":\"" + JsonEscape(client_sid) +
-                       "\",\"tool\":\"" + JsonEscape(tool) +
-                       "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
-                       "\",\"can_reply_remotely\":" +
-                       (pending_a.can_reply_remotely ? "true" : "false") +
-                       ",\"data\":" + pending_a.data_json + "}",
-                   true, true);
-            }
+          if (PollTurnApprovalStep(tool, res.session_id, client_sid, still_running, &approval_state,
+                                   remember_a, consume_a, emit)) {
             stable_ticks = 0;
-            if (approval_wait_ticks < 120) {
-              ++approval_wait_ticks;
+            if (approval_state.wait_ticks < 120) {
+              ++approval_state.wait_ticks;
               --tick;
             }
             continue;
-          }
-          last_approval_sig.clear();
-          {
-            std::string prev_csid, prev_a;
-            if (ConsumeClearedApproval(tool, res.session_id, &prev_csid, &prev_a)) {
-              emit("approval.resolved",
-                   "{\"session_id\":\"" + JsonEscape(client_sid) +
-                       "\",\"tool\":\"" + JsonEscape(tool) +
-                       "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
-                       "\",\"approval_id\":\"" +
-                       JsonEscape(ExtractJsonStringField(prev_a, "approval_id")) +
-                       "\",\"decision\":\"handled_on_desktop\",\"running\":" +
-                       (still_running ? "true" : "false") + "}",
-                   true, false);
-            }
           }
 
           auto pending_q = DetectPendingToolQuestion(tool, res.session_id);
@@ -222,8 +195,9 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
             if (!still_running && !last_text.empty()) break;
             if (!still_running && tick >= 2) break;
           } else {
-            // DSH desktop bridge: finish once assistant text stabilizes for ~3s
-            if (!last_text.empty() && stable_ticks >= 2) break;
+            // DSH desktop bridge: finish once idle with reply, or text stable while idle
+            if (!still_running && !last_text.empty() && stable_ticks >= 1) break;
+            if (!still_running && tick >= 4 && !last_text.empty()) break;
           }
         }
 
@@ -377,47 +351,24 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
         std::string last_question_sig =
             (res.session_id == sid) ? prev_question_sig : std::string();
         bool emitted_new_question = false;
-        std::string last_approval_sig;
-        int approval_wait_ticks = 0;
+        TurnApprovalPollState approval_state;
         bool is_in_session = (res.mode == "hook_live_question" || res.mode == "sidecar_live");
+        auto remember_a = [this](const std::string& t, const std::string& r, const std::string& c,
+                                 const std::string& d) { RememberPendingApproval(t, r, c, d); };
+        auto consume_a = [this](const std::string& t, const std::string& r, std::string* oc,
+                                std::string* od) { return ConsumeClearedApproval(t, r, oc, od); };
         for (int tick = 0; tick < 80; ++tick) {
           std::this_thread::sleep_for(std::chrono::milliseconds(1500));
           MarkPhoneActivity("antigravity", res.session_id);
           bool still_running = IsAntigravityConversationRunning(res.session_id);
 
-          auto pending_a = DetectPendingToolApproval("antigravity", res.session_id);
-          if (pending_a.found) {
-            RememberPendingApproval("antigravity", res.session_id, client_sid, pending_a.data_json);
-            if (pending_a.data_json != last_approval_sig) {
-              last_approval_sig = pending_a.data_json;
-              emit("approval.request",
-                   "{\"session_id\":\"" + JsonEscape(client_sid) +
-                       "\",\"tool\":\"antigravity\",\"runtime_session_id\":\"" +
-                       JsonEscape(res.session_id) +
-                       "\",\"can_reply_remotely\":" +
-                       (pending_a.can_reply_remotely ? "true" : "false") +
-                       ",\"data\":" + pending_a.data_json + "}",
-                   true, true);
-            }
-            if (approval_wait_ticks < 120) {
-              ++approval_wait_ticks;
+          if (PollTurnApprovalStep("antigravity", res.session_id, client_sid, still_running,
+                                   &approval_state, remember_a, consume_a, emit)) {
+            if (approval_state.wait_ticks < 120) {
+              ++approval_state.wait_ticks;
               --tick;
             }
             continue;
-          }
-          last_approval_sig.clear();
-          {
-            std::string prev_csid, prev_a;
-            if (ConsumeClearedApproval("antigravity", res.session_id, &prev_csid, &prev_a)) {
-              emit("approval.resolved",
-                   "{\"session_id\":\"" + JsonEscape(client_sid) +
-                       "\",\"tool\":\"antigravity\",\"runtime_session_id\":\"" +
-                       JsonEscape(res.session_id) + "\",\"approval_id\":\"" +
-                       JsonEscape(ExtractJsonStringField(prev_a, "approval_id")) +
-                       "\",\"decision\":\"handled_on_desktop\",\"running\":" +
-                       (still_running ? "true" : "false") + "}",
-                   true, false);
-            }
           }
 
           auto pending_q = DetectPendingToolQuestion("antigravity", res.session_id);
@@ -493,8 +444,26 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
       if (tool == "dsh" && res.mode == "desktop_live") {
         std::string last_text;
         int stable_ticks = 0;
+        TurnApprovalPollState approval_state;
+        auto remember_a = [this](const std::string& t, const std::string& r, const std::string& c,
+                                 const std::string& d) { RememberPendingApproval(t, r, c, d); };
+        auto consume_a = [this](const std::string& t, const std::string& r, std::string* oc,
+                                std::string* od) { return ConsumeClearedApproval(t, r, oc, od); };
         for (int tick = 0; tick < 80; ++tick) {
           std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+          MarkPhoneActivity("dsh", res.session_id);
+          bool still_running = IsToolSessionRunning("dsh", res.session_id);
+
+          if (PollTurnApprovalStep("dsh", res.session_id, client_sid, still_running,
+                                   &approval_state, remember_a, consume_a, emit)) {
+            stable_ticks = 0;
+            if (approval_state.wait_ticks < 120) {
+              ++approval_state.wait_ticks;
+              --tick;
+            }
+            continue;
+          }
+
           auto msgs = ReadToolSession("dsh", res.session_id, 10000);
           std::string latest;
           size_t cur_assistant_count = 0;
@@ -511,6 +480,7 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
             if (latest != last_text) {
               last_text = latest;
               stable_ticks = 0;
+              if (!still_running) break;
               emit("stream.delta",
                    "{\"session_id\":\"" + JsonEscape(client_sid) +
                        "\",\"tool\":\"dsh\",\"runtime_session_id\":\"" +
@@ -519,8 +489,10 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
                    false, false);
             } else {
               ++stable_ticks;
-              if (stable_ticks >= 2) break;
+              if (!still_running && stable_ticks >= 1) break;
             }
+          } else if (!still_running && tick >= 4) {
+            break;
           }
         }
         emit("stream.final",

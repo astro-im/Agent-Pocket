@@ -184,6 +184,256 @@ async function handlePrompt(ctx, req, res, signal) {
   })
 }
 
+const CORDIS_ORIGINAL = Symbol.for('cordis.original')
+
+function unwrapService(svc) {
+  if (!svc || typeof svc !== 'object') return null
+  return svc[CORDIS_ORIGINAL] || svc
+}
+
+function getTypertGateway(ctx) {
+  const gw = typeof ctx?.get === 'function' ? ctx.get('typertGateway') : ctx?.typertGateway
+  return unwrapService(gw)
+}
+
+function getAgentById(ctx, sessionId) {
+  if (!sessionId) return null
+  const agents = typeof ctx?.get === 'function' ? ctx.get('agents') : ctx?.agents
+  const raw = unwrapService(agents)
+  if (raw && typeof raw.get === 'function') {
+    try {
+      return raw.get(sessionId) || null
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+function resolveDisplayReason(req) {
+  const dr = req?.displayReason
+  if (dr && typeof dr === 'object') {
+    const localized = dr.zh || dr['zh-CN'] || dr['zh-Hans'] || dr.en
+    if (typeof localized === 'string' && localized.trim()) return localized.trim()
+  }
+  return typeof req?.reason === 'string' ? req.reason.trim() : ''
+}
+
+function parseToolCallArgs(rawArgs) {
+  if (!rawArgs) return null
+  if (typeof rawArgs === 'object') return rawArgs
+  if (typeof rawArgs !== 'string') return null
+  try {
+    const parsed = JSON.parse(rawArgs)
+    return parsed && typeof parsed === 'object' ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function extractCommandFromArgs(toolName, args) {
+  if (!args || typeof args !== 'object') return ''
+  const candidates =
+    toolName === 'terminal_send'
+      ? [args.text, args.input, args.command]
+      : [args.command, args.cmd, args.script, args.path, args.file_path, args.target_file, args.url]
+  for (const val of candidates) {
+    if (typeof val === 'string' && val.trim()) return val.trim()
+  }
+  return ''
+}
+
+function findToolCallInSession(agent, callId, fallbackToolName) {
+  const out = { command: '', cwd: '', description: '', sandboxPermissions: '', detail: '' }
+  const session = agent?.session
+  if (!session) return out
+  if (typeof session.header?.cwd === 'string') out.cwd = session.header.cwd
+  if (!callId) return out
+
+  const total = typeof session.seq === 'number' ? session.seq : 0
+  const floor = Math.max(0, total - 120)
+  for (let i = total - 1; i >= floor; i--) {
+    let ev = null
+    try {
+      ev = typeof session.eventAt === 'function' ? session.eventAt(i) : null
+    } catch {
+      break
+    }
+    if (!ev || !ev.data) continue
+
+    let rawArgs = null
+    let matchedName = fallbackToolName || ''
+    if (ev.type === 'tool/call' && ev.data.callId === callId) {
+      rawArgs = ev.data.arguments
+      matchedName = ev.data.name || matchedName
+    } else if (ev.type === 'assistant/message' && Array.isArray(ev.data.message?.content)) {
+      const blk = ev.data.message.content.find(
+        (b) => b && b.type === 'tool-call' && b.id === callId,
+      )
+      if (blk) {
+        rawArgs = blk.arguments
+        matchedName = blk.name || matchedName
+      }
+    }
+    if (rawArgs === null) continue
+
+    const args = parseToolCallArgs(rawArgs)
+    if (args) {
+      out.command = extractCommandFromArgs(matchedName, args)
+      if (typeof args.cwd === 'string' && args.cwd.trim()) out.cwd = args.cwd.trim()
+      else if (typeof args.workingDirectory === 'string' && args.workingDirectory.trim()) {
+        out.cwd = args.workingDirectory.trim()
+      }
+      if (typeof args.description === 'string' && args.description.trim()) {
+        out.description = args.description.trim()
+      } else if (typeof args.justification === 'string' && args.justification.trim()) {
+        out.description = args.justification.trim()
+      }
+      if (typeof args.sandbox_permissions === 'string') {
+        out.sandboxPermissions = args.sandbox_permissions.trim()
+      }
+      out.detail = out.command || JSON.stringify(args).slice(0, 2000)
+    } else if (typeof rawArgs === 'string') {
+      out.detail = rawArgs.slice(0, 2000)
+    }
+    break
+  }
+  return out
+}
+
+function formatPendingApproval(ctx, pending) {
+  const frame = pending?.frame || {}
+  const src = pending?.source || {}
+  const req = src.request || frame.request || {}
+  const sessionId = String(frame.agentId || src.context?.agentId || '').trim()
+  const toolName = typeof req.toolName === 'string' ? req.toolName : ''
+  const callId = typeof req.callId === 'string' ? req.callId : ''
+  const agent = src.context?.subject || getAgentById(ctx, sessionId)
+  const callDetail = findToolCallInSession(agent, callId, toolName)
+  const displayReason = resolveDisplayReason(req)
+  const rawReason = typeof req.reason === 'string' ? req.reason.trim() : ''
+  return {
+    approvalId: String(pending.id || frame.eventId || ''),
+    sessionId,
+    toolName,
+    callId,
+    reason: rawReason,
+    displayReason: displayReason || rawReason,
+    command: callDetail.command,
+    cwd: callDetail.cwd,
+    description: callDetail.description,
+    sandboxPermissions: callDetail.sandboxPermissions,
+    detail: callDetail.detail || callDetail.command,
+    options: [
+      { id: 'allow_once', label: '允许一次' },
+      { id: 'deny', label: '拒绝' },
+    ],
+  }
+}
+
+function collectPendingFromGateway(ctx, filterSessionId) {
+  const gw = getTypertGateway(ctx)
+  if (!gw || !(gw.pendingRemoteEvents instanceof Map)) {
+    return { available: false, approvals: [], questions: [], approvalSessionIds: new Set() }
+  }
+  const approvals = []
+  const questions = []
+  const approvalSessionIds = new Set()
+  for (const pending of gw.pendingRemoteEvents.values()) {
+    const evName = pending?.frame?.event || pending?.source?.event || ''
+    const sid = String(pending?.frame?.agentId || pending?.source?.context?.agentId || '').trim()
+    if (evName === 'approval/request' && sid) {
+      approvalSessionIds.add(sid)
+    }
+    if (filterSessionId && sid !== filterSessionId) continue
+    if (evName === 'approval/request') {
+      approvals.push(formatPendingApproval(ctx, pending))
+    } else if (evName === 'user-questions/request') {
+      questions.push({
+        questionId: String(pending.id || pending?.frame?.eventId || ''),
+        sessionId: sid,
+        request: pending?.frame?.request || {},
+      })
+    }
+  }
+  return { available: true, approvals, questions, approvalSessionIds }
+}
+
+function mapDecisionToDshOutcome(decision) {
+  const d = String(decision || '').trim().toLowerCase()
+  if (d === 'allow_once' || d === 'allow_session' || d === 'allowed-once' || d === 'allow') {
+    return 'allowed-once'
+  }
+  if (d === 'cancelled' || d === 'cancel') return 'cancelled'
+  return 'rejected'
+}
+
+async function handleApprovalDecide(ctx, req, res) {
+  const body = await readJsonBody(req)
+  const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
+  const approvalId = typeof body.approvalId === 'string' ? body.approvalId.trim() : ''
+  const decision = typeof body.decision === 'string' ? body.decision.trim() : ''
+  if (!decision) {
+    return sendJson(res, 400, { ok: false, code: 'INVALID_DECISION', error: 'decision required' })
+  }
+  const gw = getTypertGateway(ctx)
+  if (!gw || !(gw.pendingRemoteEvents instanceof Map) || typeof gw.settleRemoteEvent !== 'function') {
+    return sendJson(res, 503, {
+      ok: false,
+      code: 'GATEWAY_UNAVAILABLE',
+      error: 'DSH 内部审批通道不可用，请在 DeepSeek Harness 桌面端手动处理',
+    })
+  }
+
+  let target = null
+  if (approvalId && gw.pendingRemoteEvents.has(approvalId)) {
+    const candidate = gw.pendingRemoteEvents.get(approvalId)
+    const candSid = String(candidate?.frame?.agentId || candidate?.source?.context?.agentId || '')
+    const candEv = candidate?.frame?.event || candidate?.source?.event || ''
+    if (candEv === 'approval/request' && (!sessionId || candSid === sessionId)) {
+      target = candidate
+    }
+  }
+  if (!target && sessionId && (!approvalId || approvalId.startsWith('dsh-file-'))) {
+    for (const pending of gw.pendingRemoteEvents.values()) {
+      const evName = pending?.frame?.event || pending?.source?.event || ''
+      const sid = String(pending?.frame?.agentId || pending?.source?.context?.agentId || '')
+      if (evName === 'approval/request' && sid === sessionId) {
+        target = pending
+        break
+      }
+    }
+  }
+  if (!target) {
+    return sendJson(res, 404, {
+      ok: false,
+      code: 'APPROVAL_NOT_FOUND',
+      error: '该待审批请求已失效或已在桌面端处理完成',
+    })
+  }
+
+  const outcome = mapDecisionToDshOutcome(decision)
+  const targetId = String(target.id || target?.frame?.eventId || approvalId)
+  const targetSid = String(target?.frame?.agentId || target?.source?.context?.agentId || sessionId)
+  gw.settleRemoteEvent(target, { kind: 'result', value: outcome })
+
+  if (decision === 'abort' && targetSid && typeof ctx.sessionController?.abort === 'function') {
+    try {
+      await ctx.sessionController.abort({ sessionId: targetSid })
+    } catch {
+      // ignore best-effort abort errors after rejection
+    }
+  }
+
+  return sendJson(res, 200, {
+    ok: true,
+    approvalId: targetId,
+    sessionId: targetSid,
+    outcome,
+    mode: 'desktop_live',
+  })
+}
+
 export function apply(ctx) {
   const token = crypto.randomBytes(24).toString('hex')
   const stateDir = path.join(os.homedir(), '.agent-pocket')
@@ -201,14 +451,35 @@ export function apply(ctx) {
 
     try {
       if (req.method === 'GET' && url.pathname === '/health') {
-        return sendJson(res, 200, { ok: true, pid: process.pid, profile: 'desktop' })
+        const gw = getTypertGateway(ctx)
+        return sendJson(res, 200, {
+          ok: true,
+          pid: process.pid,
+          profile: 'desktop',
+          supportsApproval: Boolean(gw?.pendingRemoteEvents instanceof Map),
+        })
       }
       if (req.method === 'GET' && url.pathname === '/sessions') {
         const list = await ctx.sessionController.list({}, ac.signal)
-        return sendJson(res, 200, { ok: true, items: list?.items || [] })
+        const pendingInfo = collectPendingFromGateway(ctx, '')
+        const items = (list?.items || []).map((it) =>
+          it && typeof it === 'object'
+            ? { ...it, hasPendingApproval: pendingInfo.approvalSessionIds.has(it.sessionId) }
+            : it,
+        )
+        return sendJson(res, 200, { ok: true, items })
       }
       if (req.method === 'GET' && url.pathname === '/pending') {
         const sid = url.searchParams.get('sessionId') || ''
+        const gwPending = collectPendingFromGateway(ctx, sid)
+        if (gwPending.available) {
+          return sendJson(res, 200, {
+            ok: true,
+            supportsApproval: true,
+            approvals: gwPending.approvals,
+            questions: gwPending.questions,
+          })
+        }
         let approvals = []
         let questions = []
         if (typeof ctx.sessionController.listPendingApprovals === 'function') {
@@ -219,7 +490,15 @@ export function apply(ctx) {
           const r = await ctx.sessionController.listPendingQuestions({ sessionId: sid }, ac.signal)
           questions = r?.items || r || []
         }
-        return sendJson(res, 200, { ok: true, approvals, questions })
+        return sendJson(res, 200, {
+          ok: true,
+          supportsApproval: false,
+          approvals,
+          questions,
+        })
+      }
+      if (req.method === 'POST' && url.pathname === '/approval/decide') {
+        return await handleApprovalDecide(ctx, req, res)
       }
       if (req.method === 'POST' && url.pathname === '/create') {
         return await handleCreate(ctx, req, res, ac.signal)

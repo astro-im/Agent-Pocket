@@ -290,12 +290,16 @@ extension PocketMediaActionsExtension on PocketController {
 
     try {
       await _sdk.sendCustom(toUid: targetNodeUid, envelope: envelope);
-      if (entry.status == 1) entry.status = 2;
+      if (entry.status == 1) {
+        entry.status = 2;
+        _armDeliveryAckTimer(sess, entry);
+      }
       activeMediaUpload = null;
       _scheduleSaveWorkspaceCache(immediate: true);
       _emitChange();
       return const MediaSendResult(ok: true, entryAdded: true);
     } catch (e) {
+      _cancelDeliveryAckTimer(entry.clientNonce);
       entry.status = 3;
       sess.running = false;
       activeMediaUpload = null;

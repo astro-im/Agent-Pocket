@@ -335,4 +335,75 @@ void main() {
 
     expect(scrollCtrl.offset, closeTo(offsetAfterDrag, 5.0));
   });
+
+  testWidgets('BUG-011: Phone frame-by-frame timedDrag toward history is never locked or yanked back', (
+    tester,
+  ) async {
+    final sdk = _KeyboardTestRelaySdk();
+    final ctrl = _buildController(sdk, tmpDir, messageCount: 30);
+    // Include Markdown code blocks and multi-line content like real sessions
+    final sess = ctrl.activeSession!;
+    for (int i = 0; i < sess.messages.length; i++) {
+      if (i.isOdd) {
+        sess.messages[i] = ChatEntry(
+          kind: MessageKind.assistant,
+          text: '### Reply #${i + 1}\n\n```dart\nfinal value = ${i + 1};\nprint(value);\n```\nExtra paragraph line for realistic height.',
+        );
+      }
+    }
+    addTearDown(ctrl.dispose);
+
+    await _openPhoneSessionDetail(tester, ctrl);
+
+    final scrollCtrl = _detailListController(tester);
+    final initialMax = scrollCtrl.position.maxScrollExtent;
+    expect(initialMax, greaterThan(800));
+    expect(scrollCtrl.offset, closeTo(initialMax, 2.0));
+
+    // Realistic slow multi-frame finger swipe down (scrolling UP toward older history)
+    await tester.timedDrag(
+      find.byType(ListView).last,
+      const Offset(0, 360),
+      const Duration(milliseconds: 400),
+    );
+    await tester.pumpAndSettle();
+
+    final afterFirstSwipe = scrollCtrl.offset;
+    expect(
+      scrollCtrl.position.maxScrollExtent - afterFirstSwipe,
+      greaterThan(200),
+      reason: 'Slow multi-frame swipe toward history must not be yanked back to bottom',
+    );
+
+    // Second swipe continues scrolling further into history without sticking
+    await tester.timedDrag(
+      find.byType(ListView).last,
+      const Offset(0, 360),
+      const Duration(milliseconds: 400),
+    );
+    await tester.pumpAndSettle();
+
+    expect(scrollCtrl.offset, lessThan(afterFirstSwipe - 150));
+
+    // While reading history, streaming updates on the latest message must not yank user back
+    final readingOffset = scrollCtrl.offset;
+    sess.messages.last.text += '\nStreamed chunk 1\nStreamed chunk 2\nStreamed chunk 3';
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    ctrl.notifyListeners();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    expect(scrollCtrl.offset, closeTo(readingOffset, 20.0));
+
+    // Return to bottom and verify BUG-009 keyboard auto-scroll still works
+    scrollCtrl.jumpTo(scrollCtrl.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(TextField));
+    await tester.pump();
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await tester.pump();
+    await tester.pump();
+
+    expect(scrollCtrl.offset, closeTo(scrollCtrl.position.maxScrollExtent, 2.0));
+  });
 }

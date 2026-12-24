@@ -521,7 +521,7 @@ std::vector<SessionSummary> WorkBuddyEngine::ListSessions(int limit) {
           std::string sid = Trim(SqliteReadOnlyDb::ColText(stmt, 0));
           if (sid.empty() || deleted_ids.count(sid) > 0) return;
           std::string title = SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 1));
-          std::string cwd = SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 2));
+          std::string cwd = StripTrailingSlash(SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 2)));
           int64_t upd_ms = SqliteReadOnlyDb::ColInt64(stmt, 3);
           std::string status = Trim(SqliteReadOnlyDb::ColText(stmt, 4));
           std::string model = SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 5));
@@ -563,7 +563,7 @@ std::vector<SessionSummary> WorkBuddyEngine::ListSessions(int limit) {
       std::string title = SanitizeInlineText(JsonString(meta, "title"));
       if (title.empty() && it != by_sid.end()) title = it->second.summary.title;
       if (title.empty()) title = sid;
-      std::string cwd = SanitizeInlineText(JsonString(meta, "cwd"));
+      std::string cwd = StripTrailingSlash(SanitizeInlineText(JsonString(meta, "cwd")));
       if (cwd.empty() && it != by_sid.end()) cwd = it->second.summary.project_path;
       SessionSummary ss;
       ss.tool_id = Id();

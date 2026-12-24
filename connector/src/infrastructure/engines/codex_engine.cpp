@@ -184,37 +184,116 @@ ActionResult CodexEngine::LaunchDesktopApp() {
       {"Codex", "ChatGPT"}, {"codex-desktop", "chatgpt"});
 }
 
+namespace {
+
+std::vector<SessionSummary> QueryCodexSqliteSessions(const std::string& tool_id,
+                                                     const std::string& project_filter,
+                                                     int limit) {
+  std::vector<SessionSummary> out;
+  if (limit <= 0) return out;
+  SqliteReadOnlyDb db;
+  if (!db.Open(HomeDir() + "/.codex/state_5.sqlite")) return out;
+
+  std::string norm_filter = StripTrailingSlash(Trim(project_filter));
+  std::string sql =
+      "SELECT id, COALESCE(NULLIF(TRIM(name), ''), title, ''), COALESCE(cwd, ''), "
+      "COALESCE(updated_at_ms, updated_at * 1000, 0), COALESCE(model, '') "
+      "FROM threads "
+      "WHERE archived = 0 "
+      "AND COALESCE(thread_source, '') NOT IN ('subagent', 'guardian_review') ";
+  std::vector<std::string> params;
+  if (!norm_filter.empty()) {
+    sql += "AND RTRIM(RTRIM(cwd, '/'), '\\') = ? ";
+    params.push_back(norm_filter);
+  }
+  sql += "ORDER BY COALESCE(updated_at_ms, updated_at * 1000, 0) DESC "
+         "LIMIT " + std::to_string(limit);
+
+  db.ForEachRow(sql, params, [&](sqlite3_stmt* stmt) {
+    std::string sid = Trim(SqliteReadOnlyDb::ColText(stmt, 0));
+    if (sid.empty()) return;
+    std::string title = SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 1));
+    if (title.size() > 120) title = JsonlMirrorStore::TruncateUtf8Safe(title, 120);
+    std::string cwd = StripTrailingSlash(SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 2)));
+    int64_t upd_ms = SqliteReadOnlyDb::ColInt64(stmt, 3);
+    std::string model = SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 4));
+    SessionSummary ss;
+    ss.tool_id = tool_id;
+    ss.session_id = sid;
+    ss.title = title.empty() ? sid : title;
+    ss.project_path = cwd;
+    ss.updated_at = FormatEpochIsoUtc(static_cast<double>(upd_ms));
+    ss.status = "indexed";
+    ss.model = model;
+    out.push_back(std::move(ss));
+  });
+  return out;
+}
+
+}  // namespace
+
 std::vector<ProjectSummary> CodexEngine::ListProjects() {
   std::vector<ProjectSummary> out;
+  std::set<std::string> seen_paths;
   nlohmann::json root;
-  if (!LoadJsonFile(HomeDir() + "/.codex/.codex-global-state.json", &root) ||
-      !root.is_object() || !root.contains("local-projects") ||
-      !root["local-projects"].is_object()) {
-    return out;
-  }
-  for (const auto& [pid, info] : root["local-projects"].items()) {
-    if (!info.is_object()) continue;
-    std::string wpath;
-    if (info.contains("rootPaths") && info["rootPaths"].is_array() &&
-        !info["rootPaths"].empty() && info["rootPaths"][0].is_string()) {
-      wpath = info["rootPaths"][0].get<std::string>();
+  if (LoadJsonFile(HomeDir() + "/.codex/.codex-global-state.json", &root) &&
+      root.is_object() && root.contains("local-projects") &&
+      root["local-projects"].is_object()) {
+    for (const auto& [pid, info] : root["local-projects"].items()) {
+      if (!info.is_object()) continue;
+      std::string wpath;
+      if (info.contains("rootPaths") && info["rootPaths"].is_array() &&
+          !info["rootPaths"].empty() && info["rootPaths"][0].is_string()) {
+        wpath = StripTrailingSlash(Trim(info["rootPaths"][0].get<std::string>()));
+      }
+      if (wpath.empty() || !seen_paths.insert(wpath).second) continue;
+      std::string wname = JsonString(info, "name");
+      if (wname.empty()) wname = BasenameOfPath(wpath);
+      if (wname.empty()) wname = pid.substr(0, 8);
+      ProjectSummary ps;
+      ps.tool_id = Id();
+      ps.id = pid;
+      ps.name = SanitizeInlineText(wname);
+      ps.path = SanitizeInlineText(wpath);
+      out.push_back(std::move(ps));
+      if (out.size() >= 100) return out;
     }
-    if (wpath.empty()) continue;
-    std::string wname = JsonString(info, "name");
-    if (wname.empty()) wname = BasenameOfPath(wpath);
-    if (wname.empty()) wname = pid.substr(0, 8);
-    ProjectSummary ps;
-    ps.tool_id = Id();
-    ps.id = pid;
-    ps.name = SanitizeInlineText(wname);
-    ps.path = SanitizeInlineText(wpath);
-    out.push_back(std::move(ps));
-    if (out.size() >= 100) break;
+  }
+  SqliteReadOnlyDb db;
+  std::error_code ec;
+  if (db.Open(HomeDir() + "/.codex/state_5.sqlite")) {
+    db.ForEachRow(
+        "SELECT cwd, MAX(COALESCE(updated_at_ms, updated_at * 1000, 0)) AS ts "
+        "FROM threads WHERE archived = 0 "
+        "AND COALESCE(thread_source, '') NOT IN ('subagent', 'guardian_review') "
+        "AND cwd != '' GROUP BY cwd ORDER BY ts DESC LIMIT 80",
+        {}, [&](sqlite3_stmt* stmt) {
+          if (out.size() >= 100) return;
+          std::string wp = StripTrailingSlash(Trim(SqliteReadOnlyDb::ColText(stmt, 0)));
+          if (wp.empty() || seen_paths.count(wp) > 0 || !fs::is_directory(fs::path(wp), ec)) return;
+          seen_paths.insert(wp);
+          ProjectSummary ps;
+          ps.tool_id = Id();
+          ps.id = wp;
+          ps.name = SanitizeInlineText(BasenameOfPath(wp));
+          ps.path = SanitizeInlineText(wp);
+          out.push_back(std::move(ps));
+        });
   }
   return out;
 }
 
+std::vector<SessionSummary> CodexEngine::ListSessionsForProject(const std::string& project_path,
+                                                                int limit) {
+  auto rows = QueryCodexSqliteSessions(Id(), project_path, limit);
+  if (!rows.empty()) return rows;
+  return IAgentEngine::ListSessionsForProject(project_path, limit);
+}
+
 std::vector<SessionSummary> CodexEngine::ListSessions(int limit) {
+  auto sqlite_rows = QueryCodexSqliteSessions(Id(), "", limit);
+  if (!sqlite_rows.empty()) return sqlite_rows;
+
   std::vector<SessionSummary> out;
   std::string idx_path = HomeDir() + "/.codex/session_index.jsonl";
   std::ifstream in(idx_path);
@@ -284,7 +363,7 @@ std::vector<SessionSummary> CodexEngine::ListSessions(int limit) {
           cwd = JsonString(meta["payload"], "cwd");
         }
         if (cwd.empty()) cwd = JsonString(meta, "cwd");
-        if (!cwd.empty()) cwd_map[matched] = cwd;
+        if (!cwd.empty()) cwd_map[matched] = StripTrailingSlash(cwd);
       }
       if (!model.empty()) model_map[matched] = std::move(model);
       need.erase(matched);
@@ -297,7 +376,7 @@ std::vector<SessionSummary> CodexEngine::ListSessions(int limit) {
     ss.session_id = rec.id;
     ss.title = SanitizeInlineText(rec.title.empty() ? rec.id : rec.title);
     auto it = cwd_map.find(rec.id);
-    ss.project_path = it != cwd_map.end() ? SanitizeInlineText(it->second) : "";
+    ss.project_path = it != cwd_map.end() ? StripTrailingSlash(SanitizeInlineText(it->second)) : "";
     ss.updated_at = SanitizeInlineText(rec.updated_at);
     ss.status = "indexed";
     auto mit = model_map.find(rec.id);

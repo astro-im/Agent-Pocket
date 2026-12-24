@@ -383,5 +383,196 @@ void main() {
       await ctrl.setMachineFilter('node_mac_home');
       expect(ctrl.toolsForSelectedContext.map((t) => t.id).toList(), ['antigravity', 'dsh']);
     });
+
+    test('BUG-012: selecting a project requests sessions.list, merges sessions.list.ack, and survives truncated node.sync', () async {
+      final futureExp = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600;
+      SharedPreferences.setMockInitialValues({
+        'phone_account': 'owner@example.com',
+        'phone_password': 'secret',
+        'phone_uid': 'u_owner',
+        'im_access_token': 'at_cached',
+        'im_refresh_token': 'rt_cached',
+        'im_token_expires_at': futureExp,
+        'im_allow_everyone_done_u_owner': true,
+        'paired_machines_u_owner': jsonEncode([
+          {'node_uid': 'node_mac', 'host_name': 'Mac Studio'},
+        ]),
+        'paired_node_uid_u_owner': 'node_mac',
+      });
+      final tmpDir = await Directory.systemTemp.createTemp('ap_bug012_test_');
+      addTearDown(() async {
+        if (await tmpDir.exists()) await tmpDir.delete(recursive: true);
+      });
+
+      final sdk = _DummyRelaySdk();
+      final ctrl = PocketController(
+        sdk: sdk,
+        docsDirProvider: () async => tmpDir,
+        clientSecretOverride: 'test-secret',
+      );
+      addTearDown(ctrl.dispose);
+      await ctrl.bootstrap();
+      ctrl.relayReady = true;
+
+      // Initial truncated node.sync has only 1 Astro antigravity session + 1 Agent-Pocket session.
+      sdk.emitIncoming('node_mac', {
+        'v': 1,
+        'kind': 'node.sync',
+        'payload': {
+          'host': 'Mac Studio',
+          'sessions': [
+            {
+              'tool_id': 'antigravity',
+              'runtime_session_id': 'agy_astro_1',
+              'title': '社群压力测试评估',
+              'project_name': 'Astro',
+              'project_path': '/Users/dylan/workspace/Astro',
+              'updated_at': '2026-12-24T04:58:33Z',
+              'status': 'RUN_STATE_IDLE',
+            },
+            {
+              'tool_id': 'antigravity',
+              'runtime_session_id': 'agy_ap_1',
+              'title': '需求bug记录',
+              'project_name': 'Agent-Pocket',
+              'project_path': '/Users/dylan/workspace/Agent-Pocket',
+              'updated_at': '2026-12-24T14:59:23Z',
+              'status': 'RUN_STATE_IDLE',
+            },
+          ],
+        },
+      });
+      await Future<void>.delayed(Duration.zero);
+
+      sdk.sent.clear();
+      ctrl.setProjectFilter('node_mac::/Users/dylan/workspace/Astro');
+      await Future<void>.delayed(Duration.zero);
+
+      // Should have sent on-demand sessions.list for /Users/dylan/workspace/Astro.
+      final listReq = sdk.sent.where((e) => e.envelope['kind'] == 'sessions.list').toList();
+      expect(listReq.length, 1);
+      expect(listReq.first.toUid, 'node_mac');
+      expect(listReq.first.envelope['project_path'], '/Users/dylan/workspace/Astro');
+
+      // Connector replies with full Astro sessions (including older ones not in node.sync).
+      sdk.emitIncoming('node_mac', {
+        'v': 1,
+        'kind': 'sessions.list.ack',
+        'payload': {
+          'project_path': '/Users/dylan/workspace/Astro',
+          'sessions': [
+            {
+              'tool_id': 'antigravity',
+              'runtime_session_id': 'agy_astro_1',
+              'title': '社群压力测试评估',
+              'project_name': 'Astro',
+              'project_path': '/Users/dylan/workspace/Astro',
+              'updated_at': '2026-12-24T04:58:33Z',
+              'status': 'RUN_STATE_IDLE',
+            },
+            {
+              'tool_id': 'antigravity',
+              'runtime_session_id': 'agy_astro_2',
+              'title': '单一社群产品',
+              'project_name': 'Astro',
+              'project_path': '/Users/dylan/workspace/Astro',
+              'updated_at': '2026-12-21T16:43:06Z',
+              'status': 'RUN_STATE_IDLE',
+            },
+            {
+              'tool_id': 'antigravity',
+              'runtime_session_id': 'agy_astro_3',
+              'title': 'Git Pull Code',
+              'project_name': 'Astro',
+              'project_path': '/Users/dylan/workspace/Astro',
+              'updated_at': '2026-12-20T09:48:36Z',
+              'status': 'RUN_STATE_IDLE',
+            },
+          ],
+        },
+      });
+      await Future<void>.delayed(Duration.zero);
+
+      expect(
+        ctrl.sessionsForSelectedContext.map((s) => s.runtimeSessionId).toSet(),
+        {'agy_astro_1', 'agy_astro_2', 'agy_astro_3'},
+      );
+      // Other projects' sessions must remain intact.
+      expect(ctrl.sessions.any((s) => s.runtimeSessionId == 'agy_ap_1'), isTrue);
+
+      // A subsequent truncated node.sync must NOT wipe out agy_astro_2/3 while Astro is active,
+      // and should trigger a fresh sessions.list refresh.
+      sdk.sent.clear();
+      sdk.emitIncoming('node_mac', {
+        'v': 1,
+        'kind': 'node.sync',
+        'payload': {
+          'host': 'Mac Studio',
+          'sessions': [
+            {
+              'tool_id': 'antigravity',
+              'runtime_session_id': 'agy_astro_1',
+              'title': '社群压力测试评估',
+              'project_name': 'Astro',
+              'project_path': '/Users/dylan/workspace/Astro',
+              'updated_at': '2026-12-24T04:58:33Z',
+              'status': 'RUN_STATE_IDLE',
+            },
+            {
+              'tool_id': 'antigravity',
+              'runtime_session_id': 'agy_ap_1',
+              'title': '需求bug记录',
+              'project_name': 'Agent-Pocket',
+              'project_path': '/Users/dylan/workspace/Agent-Pocket',
+              'updated_at': '2026-12-24T14:59:23Z',
+              'status': 'RUN_STATE_IDLE',
+            },
+          ],
+        },
+      });
+      await Future<void>.delayed(Duration.zero);
+
+      expect(
+        ctrl.sessionsForSelectedContext.map((s) => s.runtimeSessionId).toSet(),
+        {'agy_astro_1', 'agy_astro_2', 'agy_astro_3'},
+      );
+      expect(sdk.sent.any((e) => e.envelope['kind'] == 'sessions.list'), isTrue);
+
+      // Authoritative sessions.list.ack with agy_astro_3 deleted removes agy_astro_3 cleanly.
+      sdk.emitIncoming('node_mac', {
+        'v': 1,
+        'kind': 'sessions.list.ack',
+        'payload': {
+          'project_path': '/Users/dylan/workspace/Astro',
+          'sessions': [
+            {
+              'tool_id': 'antigravity',
+              'runtime_session_id': 'agy_astro_1',
+              'title': '社群压力测试评估',
+              'project_name': 'Astro',
+              'project_path': '/Users/dylan/workspace/Astro',
+              'updated_at': '2026-12-24T04:58:33Z',
+              'status': 'RUN_STATE_IDLE',
+            },
+            {
+              'tool_id': 'antigravity',
+              'runtime_session_id': 'agy_astro_2',
+              'title': '单一社群产品',
+              'project_name': 'Astro',
+              'project_path': '/Users/dylan/workspace/Astro',
+              'updated_at': '2026-12-21T16:43:06Z',
+              'status': 'RUN_STATE_IDLE',
+            },
+          ],
+        },
+      });
+      await Future<void>.delayed(Duration.zero);
+
+      expect(
+        ctrl.sessionsForSelectedContext.map((s) => s.runtimeSessionId).toSet(),
+        {'agy_astro_1', 'agy_astro_2'},
+      );
+      expect(ctrl.sessions.any((s) => s.runtimeSessionId == 'agy_ap_1'), isTrue);
+    });
   });
 }

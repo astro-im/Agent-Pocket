@@ -332,41 +332,38 @@ std::string UrlDecodePath(const std::string& in) {
   return out;
 }
 
-std::vector<ProjectSummary> AntigravityEngine::ListProjects() {
-  std::vector<ProjectSummary> out;
-  auto ep = ResolveEndpoint();
-  if (ep.ls_addr.empty() || ep.csrf.empty()) return out;
+namespace {
 
-  auto r = RunCommand(RpcCurl(ep, "ListConversations", "{\"pageSize\":100}", 4), "", 5000);
-  nlohmann::json resp;
-  if (r.exit_code != 0 || !ParseJsonText(r.stdout_text, &resp) || !resp.is_object() ||
-      !resp.contains("conversations") || !resp["conversations"].is_array()) {
-    return out;
-  }
-
+struct AntigravityProjectLookup {
   std::map<std::string, std::pair<std::string, std::string>> pid_info;
+  std::map<std::string, std::pair<std::string, std::string>> conv_info;
+};
+
+AntigravityProjectLookup LoadAntigravityProjectLookup() {
+  AntigravityProjectLookup lk;
   SqliteReadOnlyDb db;
   if (db.Open(HomeDir() + "/.gemini/antigravity/conversation_summaries.db")) {
     db.ForEachRow(
-        "SELECT project_id, workspace_uris FROM conversation_summaries "
-        "WHERE project_id != '' AND workspace_uris != '' AND workspace_uris != '[]' "
+        "SELECT conversation_id, project_id, workspace_uris FROM conversation_summaries "
+        "WHERE workspace_uris != '' AND workspace_uris != '[]' "
         "ORDER BY last_modified_time DESC",
         {}, [&](sqlite3_stmt* stmt) {
-          std::string pid = SqliteReadOnlyDb::ColText(stmt, 0);
-          if (pid.empty() || pid_info.count(pid) > 0) return;
+          std::string cid = SqliteReadOnlyDb::ColText(stmt, 0);
+          std::string pid = SqliteReadOnlyDb::ColText(stmt, 1);
           nlohmann::json uris;
-          if (!ParseJsonText(SqliteReadOnlyDb::ColText(stmt, 1), &uris) ||
+          if (!ParseJsonText(SqliteReadOnlyDb::ColText(stmt, 2), &uris) ||
               !uris.is_array() || uris.empty() || !uris[0].is_string()) {
             return;
           }
           std::string u = uris[0].get<std::string>();
           std::string p = u.rfind("file://", 0) == 0 ? UrlDecodePath(u.substr(7)) : u;
           p = StripTrailingSlash(p);
-          if (!p.empty()) pid_info[pid] = {BasenameOfPath(p), p};
+          if (p.empty()) return;
+          auto entry = std::make_pair(BasenameOfPath(p), p);
+          if (!pid.empty() && lk.pid_info.count(pid) == 0) lk.pid_info[pid] = entry;
+          if (!cid.empty() && lk.conv_info.count(cid) == 0) lk.conv_info[cid] = entry;
         });
   }
-
-  std::map<std::string, std::pair<std::string, std::string>> conv_to_proj;
   nlohmann::json cache;
   if (LoadJsonFile(HomeDir() + "/.gemini/antigravity/plugin_data/agy-powertools/db-events-cache.json",
                    &cache) &&
@@ -376,35 +373,110 @@ std::vector<ProjectSummary> AntigravityEngine::ListProjects() {
       for (const auto& ev : fobj["events"]) {
         if (!ev.is_object()) continue;
         std::string cid = JsonString(ev, "conversationId");
-        std::string ppath = JsonString(ev, "projectPath");
-        if (!cid.empty() && !ppath.empty()) {
-          conv_to_proj[cid] = {JsonString(ev, "projectName"), ppath};
+        std::string ppath = StripTrailingSlash(JsonString(ev, "projectPath"));
+        if (!cid.empty() && !ppath.empty() && lk.conv_info.count(cid) == 0) {
+          lk.conv_info[cid] = {JsonString(ev, "projectName"), ppath};
         }
       }
     }
   }
+  return lk;
+}
+
+std::vector<nlohmann::json> FetchAntigravityConversations(const AntigravityEndpoint& ep,
+                                                          int max_items,
+                                                          const std::string& project_id_filter = "") {
+  std::vector<nlohmann::json> out;
+  if (ep.ls_addr.empty() || ep.csrf.empty() || max_items <= 0) return out;
+  std::string page_token;
+  for (int page = 0; page < 5 && static_cast<int>(out.size()) < max_items; ++page) {
+    int page_size = std::min(100, max_items - static_cast<int>(out.size()));
+    nlohmann::json req = {{"pageSize", page_size}};
+    if (!project_id_filter.empty()) req["projectId"] = project_id_filter;
+    if (!page_token.empty()) req["pageToken"] = page_token;
+    auto r = RunCommand(RpcCurl(ep, "ListConversations", req.dump(), 4), "", 5000);
+    nlohmann::json resp;
+    if (r.exit_code != 0 || !ParseJsonText(r.stdout_text, &resp) || !resp.is_object() ||
+        !resp.contains("conversations") || !resp["conversations"].is_array()) {
+      break;
+    }
+    const auto& batch = resp["conversations"];
+    if (batch.empty()) break;
+    for (const auto& c : batch) {
+      if (c.is_object()) out.push_back(c);
+      if (static_cast<int>(out.size()) >= max_items) break;
+    }
+    page_token = JsonString(resp, "nextPageToken");
+    if (page_token.empty()) break;
+  }
+  return out;
+}
+
+SessionSummary AntigravityConvToSummary(const std::string& tool_id,
+                                        const nlohmann::json& c,
+                                        const AntigravityProjectLookup& lk) {
+  SessionSummary s;
+  s.tool_id = tool_id;
+  s.session_id = JsonString(c, "id");
+  if (c.contains("annotations") && c["annotations"].is_object()) {
+    s.title = SanitizeInlineText(JsonString(c["annotations"], "title"));
+  }
+  if (c.contains("state") && c["state"].is_object()) {
+    const auto& st = c["state"];
+    if (s.title.empty()) s.title = SanitizeInlineText(JsonString(st, "summary"));
+    s.status = JsonString(st, "runState");
+    s.updated_at = JsonString(st, "updateTime");
+  }
+  std::string pid = (c.contains("metadata") && c["metadata"].is_object())
+                        ? JsonString(c["metadata"], "projectId")
+                        : "";
+  if (pid == "outside-of-project") {
+    s.project_path = pid;
+  } else {
+    auto pit = lk.pid_info.find(pid);
+    auto cit = lk.conv_info.find(s.session_id);
+    if (pit != lk.pid_info.end() && !pit->second.second.empty()) {
+      s.project_path = pit->second.second;
+    } else if (cit != lk.conv_info.end() && !cit->second.second.empty()) {
+      s.project_path = cit->second.second;
+    } else {
+      s.project_path = pid;
+    }
+  }
+  return s;
+}
+
+}  // namespace
+
+std::vector<ProjectSummary> AntigravityEngine::ListProjects() {
+  std::vector<ProjectSummary> out;
+  auto ep = ResolveEndpoint();
+  if (ep.ls_addr.empty() || ep.csrf.empty()) return out;
+
+  auto convs = FetchAntigravityConversations(ep, 300);
+  if (convs.empty()) return out;
+  auto lk = LoadAntigravityProjectLookup();
 
   std::vector<std::string> pids_order;
   std::unordered_set<std::string> seen_pids;
-  for (const auto& c : resp["conversations"]) {
-    if (!c.is_object()) continue;
+  for (const auto& c : convs) {
     std::string pid = (c.contains("metadata") && c["metadata"].is_object())
                           ? JsonString(c["metadata"], "projectId")
                           : "";
     std::string cid = JsonString(c, "id");
     if (pid.empty() || pid == "outside-of-project") continue;
     if (seen_pids.insert(pid).second) pids_order.push_back(pid);
-    auto cit = conv_to_proj.find(cid);
-    if (cit != conv_to_proj.end() && pid_info.count(pid) == 0) {
-      pid_info[pid] = cit->second;
+    auto cit = lk.conv_info.find(cid);
+    if (cit != lk.conv_info.end() && lk.pid_info.count(pid) == 0) {
+      lk.pid_info[pid] = cit->second;
     }
   }
 
   for (const auto& pid : pids_order) {
-    auto it = pid_info.find(pid);
-    if (it == pid_info.end()) continue;
+    auto it = lk.pid_info.find(pid);
+    if (it == lk.pid_info.end()) continue;
     std::string name = it->second.first;
-    std::string path = it->second.second;
+    std::string path = StripTrailingSlash(it->second.second);
     if (name.empty()) name = BasenameOfPath(path);
     if (name.empty()) name = pid.substr(0, 8);
     ProjectSummary ps;
@@ -424,29 +496,58 @@ std::vector<SessionSummary> AntigravityEngine::ListSessions(int limit) {
   FlushPendingDeletes(ep);
   auto pending_vec = JsonlMirrorStore::ListPendingDeletes(Id());
   std::unordered_set<std::string> pending_set(pending_vec.begin(), pending_vec.end());
-  auto r = RunCommand(
-      RpcCurl(ep, "ListConversations", "{\"pageSize\": " + std::to_string(limit) + "}", 4),
-      "", 5000);
-  if (r.exit_code != 0) return out;
-  size_t pos = 0;
-  int added = 0;
-  while (added < limit && (pos = r.stdout_text.find("{\"id\":\"", pos)) != std::string::npos) {
-    size_t next = r.stdout_text.find("{\"id\":\"", pos + 7);
-    std::string chunk = (next == std::string::npos) ? r.stdout_text.substr(pos)
-                                                    : r.stdout_text.substr(pos, next - pos);
-    SessionSummary s;
-    s.tool_id = Id();
-    s.session_id = ExtractJsonStringField(chunk, "id");
-    s.title = ExtractJsonStringField(chunk, "title");
-    if (s.title.empty()) s.title = ExtractJsonStringField(chunk, "summary");
-    s.status = ExtractJsonStringField(chunk, "runState");
-    s.updated_at = ExtractJsonStringField(chunk, "updateTime");
-    s.project_path = ExtractJsonStringField(chunk, "projectId");
+
+  auto convs = FetchAntigravityConversations(ep, limit);
+  auto lk = LoadAntigravityProjectLookup();
+  for (const auto& c : convs) {
+    SessionSummary s = AntigravityConvToSummary(Id(), c, lk);
     if (!s.session_id.empty() && pending_set.find(s.session_id) == pending_set.end()) {
       out.push_back(std::move(s));
-      ++added;
+      if (static_cast<int>(out.size()) >= limit) break;
     }
-    pos += 7;
+  }
+  return out;
+}
+
+std::vector<SessionSummary> AntigravityEngine::ListSessionsForProject(
+    const std::string& project_path, int limit) {
+  std::vector<SessionSummary> out;
+  std::string target = StripTrailingSlash(Trim(project_path));
+  if (target.empty() || limit <= 0) return out;
+  auto ep = ResolveEndpoint();
+  if (ep.ls_addr.empty() || ep.csrf.empty()) return out;
+  FlushPendingDeletes(ep);
+  auto pending_vec = JsonlMirrorStore::ListPendingDeletes(Id());
+  std::unordered_set<std::string> pending_set(pending_vec.begin(), pending_vec.end());
+
+  auto lk = LoadAntigravityProjectLookup();
+  std::vector<std::string> matched_pids;
+  for (const auto& [pid, info] : lk.pid_info) {
+    if (StripTrailingSlash(info.second) == target) matched_pids.push_back(pid);
+  }
+  std::unordered_set<std::string> seen_sids;
+  if (!matched_pids.empty()) {
+    for (const auto& pid : matched_pids) {
+      for (const auto& c : FetchAntigravityConversations(ep, limit, pid)) {
+        SessionSummary s = AntigravityConvToSummary(Id(), c, lk);
+        if (s.session_id.empty() || pending_set.count(s.session_id) > 0 ||
+            !seen_sids.insert(s.session_id).second) {
+          continue;
+        }
+        s.project_path = target;
+        out.push_back(std::move(s));
+        if (static_cast<int>(out.size()) >= limit) return out;
+      }
+    }
+    return out;
+  }
+  for (const auto& c : FetchAntigravityConversations(ep, 300)) {
+    SessionSummary s = AntigravityConvToSummary(Id(), c, lk);
+    if (s.session_id.empty() || pending_set.count(s.session_id) > 0) continue;
+    if (StripTrailingSlash(s.project_path) == target) {
+      out.push_back(std::move(s));
+      if (static_cast<int>(out.size()) >= limit) break;
+    }
   }
   return out;
 }

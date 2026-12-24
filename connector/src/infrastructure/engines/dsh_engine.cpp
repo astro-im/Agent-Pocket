@@ -1,5 +1,6 @@
 #include "infrastructure/engines/dsh_engine.hpp"
 
+#include "infrastructure/engines/dsh_approval_helpers.hpp"
 #include "infrastructure/engines/dsh_session_helpers.hpp"
 #include "infrastructure/os/engine_helpers.hpp"
 #include "infrastructure/storage/json_sqlite_helpers.hpp"
@@ -495,6 +496,22 @@ ActionResult DshEngine::DeleteSession(const std::string& session_id) {
   ActionResult res = JsonlMirrorStore::SoftDelete(Id(), norm_sid);
   res.session_id = session_id;
   return res;
+}
+
+bool DshEngine::IsSessionRunning(const std::string& session_id) {
+  return IsDshSessionRunning(NormalizeDshSessionId(session_id));
+}
+
+PendingInteraction DshEngine::DetectPendingApproval(const std::string& session_id) {
+  return DetectDshPendingApproval(NormalizeDshSessionId(session_id), IsDesktopAppRunning());
+}
+
+ActionResult DshEngine::SubmitApprovalDecision(const std::string& session_id,
+                                               const std::string& approval_id,
+                                               const std::string& decision,
+                                               const std::string& reason) {
+  return SubmitDshApprovalDecision(NormalizeDshSessionId(session_id), approval_id, decision,
+                                   reason);
 }
 
 }  // namespace agent_pocket

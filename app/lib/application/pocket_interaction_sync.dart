@@ -323,4 +323,43 @@ extension PocketInteractionSyncExtension on PocketController {
 
     return false;
   }
+
+  Future<void> _fetchSessionsForActiveProject({String? onlyMachineUid}) async {
+    if (!isPaired || !relayReady) return;
+    final group = activeProjectFilterGroup;
+    if (group == null || group.isUnassigned || group.path.isEmpty) return;
+
+    final targets = <String>[];
+    if (onlyMachineUid != null && onlyMachineUid.isNotEmpty) {
+      if (group.machineUid.isEmpty || group.machineUid == onlyMachineUid) {
+        targets.add(onlyMachineUid);
+      }
+    } else if (group.machineUid.isNotEmpty) {
+      targets.add(group.machineUid);
+    } else if (selectedMachineFilter == 'all' && machines.length > 1) {
+      for (final m in machines) {
+        if (m.nodeUid.isNotEmpty) targets.add(m.nodeUid);
+      }
+    } else if (pairedNodeUid != null && pairedNodeUid!.isNotEmpty) {
+      targets.add(pairedNodeUid!);
+    }
+
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    for (final uid in targets) {
+      try {
+        await _sdk.sendCustom(
+          toUid: uid,
+          envelope: {
+            'v': 1,
+            'kind': 'sessions.list',
+            'id': 'slist_${uid}_$nowMs',
+            'req_id': 'slist_${uid}_$nowMs',
+            'project_path': group.path,
+            'tool': 'all',
+          },
+          needPersist: false,
+        );
+      } catch (_) {}
+    }
+  }
 }

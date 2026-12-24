@@ -117,6 +117,13 @@ extension PocketSessionActionsExtension on PocketController {
         .where((m) => m.nodeUid == targetNodeUid)
         .map((m) => m.displayName)
         .firstOrNull ?? (pairedHostName ?? targetNodeUid);
+    final envId = 'create_${DateTime.now().millisecondsSinceEpoch}';
+    final entry = ChatEntry(
+      kind: MessageKind.user,
+      text: prompt,
+      clientNonce: envId,
+      status: 1,
+    );
     final sess = PocketSession(
       localId: 's_${DateTime.now().millisecondsSinceEpoch}',
       machineUid: targetNodeUid,
@@ -126,7 +133,7 @@ extension PocketSessionActionsExtension on PocketController {
       cwd: cwd,
       title: prompt.length > 24 ? '${prompt.substring(0, 24)}...' : prompt,
       updatedAt: '刚刚',
-      messages: [ChatEntry(kind: MessageKind.user, text: prompt)],
+      messages: [entry],
       running: true,
       model: model,
       permissionMode: permissionMode,
@@ -136,21 +143,33 @@ extension PocketSessionActionsExtension on PocketController {
     _scheduleSaveWorkspaceCache(immediate: true);
     _emitChange();
 
-    await _sdk.sendCustom(
-      toUid: targetNodeUid,
-      envelope: {
-        'v': 1,
-        'kind': 'session.create',
-        'id': 'create_${DateTime.now().millisecondsSinceEpoch}',
-        'session_id': sess.localId,
-        'tool': toolId,
-        'project_id': projectId,
-        'cwd': cwd,
-        'prompt': prompt,
-        if (model.isNotEmpty) 'model': model,
-        if (permissionMode.isNotEmpty) 'permission_mode': permissionMode,
-      },
-    );
+    try {
+      await _sdk.sendCustom(
+        toUid: targetNodeUid,
+        envelope: {
+          'v': 1,
+          'kind': 'session.create',
+          'id': envId,
+          'session_id': sess.localId,
+          'tool': toolId,
+          'project_id': projectId,
+          'cwd': cwd,
+          'prompt': prompt,
+          if (model.isNotEmpty) 'model': model,
+          if (permissionMode.isNotEmpty) 'permission_mode': permissionMode,
+        },
+      );
+      if (entry.status == 1) {
+        entry.status = 2;
+        _armDeliveryAckTimer(sess, entry);
+      }
+    } catch (_) {
+      _cancelDeliveryAckTimer(entry.clientNonce);
+      entry.status = 3;
+      sess.running = false;
+    }
+    _scheduleSaveWorkspaceCache(immediate: true);
+    _emitChange();
     return sess;
   }
 
@@ -368,8 +387,12 @@ extension PocketSessionActionsExtension on PocketController {
             'cmd': cmd,
           },
         );
-        if (entry.status == 1) entry.status = 2;
+        if (entry.status == 1) {
+          entry.status = 2;
+          _armDeliveryAckTimer(sess, entry);
+        }
       } catch (_) {
+        _cancelDeliveryAckTimer(entry.clientNonce);
         entry.status = 3;
         sess.running = false;
       }
@@ -422,8 +445,12 @@ extension PocketSessionActionsExtension on PocketController {
           },
         );
       }
-      if (entry.status == 1) entry.status = 2;
+      if (entry.status == 1) {
+        entry.status = 2;
+        _armDeliveryAckTimer(sess, entry);
+      }
     } catch (_) {
+      _cancelDeliveryAckTimer(entry.clientNonce);
       entry.status = 3;
       sess.running = false;
     }
@@ -434,6 +461,7 @@ extension PocketSessionActionsExtension on PocketController {
   /// Cancels an in-flight outgoing message via `im_sdk_message_cancel_send`.
   void cancelSendingMessage(PocketSession sess, ChatEntry entry) {
     if (entry.status != 0 && entry.status != 1) return;
+    _cancelDeliveryAckTimer(entry.clientNonce);
     if (entry.clientNonce.isNotEmpty) {
       _sdk.cancelSend(entry.clientNonce);
     }
@@ -446,6 +474,7 @@ extension PocketSessionActionsExtension on PocketController {
   /// Resends a failed/cancelled outgoing message using IM SDK `resend` (or fallback re-send).
   Future<void> resendFailedMessage(PocketSession sess, ChatEntry entry) async {
     if (!isPaired || (entry.status != 3 && entry.status != 4)) return;
+    _cancelDeliveryAckTimer(entry.clientNonce);
     entry.status = 1;
     sess.running = true;
     _emitChange();
@@ -454,6 +483,7 @@ extension PocketSessionActionsExtension on PocketController {
       if (targetId.isNotEmpty) {
         await _sdk.resendMessage(targetId);
         entry.status = 2;
+        _armDeliveryAckTimer(sess, entry);
         _scheduleSaveWorkspaceCache(immediate: true);
         _emitChange();
         return;
@@ -490,7 +520,9 @@ extension PocketSessionActionsExtension on PocketController {
         },
       );
       entry.status = 2;
+      _armDeliveryAckTimer(sess, entry);
     } catch (_) {
+      _cancelDeliveryAckTimer(entry.clientNonce);
       entry.status = 3;
       sess.running = false;
     }

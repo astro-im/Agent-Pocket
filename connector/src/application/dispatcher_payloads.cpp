@@ -14,7 +14,7 @@
 namespace fs = std::filesystem;
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.10"
+#define AGENT_POCKET_VERSION "0.3.11"
 #endif
 #ifndef AGENT_POCKET_GIT_SHA
 #define AGENT_POCKET_GIT_SHA "dev"
@@ -57,7 +57,7 @@ std::string HostName() {
 }
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.10"
+#define AGENT_POCKET_VERSION "0.3.11"
 #endif
 #ifndef AGENT_POCKET_GIT_SHA
 #define AGENT_POCKET_GIT_SHA "dev"
@@ -221,18 +221,115 @@ std::string BuildProjectsJson(const std::vector<ProjectSummary>& projects) {
   return os.str();
 }
 
-std::string BuildSessionsJson(const std::vector<ProjectSummary>& projects) {
-  auto raw_sessions = ListToolSessions("all", 60);
+namespace {
 
-  // Interleave sessions across tools (round-robin) so every tool gets fair coverage
-  // even when we enforce a safe single-message payload budget for the IM relay.
+std::string NormalizeProjPath(std::string p) {
+  p = Trim(p);
+  while (p.size() > 1 && (p.back() == '/' || p.back() == '\\')) p.pop_back();
+  return p;
+}
+
+void ResolveSessionProjectInfo(const SessionSummary& s,
+                               const std::vector<ProjectSummary>& projects,
+                               std::string* proj_name_out,
+                               std::string* proj_path_out) {
+  std::string proj_name;
+  std::string norm_raw = NormalizeProjPath(s.project_path);
+  std::string proj_path = norm_raw;
+  bool matched = false;
+  // 1. Exact match by project id or normalized path within same tool
+  for (const auto& p : projects) {
+    std::string p_norm = NormalizeProjPath(p.path);
+    if (p.tool_id == s.tool_id && !norm_raw.empty() &&
+        (p.id == norm_raw || (!p_norm.empty() && p_norm == norm_raw))) {
+      proj_name = p.name;
+      if (!p_norm.empty()) proj_path = p_norm;
+      matched = true;
+      break;
+    }
+  }
+  // 2. Exact match by real filesystem path across any tool
+  if (!matched && !norm_raw.empty() &&
+      (norm_raw[0] == '/' || norm_raw.find('\\') != std::string::npos)) {
+    for (const auto& p : projects) {
+      std::string p_norm = NormalizeProjPath(p.path);
+      if (!p_norm.empty() && p_norm == norm_raw) {
+        proj_name = p.name;
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) {
+      std::string base = fs::path(norm_raw).filename().string();
+      proj_name = base.empty() ? norm_raw : base;
+      proj_path = norm_raw;
+      matched = true;
+    }
+  }
+  if (!matched) {
+    if (norm_raw == "outside-of-project") {
+      proj_name = "未归属项目";
+      proj_path.clear();
+    } else if (s.tool_id == "antigravity" && norm_raw.size() == 36 &&
+               norm_raw[8] == '-' && norm_raw[13] == '-') {
+      // Avoid leaking raw Antigravity projectId UUID when workspace URI is unavailable
+      proj_name.clear();
+      proj_path.clear();
+    } else {
+      proj_name = norm_raw;
+    }
+  }
+  *proj_name_out = std::move(proj_name);
+  *proj_path_out = std::move(proj_path);
+}
+
+std::vector<SessionSummary> InterleaveToolByProject(std::vector<SessionSummary> tool_sessions,
+                                                    const std::vector<ProjectSummary>& projects,
+                                                    size_t recent_head) {
+  if (tool_sessions.size() <= recent_head) return tool_sessions;
+  std::vector<SessionSummary> ordered;
+  ordered.reserve(tool_sessions.size());
+  for (size_t i = 0; i < recent_head; ++i) {
+    ordered.push_back(std::move(tool_sessions[i]));
+  }
+  std::map<std::string, std::vector<SessionSummary>> by_proj;
+  std::vector<std::string> proj_order;
+  for (size_t i = recent_head; i < tool_sessions.size(); ++i) {
+    std::string pname, ppath;
+    ResolveSessionProjectInfo(tool_sessions[i], projects, &pname, &ppath);
+    std::string key = !ppath.empty() ? ppath : (!pname.empty() ? ("name:" + pname) : "__unassigned__");
+    if (by_proj.find(key) == by_proj.end()) proj_order.push_back(key);
+    by_proj[key].push_back(std::move(tool_sessions[i]));
+  }
+  size_t round = 0;
+  while (true) {
+    bool pushed = false;
+    for (const auto& pk : proj_order) {
+      auto& vec = by_proj[pk];
+      if (round < vec.size()) {
+        ordered.push_back(std::move(vec[round]));
+        pushed = true;
+      }
+    }
+    if (!pushed) break;
+    ++round;
+  }
+  return ordered;
+}
+
+std::vector<SessionSummary> RoundRobinByTool(std::vector<SessionSummary> raw_sessions,
+                                             const std::vector<ProjectSummary>& projects,
+                                             bool balance_projects_per_tool) {
   std::map<std::string, std::vector<SessionSummary>> by_tool;
   std::vector<std::string> tool_order;
   for (auto& s : raw_sessions) {
-    if (by_tool.find(s.tool_id) == by_tool.end()) {
-      tool_order.push_back(s.tool_id);
-    }
+    if (by_tool.find(s.tool_id) == by_tool.end()) tool_order.push_back(s.tool_id);
     by_tool[s.tool_id].push_back(std::move(s));
+  }
+  if (balance_projects_per_tool) {
+    for (const auto& tid : tool_order) {
+      by_tool[tid] = InterleaveToolByProject(std::move(by_tool[tid]), projects, 8);
+    }
   }
   std::vector<SessionSummary> sessions;
   sessions.reserve(raw_sessions.size());
@@ -249,68 +346,29 @@ std::string BuildSessionsJson(const std::vector<ProjectSummary>& projects) {
     if (!pushed) break;
     ++round;
   }
+  return sessions;
+}
 
-  // Keep total sessions JSON safely under 48 KB so the full node.sync envelope fits cleanly.
-  constexpr size_t kMaxSessionsJsonBytes = 48 * 1024;
+std::string SerializeSessionsBounded(const std::vector<SessionSummary>& sessions,
+                                     const std::vector<ProjectSummary>& projects,
+                                     size_t max_bytes) {
   std::string out = "[";
   size_t emitted = 0;
-  for (size_t i = 0; i < sessions.size(); ++i) {
-    const auto& s = sessions[i];
+  for (const auto& s : sessions) {
     std::string proj_name;
-    std::string proj_path = s.project_path;
-    bool matched = false;
-    // 1. Exact match by project id or path within same tool
-    for (const auto& p : projects) {
-      if (p.tool_id == s.tool_id && !s.project_path.empty() &&
-          (p.id == s.project_path || p.path == s.project_path)) {
-        proj_name = p.name;
-        if (!p.path.empty()) proj_path = p.path;
-        matched = true;
-        break;
-      }
-    }
-    // 2. Exact match by real filesystem path across any tool
-    if (!matched && !s.project_path.empty() &&
-        (s.project_path[0] == '/' || s.project_path.find('\\') != std::string::npos)) {
-      for (const auto& p : projects) {
-        if (!p.path.empty() && p.path == s.project_path) {
-          proj_name = p.name;
-          matched = true;
-          break;
-        }
-      }
-      if (!matched) {
-        std::string trimmed = s.project_path;
-        while (trimmed.size() > 1 && (trimmed.back() == '/' || trimmed.back() == '\\')) {
-          trimmed.pop_back();
-        }
-        std::string base = fs::path(trimmed).filename().string();
-        proj_name = base.empty() ? trimmed : base;
-        proj_path = trimmed;
-        matched = true;
-      }
-    }
-    if (!matched) {
-      if (s.project_path == "outside-of-project") {
-        proj_name = "未归属项目";
-        proj_path.clear();
-      } else if (s.tool_id == "antigravity" && s.project_path.size() == 36 &&
-                 s.project_path[8] == '-' && s.project_path[13] == '-') {
-        // Avoid leaking raw Antigravity projectId UUID when workspace URI is unavailable
-        proj_name.clear();
-        proj_path.clear();
-      } else {
-        proj_name = s.project_path;
-      }
-    }
+    std::string proj_path;
+    ResolveSessionProjectInfo(s, projects, &proj_name, &proj_path);
     std::string custom_title = GetCustomSessionTitle(s.tool_id, s.session_id);
     std::string eff_title = custom_title.empty() ? s.title : custom_title;
     SessionOptions opts = GetToolSessionOptions(s.tool_id, s.session_id);
     std::string eff_model = (!opts.model.empty() && opts.model != "auto" && opts.model != "Auto")
                                 ? opts.model
                                 : (!s.model.empty() ? s.model : opts.model);
-    bool has_pending_a = (s.tool_id == "antigravity") &&
-                         DetectPendingToolApproval(s.tool_id, s.session_id).found;
+    bool can_check_approval =
+        ToolSupportsRemoteApproval(s.tool_id) &&
+        (s.status == "RUN_STATE_RUNNING" || s.tool_id == "antigravity" || s.tool_id == "dsh");
+    bool has_pending_a =
+        can_check_approval && DetectPendingToolApproval(s.tool_id, s.session_id).found;
     std::ostringstream item;
     if (emitted > 0) item << ",";
     item << "{\"tool_id\":\"" << JsonEscape(s.tool_id) << "\","
@@ -329,7 +387,7 @@ std::string BuildSessionsJson(const std::vector<ProjectSummary>& projects) {
     }
     item << "}";
     std::string chunk = item.str();
-    if (out.size() + chunk.size() + 1 > kMaxSessionsJsonBytes) {
+    if (out.size() + chunk.size() + 1 > max_bytes) {
       break;
     }
     out += chunk;
@@ -337,6 +395,25 @@ std::string BuildSessionsJson(const std::vector<ProjectSummary>& projects) {
   }
   out += "]";
   return out;
+}
+
+}  // namespace
+
+std::string BuildSessionsJson(const std::vector<ProjectSummary>& projects) {
+  constexpr size_t kMaxSessionsJsonBytes = 48 * 1024;
+  auto raw_sessions = ListToolSessions("all", 200);
+  auto sessions = RoundRobinByTool(std::move(raw_sessions), projects, true);
+  return SerializeSessionsBounded(sessions, projects, kMaxSessionsJsonBytes);
+}
+
+std::string BuildProjectSessionsJson(const std::vector<ProjectSummary>& projects,
+                                     const std::string& project_path,
+                                     const std::string& tool_filter) {
+  constexpr size_t kMaxSessionsJsonBytes = 48 * 1024;
+  std::string filter = tool_filter.empty() ? "all" : tool_filter;
+  auto raw_sessions = ListToolSessionsForProject(filter, project_path, 60);
+  auto sessions = RoundRobinByTool(std::move(raw_sessions), projects, false);
+  return SerializeSessionsBounded(sessions, projects, kMaxSessionsJsonBytes);
 }
 
 bool IsTemporarySessionTitle(const std::string& title) {

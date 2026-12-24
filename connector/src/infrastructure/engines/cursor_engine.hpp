@@ -26,6 +26,8 @@ class CursorEngine final : public IAgentEngine {
 
   std::vector<ProjectSummary> ListProjects() override;
   std::vector<SessionSummary> ListSessions(int limit) override;
+  std::vector<SessionSummary> ListSessionsForProject(const std::string& project_path,
+                                                     int limit) override;
   std::vector<SessionMessage> ReadSession(const std::string& session_id, int max_messages) override;
 
   ActionResult CreateSession(const std::string& cwd,

@@ -19,6 +19,9 @@ std::string BuildToolsJson();
 std::string BuildToolsSig(const std::vector<ToolCheckResult>& results);
 std::string BuildProjectsJson(const std::vector<ProjectSummary>& projects);
 std::string BuildSessionsJson(const std::vector<ProjectSummary>& projects);
+std::string BuildProjectSessionsJson(const std::vector<ProjectSummary>& projects,
+                                     const std::string& project_path,
+                                     const std::string& tool_filter = "all");
 bool IsTemporarySessionTitle(const std::string& title);
 
 }  // namespace agent_pocket::dispatcher_detail

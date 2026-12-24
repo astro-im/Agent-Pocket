@@ -505,15 +505,17 @@ std::vector<SessionSummary> QwenEngine::ListSessions(int limit) {
   if (!agents_db.empty() && adb.Open(agents_db)) {
     loaded_desktop = adb.ForEachRow(
         "SELECT c.id, COALESCE(NULLIF(TRIM(c.name),''), COALESCE(sc.name,'')), "
-        "COALESCE(c.worktree_path,''), COALESCE(c.updated_at, c.created_at, 0), "
-        "COALESCE(sc.model_level,'') "
-        "FROM chats c LEFT JOIN sub_chats sc ON sc.chat_id = c.id "
+        "COALESCE(NULLIF(TRIM(c.worktree_path),''), p.path, ''), "
+        "COALESCE(c.updated_at, c.created_at, 0), COALESCE(sc.model_level,'') "
+        "FROM chats c "
+        "LEFT JOIN sub_chats sc ON sc.chat_id = c.id "
+        "LEFT JOIN projects p ON p.id = c.project_id "
         "WHERE c.archived_at IS NULL AND c.deleted_at IS NULL",
         {}, [&](sqlite3_stmt* stmt) {
           std::string cid = Trim(SqliteReadOnlyDb::ColText(stmt, 0));
           if (cid.empty() || deleted_ids.count(cid) > 0 || by_sid.count(cid) > 0) return;
           std::string name = SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 1));
-          std::string cwd = SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 2));
+          std::string cwd = StripTrailingSlash(SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 2)));
           int64_t ms = NormalizeEpochMs(SqliteReadOnlyDb::ColDouble(stmt, 3));
           std::string model = SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 4));
           SessionSummary ss;
@@ -537,7 +539,7 @@ std::vector<SessionSummary> QwenEngine::ListSessions(int limit) {
           std::string sid = Trim(SqliteReadOnlyDb::ColText(stmt, 0));
           if (sid.empty() || deleted_ids.count(sid) > 0) return;
           std::string t = SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 1));
-          std::string cwd = SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 2));
+          std::string cwd = StripTrailingSlash(SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 2)));
           int64_t ms = NormalizeEpochMs(SqliteReadOnlyDb::ColDouble(stmt, 3));
           if (t.empty() || t.rfind("New session -", 0) == 0) {
             qdb.ForEachRow(
@@ -598,7 +600,7 @@ std::vector<SessionSummary> QwenEngine::ListSessions(int limit) {
       std::string title = (it != by_sid.end()) ? it->second.summary.title
                                                : SanitizeInlineText(JsonString(meta, "title", sid));
       if (title.empty()) title = sid;
-      std::string cwd = SanitizeInlineText(JsonString(meta, "cwd"));
+      std::string cwd = StripTrailingSlash(SanitizeInlineText(JsonString(meta, "cwd")));
       if (cwd.empty() && it != by_sid.end()) cwd = it->second.summary.project_path;
       SessionSummary ss;
       ss.tool_id = Id();

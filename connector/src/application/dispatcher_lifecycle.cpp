@@ -504,7 +504,9 @@ void ConnectorDispatcher::PollDesktopActivity() {
       continue;
     }
 
-    if (!was_pending && !updated_changed && !started_running && !finished_running) continue;
+    bool has_state_change = was_pending || updated_changed || started_running || finished_running;
+    bool check_live_approval = now_running && ToolSupportsRemoteApproval(s.tool_id);
+    if (!has_state_change && !check_live_approval) continue;
     watch_pending_new_.erase(k);
 
     std::string proj_name, proj_path;
@@ -516,44 +518,35 @@ void ConnectorDispatcher::PollDesktopActivity() {
 
     // 1. Check if a session paused on an approval request or user choice prompt
     if (ToolSupportsInteractivePrompts(s.tool_id)) {
+      auto emit_interaction = [&](const char* kind_name, const PendingInteraction& pi) {
+        SendReply(owner_user_id_, kind_name,
+                  "{\"session_id\":\"" + JsonEscape(client_sid) + "\",\"tool\":\"" +
+                      JsonEscape(s.tool_id) + "\",\"runtime_session_id\":\"" +
+                      JsonEscape(s.session_id) + "\",\"title\":\"" + JsonEscape(eff_title) +
+                      "\",\"project_name\":\"" + JsonEscape(proj_name) + "\",\"project_path\":\"" +
+                      JsonEscape(proj_path) + "\",\"can_reply_remotely\":" +
+                      (pi.can_reply_remotely ? "true" : "false") + ",\"data\":" + pi.data_json + "}",
+                  true, true);
+      };
       auto pending_a = DetectPendingToolApproval(s.tool_id, s.session_id);
       if (pending_a.found) {
-        if (RememberPendingApprovalLocked(s.tool_id, s.session_id, client_sid,
-                                          pending_a.data_json)) {
-          SendReply(owner_user_id_, "approval.request",
-                    "{\"session_id\":\"" + JsonEscape(client_sid) +
-                        "\",\"tool\":\"" + JsonEscape(s.tool_id) +
-                        "\",\"runtime_session_id\":\"" + JsonEscape(s.session_id) +
-                        "\",\"title\":\"" + JsonEscape(eff_title) +
-                        "\",\"project_name\":\"" + JsonEscape(proj_name) +
-                        "\",\"project_path\":\"" + JsonEscape(proj_path) +
-                        "\",\"can_reply_remotely\":" +
-                        (pending_a.can_reply_remotely ? "true" : "false") +
-                        ",\"data\":" + pending_a.data_json + "}",
-                    true, true);
+        if (RememberPendingApprovalLocked(s.tool_id, s.session_id, client_sid, pending_a.data_json)) {
+          emit_interaction("approval.request", pending_a);
         }
         continue;
       }
-
-      auto pending_q = DetectPendingToolQuestion(s.tool_id, s.session_id);
-      if (pending_q.found) {
-        if (RememberPendingQuestionLocked(s.tool_id, s.session_id, client_sid,
-                                          pending_q.data_json)) {
-          SendReply(owner_user_id_, "question.request",
-                    "{\"session_id\":\"" + JsonEscape(client_sid) +
-                        "\",\"tool\":\"" + JsonEscape(s.tool_id) +
-                        "\",\"runtime_session_id\":\"" + JsonEscape(s.session_id) +
-                        "\",\"title\":\"" + JsonEscape(eff_title) +
-                        "\",\"project_name\":\"" + JsonEscape(proj_name) +
-                        "\",\"project_path\":\"" + JsonEscape(proj_path) +
-                        "\",\"can_reply_remotely\":" +
-                        (pending_q.can_reply_remotely ? "true" : "false") +
-                        ",\"data\":" + pending_q.data_json + "}",
-                    true, true);
+      if (has_state_change) {
+        auto pending_q = DetectPendingToolQuestion(s.tool_id, s.session_id);
+        if (pending_q.found) {
+          if (RememberPendingQuestionLocked(s.tool_id, s.session_id, client_sid, pending_q.data_json)) {
+            emit_interaction("question.request", pending_q);
+          }
+          continue;
         }
-        continue;
       }
     }
+
+    if (!has_state_change) continue;
 
     // 2. Check for new assistant reply or desktop run-state transition
     auto msgs = ReadToolSession(s.tool_id, s.session_id, 4);

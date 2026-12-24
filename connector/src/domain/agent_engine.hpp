@@ -35,6 +35,8 @@ class IAgentEngine {
   // Discovery & read-only history.
   virtual std::vector<ProjectSummary> ListProjects() = 0;
   virtual std::vector<SessionSummary> ListSessions(int limit) = 0;
+  virtual std::vector<SessionSummary> ListSessionsForProject(const std::string& project_path,
+                                                             int limit);
   virtual std::vector<SessionMessage> ReadSession(const std::string& session_id,
                                                   int max_messages) = 0;
   virtual std::string DetectSessionModel(const std::string& /*session_id*/) { return ""; }

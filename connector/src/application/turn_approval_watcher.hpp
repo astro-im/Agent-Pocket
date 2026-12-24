@@ -115,4 +115,58 @@ class ScopedTurnApprovalWatcher {
   std::thread worker_;
 };
 
+struct TurnApprovalPollState {
+  std::string last_approval_sig;
+  int wait_ticks = 0;
+};
+
+// Polls one iteration of pending approval for an async desktop-live turn
+// (Antigravity / DSH). Emits `approval.request` on new requests and
+// `approval.resolved` once cleared on desktop. Returns true while blocked on
+// an approval so the caller pauses progress/timeout counters.
+inline bool PollTurnApprovalStep(
+    const std::string& tool_id,
+    const std::string& runtime_session_id,
+    const std::string& client_session_id,
+    bool still_running,
+    TurnApprovalPollState* state,
+    const ScopedTurnApprovalWatcher::RememberFn& remember,
+    const ScopedTurnApprovalWatcher::ConsumeClearedFn& consume_cleared,
+    const ScopedTurnApprovalWatcher::EmitFn& emit) {
+  auto pending_a = DetectPendingToolApproval(tool_id, runtime_session_id);
+  if (pending_a.found) {
+    if (remember) remember(tool_id, runtime_session_id, client_session_id, pending_a.data_json);
+    if (pending_a.data_json != state->last_approval_sig) {
+      state->last_approval_sig = pending_a.data_json;
+      if (emit) {
+        emit("approval.request",
+             "{\"session_id\":\"" + JsonEscape(client_session_id) +
+                 "\",\"tool\":\"" + JsonEscape(tool_id) +
+                 "\",\"runtime_session_id\":\"" + JsonEscape(runtime_session_id) +
+                 "\",\"can_reply_remotely\":" +
+                 (pending_a.can_reply_remotely ? "true" : "false") +
+                 ",\"data\":" + pending_a.data_json + "}",
+             true, true);
+      }
+    }
+    return true;
+  }
+  state->last_approval_sig.clear();
+  std::string prev_csid, prev_a;
+  if (consume_cleared &&
+      consume_cleared(tool_id, runtime_session_id, &prev_csid, &prev_a) &&
+      emit) {
+    emit("approval.resolved",
+         "{\"session_id\":\"" + JsonEscape(client_session_id) +
+             "\",\"tool\":\"" + JsonEscape(tool_id) +
+             "\",\"runtime_session_id\":\"" + JsonEscape(runtime_session_id) +
+             "\",\"approval_id\":\"" +
+             JsonEscape(ExtractJsonStringField(prev_a, "approval_id")) +
+             "\",\"decision\":\"handled_on_desktop\",\"running\":" +
+             (still_running ? "true" : "false") + "}",
+         true, false);
+  }
+  return false;
+}
+
 }  // namespace agent_pocket
