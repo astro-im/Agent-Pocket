@@ -62,6 +62,33 @@ class CodexModelResolver {
   static bool IsQueueSubcommandUnsupported(const std::string& stdout_text,
                                            const std::string& stderr_text);
 
+  // Detects `codex queue --resume` exiting 0 with a warning that no daemon could
+  // resume the thread (leaving the message stranded in queue_1.sqlite).
+  static bool IsQueueResumeUnavailable(const std::string& stdout_text,
+                                       const std::string& stderr_text);
+
+  // Detects `codex exec resume` failing because another live Codex server holds
+  // the thread writer lock (`thread-store conflict`).
+  static bool IsThreadStoreConflict(const std::string& stdout_text,
+                                    const std::string& stderr_text);
+
+  // Probes whether a shared local `codex app-server daemon` is actively listening
+  // on `<codex_dir>/app-server-control/app-server-control.sock`.
+  static bool IsLocalDaemonRunning(const std::string& codex_dir);
+
+  // Probes whether another process currently holds an exclusive writer lock on
+  // `<codex_dir>/thread-writer-locks/<session_id>.lock` (i.e. thread is loaded
+  // in Codex Desktop or a running app-server). Never creates the lock file.
+  static bool IsThreadWriterLocked(const std::string& codex_dir,
+                                   const std::string& session_id);
+
+  // Pure routing policy deciding whether `SendMessage` should prefer `codex queue`
+  // over direct `codex exec resume`.
+  static bool ShouldPreferDesktopQueue(bool daemon_running,
+                                       bool thread_locked,
+                                       const std::string& requested_model,
+                                       const std::string& permission_mode);
+
   // Runs `runner(model_flag)` with pre-flight account-model validation and automatic
   // fallback cascade on model_not_found / model_not_in_accessible_catalog errors.
   // Re-reads models_cache.json after an unsupported-model failure in case Codex refreshed it.

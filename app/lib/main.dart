@@ -44,6 +44,7 @@ part 'presentation/widgets/connection_status_banner.dart';
 part 'presentation/widgets/tool_setup_widgets.dart';
 part 'presentation/widgets/voice_hold_overlay.dart';
 part 'presentation/widgets/question_approval_sheets.dart';
+part 'presentation/widgets/question_wizard_card.dart';
 part 'presentation/widgets/app_update_widgets.dart';
 
 void main() {

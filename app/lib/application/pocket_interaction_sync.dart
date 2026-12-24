@@ -192,8 +192,12 @@ extension PocketInteractionSyncExtension on PocketController {
         target.needsAttention = true;
         final qs = dataObj['questions'];
         if (qs is List && qs.isNotEmpty) {
-          String firstQ = '';
-          bool addedAny = false;
+          final parsedItems = <({
+            String text,
+            List<String> options,
+            bool isMulti,
+            bool allowCustom,
+          })>[];
           for (final item in qs) {
             if (item is Map<String, dynamic>) {
               final qText = (item['question'] ??
@@ -201,7 +205,6 @@ extension PocketInteractionSyncExtension on PocketController {
                       item['header'] ??
                       '请选择一项')
                   .toString();
-              if (firstQ.isEmpty) firstQ = qText;
               final opts = <String>[];
               if (item['options'] is List) {
                 for (final o in (item['options'] as List)) {
@@ -221,30 +224,62 @@ extension PocketInteractionSyncExtension on PocketController {
               final isMulti =
                   item['is_multi_select'] == true || item['multi_select'] == true;
               final allowCustom = item['allow_custom'] != false;
+              parsedItems.add((
+                text: qText,
+                options: opts,
+                isMulti: isMulti,
+                allowCustom: allowCustom,
+              ));
+            }
+          }
+          if (parsedItems.isNotEmpty) {
+            final isBatch = parsedItems.length > 1;
+            String batchGroupId = '';
+            if (isBatch) {
+              for (final existing in target.messages) {
+                if (existing.kind == MessageKind.question &&
+                    existing.selectedOption == null &&
+                    existing.questionGroupId.isNotEmpty &&
+                    parsedItems.any((p) => p.text == existing.text)) {
+                  batchGroupId = existing.questionGroupId;
+                  break;
+                }
+              }
+              if (batchGroupId.isEmpty) {
+                batchGroupId =
+                    'qg_${DateTime.now().microsecondsSinceEpoch}_${parsedItems.length}';
+              }
+            }
+            bool addedAny = false;
+            for (final item in parsedItems) {
               final dup = target.messages.any(
                 (m) =>
                     m.kind == MessageKind.question &&
                     m.selectedOption == null &&
-                    m.text == qText,
+                    m.text == item.text,
               );
               if (!dup) {
                 addedAny = true;
                 target.messages.add(ChatEntry(
                   kind: MessageKind.question,
-                  text: qText,
-                  options: opts,
+                  text: item.text,
+                  options: item.options,
                   canReplyRemotely: canReply,
-                  isMultiSelect: isMulti,
-                  allowCustom: allowCustom,
+                  isMultiSelect: item.isMulti,
+                  allowCustom: item.allowCustom,
+                  questionGroupId: batchGroupId,
                 ));
               }
             }
+            if (addedAny) {
+              final firstQ = parsedItems.first.text;
+              final noticeText =
+                  isBatch ? '共 ${parsedItems.length} 题 · $firstQ' : firstQ;
+              _notifyNewReply(target, noticeText, isQuestion: true);
+            }
+            _scheduleSaveWorkspaceCache(immediate: true);
+            _emitChange();
           }
-          if (addedAny) {
-            _notifyNewReply(target, firstQ, isQuestion: true);
-          }
-          _scheduleSaveWorkspaceCache(immediate: true);
-          _emitChange();
         }
       }
       return true;

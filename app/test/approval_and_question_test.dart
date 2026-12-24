@@ -685,4 +685,79 @@ void main() {
     expect(sess.hasUnansweredQuestion, isFalse);
     expect(sess.running, isTrue);
   });
+
+  test('REQ-003: multi-question request shares questionGroupId and replyToQuestionGroup sends once', () async {
+    sdk.emitCustom(CustomMessageEvent(
+      messageId: 'msg_q_batch_1',
+      conversationId: 'c_node_mac_1',
+      senderUserId: 'node_mac_1',
+      targetId: 'u_owner',
+      serverSeq: 30,
+      isPersistent: true,
+      customData: jsonEncode({
+        'v': 1,
+        'kind': 'question.request',
+        'payload': {
+          'session_id': 'r_antigravity_conv_batch',
+          'tool': 'antigravity',
+          'runtime_session_id': 'conv_batch',
+          'title': '多题向导测试',
+          'can_reply_remotely': true,
+          'data': {
+            'questions': [
+              {
+                'question': '请选择构建目标',
+                'is_multi_select': false,
+                'options': ['仅 App', 'App + Connector'],
+              },
+              {
+                'question': '需要覆盖哪些平台',
+                'is_multi_select': true,
+                'options': ['iOS', 'Android', 'macOS'],
+              },
+              {
+                'question': '发布方式',
+                'is_multi_select': false,
+                'options': ['内测包', '正式版'],
+              },
+            ],
+          },
+        },
+      }),
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+
+    expect(ctrl.sessions.length, 1);
+    final sess = ctrl.sessions.first;
+    expect(sess.messages.length, 3);
+    final gid = sess.messages.first.questionGroupId;
+    expect(gid, isNotEmpty);
+    expect(sess.messages.every((m) => m.questionGroupId == gid), isTrue);
+
+    // JSON round-trip preserves questionGroupId
+    final restored = ChatEntry.fromJson(sess.messages.first.toJson());
+    expect(restored.questionGroupId, gid);
+
+    await ctrl.openSession(sess);
+    sdk.sentEnvelopes.clear();
+
+    await ctrl.replyToQuestionGroup(sess.messages.sublist(0, 3), const [
+      QuestionAnswerSubmission(answer: 'App + Connector', selectedOptions: ['App + Connector']),
+      QuestionAnswerSubmission(answer: 'iOS；Android', selectedOptions: ['iOS', 'Android']),
+      QuestionAnswerSubmission(answer: '先发给测试群', selectedOptions: ['先发给测试群']),
+    ]);
+
+    expect(sess.hasUnansweredQuestion, isFalse);
+    expect(sess.needsAttention, isFalse);
+    expect(sess.messages[0].selectedOption, 'App + Connector');
+    expect(sess.messages[1].selectedOptions, ['iOS', 'Android']);
+    expect(sess.messages[2].selectedOption, '先发给测试群');
+
+    final submits = sdk.sentEnvelopes.where((e) => e['kind'] == 'task.submit').toList();
+    expect(submits.length, 1);
+    final prompt = submits.first['prompt'].toString();
+    expect(prompt, contains('1. 请选择构建目标：App + Connector'));
+    expect(prompt, contains('2. 需要覆盖哪些平台：iOS；Android'));
+    expect(prompt, contains('3. 发布方式：先发给测试群'));
+  });
 }

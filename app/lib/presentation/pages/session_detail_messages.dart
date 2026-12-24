@@ -1,5 +1,64 @@
 part of '../../main.dart';
 
+/// 会话时间线渲染项：普通单条消息，或聚合后的多题提问组。
+class _SessionTimelineItem {
+  final ChatEntry? single;
+  final List<ChatEntry>? questionGroup;
+
+  const _SessionTimelineItem.single(ChatEntry entry)
+      : single = entry,
+        questionGroup = null;
+
+  const _SessionTimelineItem.questionGroup(List<ChatEntry> group)
+      : single = null,
+        questionGroup = group;
+
+  bool get isQuestionGroup => questionGroup != null && questionGroup!.length > 1;
+}
+
+/// 将连续的同组多题提问（同 questionGroupId，或连续未回答且可远程状态一致的多题）
+/// 折叠为单张分步向导卡片；单题保持普通单条消息不变。
+List<_SessionTimelineItem> _buildSessionTimelineItems(List<ChatEntry> messages) {
+  final items = <_SessionTimelineItem>[];
+  int i = 0;
+  while (i < messages.length) {
+    final cur = messages[i];
+    if (cur.kind != MessageKind.question) {
+      items.add(_SessionTimelineItem.single(cur));
+      i++;
+      continue;
+    }
+
+    final group = <ChatEntry>[cur];
+    int j = i + 1;
+    while (j < messages.length) {
+      final next = messages[j];
+      if (next.kind != MessageKind.question) break;
+      final sameExplicitGroup =
+          cur.questionGroupId.isNotEmpty && next.questionGroupId == cur.questionGroupId;
+      final bothDynamicPending = cur.questionGroupId.isEmpty &&
+          next.questionGroupId.isEmpty &&
+          cur.selectedOption == null &&
+          next.selectedOption == null &&
+          cur.canReplyRemotely == next.canReplyRemotely;
+      if (sameExplicitGroup || bothDynamicPending) {
+        group.add(next);
+        j++;
+      } else {
+        break;
+      }
+    }
+
+    items.add(
+      group.length > 1
+          ? _SessionTimelineItem.questionGroup(group)
+          : _SessionTimelineItem.single(cur),
+    );
+    i = j;
+  }
+  return items;
+}
+
 /// 将 PocketController 适配为窄回调接口 MessageActionCallbacks，
 /// 让所有 IMessageRenderer 完全脱离 PocketController 独立运行与测试。
 class _SessionMessageActions implements MessageActionCallbacks {
@@ -67,6 +126,26 @@ class _SessionMessageActions implements MessageActionCallbacks {
 }
 
 extension _SessionDetailMessages on _SessionDetailBodyState {
+  Widget _buildTimelineItem(
+    BuildContext context,
+    _SessionTimelineItem item,
+    String toolId,
+    _PocketPalette p,
+  ) {
+    if (item.isQuestionGroup) {
+      final group = item.questionGroup!;
+      final first = group.first;
+      return _QuestionWizardCard(
+        key: ValueKey('qgrp_${first.at.millisecondsSinceEpoch}_${first.text.hashCode}_${group.length}'),
+        entries: group,
+        toolId: toolId,
+        palette: p,
+        onSubmitAll: (answers) => widget.ctrl.replyToQuestionGroup(group, answers),
+      );
+    }
+    return _buildMessageItem(context, item.single!, toolId, p);
+  }
+
   Widget _buildMessageItem(
     BuildContext context,
     ChatEntry m,

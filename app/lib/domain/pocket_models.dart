@@ -336,6 +336,38 @@ enum PairState { idle, connecting, timeout, failed }
 
 enum MessageKind { user, assistant, status, cli, error, question, approval, diff }
 
+class QuestionAnswerSubmission {
+  final String answer;
+  final List<String> selectedOptions;
+
+  const QuestionAnswerSubmission({
+    required this.answer,
+    required this.selectedOptions,
+  });
+}
+
+String formatQuestionGroupReply(
+  List<ChatEntry> entries,
+  List<QuestionAnswerSubmission> answers,
+) {
+  if (entries.isEmpty || answers.isEmpty) return '';
+  if (entries.length == 1) {
+    return answers.first.answer.trim();
+  }
+  final lines = <String>[];
+  final count = entries.length < answers.length ? entries.length : answers.length;
+  for (int i = 0; i < count; i++) {
+    final q = entries[i].text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final a = answers[i].answer.trim();
+    if (q.isNotEmpty) {
+      lines.add('${i + 1}. $q：$a');
+    } else {
+      lines.add('${i + 1}. $a');
+    }
+  }
+  return lines.join('\n');
+}
+
 class ChatEntry {
   final MessageKind kind;
   String text;
@@ -344,6 +376,7 @@ class ChatEntry {
   final bool canReplyRemotely;
   final bool isMultiSelect;
   final bool allowCustom;
+  String questionGroupId;
   String? selectedOption;
   List<String> selectedOptions;
   final String approvalId;
@@ -377,6 +410,7 @@ class ChatEntry {
     this.canReplyRemotely = true,
     this.isMultiSelect = false,
     this.allowCustom = true,
+    this.questionGroupId = '',
     this.selectedOption,
     List<String>? selectedOptions,
     this.approvalId = '',
@@ -408,6 +442,7 @@ class ChatEntry {
         if (!canReplyRemotely) 'can_reply_remotely': false,
         if (isMultiSelect) 'is_multi_select': true,
         if (!allowCustom) 'allow_custom': false,
+        if (questionGroupId.isNotEmpty) 'question_group_id': questionGroupId,
         if (selectedOption != null) 'selected_option': selectedOption,
         if (selectedOptions.isNotEmpty) 'selected_options': selectedOptions,
         if (approvalId.isNotEmpty) 'approval_id': approvalId,
@@ -452,6 +487,7 @@ class ChatEntry {
       canReplyRemotely: j['can_reply_remotely'] != false,
       isMultiSelect: j['is_multi_select'] == true,
       allowCustom: j['allow_custom'] != false,
+      questionGroupId: (j['question_group_id'] ?? '').toString(),
       selectedOption: j['selected_option']?.toString(),
       selectedOptions: selOpts,
       approvalId: (j['approval_id'] ?? '').toString(),

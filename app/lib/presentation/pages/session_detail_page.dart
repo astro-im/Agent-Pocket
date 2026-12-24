@@ -52,6 +52,11 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
       _restoreDraftFor(initial);
     }
     _inputCtrl.addListener(_onInputChanged);
+    _inputFocusNode.addListener(_onInputFocusChanged);
+  }
+
+  void _onInputFocusChanged() {
+    if (mounted) setState(() {});
   }
 
   void _restoreDraftFor(PocketSession session) {
@@ -100,6 +105,7 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
       widget.ctrl.updateSessionDraft(sid, _inputCtrl.text, immediate: true);
     }
     _inputCtrl.removeListener(_onInputChanged);
+    _inputFocusNode.removeListener(_onInputFocusChanged);
     widget.ctrl.isViewingDetail = false;
     _inputFocusNode.dispose();
     _inputCtrl.dispose();
@@ -232,6 +238,43 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
     } else {
       widget.ctrl.sendInActiveSession(t);
     }
+  }
+
+  Widget _buildKeyboardDismissButton(_PocketPalette p, AppL10n l) {
+    return Tooltip(
+      message: l.t('收起键盘', 'Hide keyboard'),
+      child: Material(
+        color: p.surface2,
+        borderRadius: BorderRadius.circular(99),
+        child: InkWell(
+          key: const ValueKey('composer_dismiss_keyboard_btn'),
+          borderRadius: BorderRadius.circular(99),
+          onTap: _dismissKeyboard,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(99),
+              border: Border.all(color: p.border),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.keyboard_hide_rounded, size: 14, color: p.text2),
+                const SizedBox(width: 4),
+                Text(
+                  l.t('收起键盘', 'Hide'),
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
+                    color: p.text2,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -436,6 +479,10 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                 ),
         );
 
+        final timelineItems = _buildSessionTimelineItems(s.messages);
+        final keyboardVisible =
+            MediaQuery.viewInsetsOf(context).bottom > 0 || _inputFocusNode.hasFocus;
+
         return Stack(
           children: [
             Scaffold(
@@ -447,7 +494,7 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                     child: GestureDetector(
                       behavior: HitTestBehavior.translucent,
                       onTap: _dismissKeyboard,
-                      child: s.messages.isEmpty
+                      child: timelineItems.isEmpty
                           ? Center(
                               child: Text(
                                 s.loadingHistory
@@ -470,8 +517,13 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                                     widget.embedded ? 24 : 16,
                                     14,
                                   ),
-                                  itemCount: s.messages.length,
-                                  itemBuilder: (_, i) => _buildMessageItem(context, s.messages[i], s.toolId, p),
+                                  itemCount: timelineItems.length,
+                                  itemBuilder: (_, i) => _buildTimelineItem(
+                                    context,
+                                    timelineItems[i],
+                                    s.toolId,
+                                    p,
+                                  ),
                                 ),
                               ),
                             ),
@@ -520,32 +572,37 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                               child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          if (_commandMode)
+                          if (_commandMode || keyboardVisible)
                             Container(
-                              padding: const EdgeInsets.fromLTRB(14, 7, 10, 4),
+                              padding: const EdgeInsets.fromLTRB(12, 6, 10, 2),
                               child: Row(
                                 children: [
-                                  Icon(Icons.terminal_rounded, size: 14, color: p.accent),
-                                  const SizedBox(width: 6),
-                                  Expanded(
-                                    child: Text(
-                                      '命令 · ${s.cwd.isEmpty ? "默认目录" : s.cwd}',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        fontFamily: 'Menlo',
-                                        color: p.accent,
+                                  if (_commandMode) ...[
+                                    Icon(Icons.terminal_rounded, size: 14, color: p.accent),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        '命令 · ${s.cwd.isEmpty ? "默认目录" : s.cwd}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontFamily: 'Menlo',
+                                          color: p.accent,
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                  GestureDetector(
-                                    onTap: () => setState(() => _commandMode = false),
-                                    child: Text(
-                                      '切回对话 ×',
-                                      style: TextStyle(fontSize: 11.5, color: p.text2),
+                                    GestureDetector(
+                                      onTap: () => setState(() => _commandMode = false),
+                                      child: Text(
+                                        '切回对话 ×',
+                                        style: TextStyle(fontSize: 11.5, color: p.text2),
+                                      ),
                                     ),
-                                  ),
+                                    if (keyboardVisible) const SizedBox(width: 8),
+                                  ] else
+                                    const Spacer(),
+                                  if (keyboardVisible) _buildKeyboardDismissButton(p, l),
                                 ],
                               ),
                             ),

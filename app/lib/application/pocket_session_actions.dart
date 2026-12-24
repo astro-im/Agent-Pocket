@@ -224,6 +224,64 @@ extension PocketSessionActionsExtension on PocketController {
     await sendInActiveSession(cleanAnswer);
   }
 
+  Future<void> replyToQuestionGroup(
+    List<ChatEntry> entries,
+    List<QuestionAnswerSubmission> answers,
+  ) async {
+    final sess = activeSession;
+    if (!isPaired || sess == null || entries.isEmpty || entries.length != answers.length) {
+      return;
+    }
+    if (entries.length == 1) {
+      await replyToQuestion(
+        entries.first,
+        answers.first.answer,
+        selectedOptions: answers.first.selectedOptions,
+      );
+      return;
+    }
+
+    final normalized = <QuestionAnswerSubmission>[];
+    for (int i = 0; i < entries.length; i++) {
+      final entry = entries[i];
+      final cleanAnswer = answers[i].answer.trim();
+      if (!entry.canReplyRemotely || entry.selectedOption != null || cleanAnswer.isEmpty) {
+        return;
+      }
+      final opts = answers[i].selectedOptions.isNotEmpty
+          ? List<String>.from(answers[i].selectedOptions)
+          : <String>[cleanAnswer];
+      normalized.add(QuestionAnswerSubmission(answer: cleanAnswer, selectedOptions: opts));
+    }
+
+    final existingGroupId = entries
+        .map((e) => e.questionGroupId.trim())
+        .firstWhere((id) => id.isNotEmpty, orElse: () => '');
+    final groupId = existingGroupId.isNotEmpty
+        ? existingGroupId
+        : 'qg_${DateTime.now().microsecondsSinceEpoch}_${entries.length}';
+
+    for (int i = 0; i < entries.length; i++) {
+      entries[i].questionGroupId = groupId;
+      entries[i].selectedOption = normalized[i].answer;
+      entries[i].selectedOptions = normalized[i].selectedOptions;
+    }
+
+    final stillPending = sess.messages.any(
+      (m) =>
+          (m.kind == MessageKind.question && m.selectedOption == null) ||
+          (m.kind == MessageKind.approval && m.approvalDecision == null),
+    );
+    sess.needsAttention = stillPending;
+    _scheduleSaveWorkspaceCache(immediate: true);
+    _emitChange();
+
+    final combinedReply = formatQuestionGroupReply(entries, normalized);
+    if (combinedReply.isNotEmpty) {
+      await sendInActiveSession(combinedReply);
+    }
+  }
+
   Future<void> submitApprovalDecision(
     ChatEntry entry,
     String decision, {

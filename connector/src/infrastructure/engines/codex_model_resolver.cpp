@@ -8,6 +8,21 @@
 #include <fstream>
 #include <sstream>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
+
 namespace agent_pocket {
 
 namespace {
@@ -419,6 +434,103 @@ bool CodexModelResolver::IsQueueSubcommandUnsupported(const std::string& stdout_
   return combined.find("unrecognized subcommand 'queue'") != std::string::npos ||
          combined.find("unknown command 'queue'") != std::string::npos ||
          combined.find("unknown subcommand") != std::string::npos;
+}
+
+bool CodexModelResolver::IsQueueResumeUnavailable(const std::string& stdout_text,
+                                                  const std::string& stderr_text) {
+  std::string combined = ToLowerAscii(stdout_text + "\n" + stderr_text);
+  return combined.find("could not resume thread") != std::string::npos ||
+         combined.find("start a local daemon or specify a server with --remote") !=
+             std::string::npos ||
+         combined.find("message was queued, but could not resume") != std::string::npos;
+}
+
+bool CodexModelResolver::IsThreadStoreConflict(const std::string& stdout_text,
+                                               const std::string& stderr_text) {
+  std::string combined = ToLowerAscii(stdout_text + "\n" + stderr_text);
+  return combined.find("thread-store conflict") != std::string::npos ||
+         combined.find("failed to acquire thread writer lock") != std::string::npos;
+}
+
+bool CodexModelResolver::IsLocalDaemonRunning(const std::string& codex_dir) {
+  if (codex_dir.empty()) return false;
+#ifdef _WIN32
+  std::string sock = codex_dir + "\\app-server-control\\app-server-control.sock";
+  std::string pid1 = codex_dir + "\\app-server-daemon\\app-server.pid";
+  std::string pid2 = codex_dir + "\\app-server-daemon\\daemon.pid";
+  return PathExists(sock) && (PathExists(pid1) || PathExists(pid2));
+#else
+  std::string sock_path = codex_dir + "/app-server-control/app-server-control.sock";
+  if (!PathExists(sock_path)) return false;
+  sockaddr_un addr{};
+  if (sock_path.size() >= sizeof(addr.sun_path)) return false;
+  int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  if (fd < 0) return false;
+  int flags = ::fcntl(fd, F_GETFL, 0);
+  if (flags >= 0) ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+  addr.sun_family = AF_UNIX;
+  std::memcpy(addr.sun_path, sock_path.c_str(), sock_path.size() + 1);
+  int rc = ::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+  int err = errno;
+  ::close(fd);
+  return rc == 0 || err == EINPROGRESS || err == EAGAIN || err == EWOULDBLOCK;
+#endif
+}
+
+bool CodexModelResolver::IsThreadWriterLocked(const std::string& codex_dir,
+                                              const std::string& session_id) {
+  if (codex_dir.empty() || session_id.empty()) return false;
+  if (session_id.find('/') != std::string::npos ||
+      session_id.find('\\') != std::string::npos ||
+      session_id.find("..") != std::string::npos) {
+    return false;
+  }
+  std::string lock_path = codex_dir + "/thread-writer-locks/" + session_id + ".lock";
+  if (!PathExists(lock_path)) return false;
+#ifdef _WIN32
+  HANDLE h = ::CreateFileA(lock_path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    return ::GetLastError() == ERROR_SHARING_VIOLATION;
+  }
+  OVERLAPPED ov{};
+  BOOL acquired = ::LockFileEx(
+      h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov);
+  if (!acquired) {
+    DWORD err = ::GetLastError();
+    ::CloseHandle(h);
+    return err == ERROR_LOCK_VIOLATION;
+  }
+  ::UnlockFileEx(h, 0, 1, 0, &ov);
+  ::CloseHandle(h);
+  return false;
+#else
+  int fd = ::open(lock_path.c_str(), O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return false;
+  if (::flock(fd, LOCK_EX | LOCK_NB) == 0) {
+    ::flock(fd, LOCK_UN);
+    ::close(fd);
+    return false;
+  }
+  int err = errno;
+  ::close(fd);
+  return err == EWOULDBLOCK || err == EAGAIN;
+#endif
+}
+
+bool CodexModelResolver::ShouldPreferDesktopQueue(bool daemon_running,
+                                                  bool thread_locked,
+                                                  const std::string& requested_model,
+                                                  const std::string& permission_mode) {
+  // Active desktop-loaded thread holds the writer lock; `exec resume` would fail with
+  // `thread-store conflict`, so `codex queue` is required to inject into the live thread.
+  if (thread_locked) return true;
+  // Without a shared local daemon, `codex queue --resume` cannot wake an unloaded thread
+  // (it exits 0 with a warning and strands the message in queue_1.sqlite).
+  if (!daemon_running) return false;
+  // `codex queue` inherits the thread's existing model/sandbox and cannot apply overrides.
+  return IsAutoModel(requested_model) && permission_mode != "plan";
 }
 
 CodexModelFallbackResult CodexModelResolver::RunWithFallback(

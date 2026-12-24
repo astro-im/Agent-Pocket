@@ -388,7 +388,7 @@ ActionResult CodexEngine::CreateSession(const std::string& cwd,
   auto run_exec = [&](const std::string& mflag) {
     std::string cmd = cmd_bin + " exec --skip-git-repo-check --json" + perm_flag + mflag + " " +
                       ShellQuote(prompt);
-    return RunCommand(cmd, effective_cwd, 60000);
+    return RunCommand(cmd, effective_cwd, 180000);
   };
   auto fb = CodexModelResolver::RunWithFallback(HomeDir() + "/.codex", options.model, run_exec);
   const auto& r = fb.exec;
@@ -399,10 +399,63 @@ ActionResult CodexEngine::CreateSession(const std::string& cwd,
     res.reply_text = msg.empty() ? r.stdout_text : msg;
     return res;
   }
-  res.error_code = "EXEC_FAILED";
-  res.error_message = FormatCodexError(r.stdout_text, r.stderr_text);
+  res.error_code = r.timed_out ? "EXEC_TIMEOUT" : "EXEC_FAILED";
+  res.error_message = r.timed_out ? "Codex 执行超时（超过 180 秒，请稍后重试）"
+                                  : FormatCodexError(r.stdout_text, r.stderr_text);
   return res;
 }
+
+namespace {
+
+ActionResult RunCodexExecResume(const std::string& cmd_bin, const std::string& codex_dir,
+                                const std::string& sid, const std::string& cwd,
+                                const std::string& prompt, const SessionOptions& options,
+                                bool* hit_conflict) {
+  std::string perm_flag = (options.permission_mode == "plan") ? " -s read-only" : "";
+  auto run_resume = [&](const std::string& mflag) {
+    return RunCommand(cmd_bin + " exec" + perm_flag + " resume --skip-git-repo-check --json" +
+                          mflag + " " + ShellQuote(sid) + " " + ShellQuote(prompt),
+                      cwd, 180000);
+  };
+  const auto& r = CodexModelResolver::RunWithFallback(codex_dir, options.model, run_resume).exec;
+  if (r.exit_code == 0) {
+    std::string msg = CodexModelResolver::ExtractExecReply(r.stdout_text);
+    return {true, "codex", sid, "cli_native", msg.empty() ? Trim(r.stdout_text) : msg, "", "", ""};
+  }
+  if (hit_conflict && CodexModelResolver::IsThreadStoreConflict(r.stdout_text, r.stderr_text)) {
+    *hit_conflict = true;
+  }
+  return {false, "codex", sid, "cli_native", "",
+          r.timed_out ? "RESUME_TIMEOUT" : "RESUME_FAILED",
+          r.timed_out ? "Codex 执行超时（超过 180 秒，请稍后重试）"
+                      : CodexEngine::FormatCodexError(r.stdout_text, r.stderr_text),
+          ""};
+}
+
+ActionResult RunCodexDesktopQueue(const std::string& cmd_bin, const std::string& sid,
+                                  const std::string& cwd, const std::string& prompt,
+                                  bool thread_locked, bool* fallback_exec) {
+  auto r = RunCommand(cmd_bin + " queue --thread " + ShellQuote(sid) + " --message " +
+                          ShellQuote(prompt) + " --resume",
+                      cwd, 15000);
+  if (r.exit_code == 0) {
+    if (!thread_locked &&
+        CodexModelResolver::IsQueueResumeUnavailable(r.stdout_text, r.stderr_text)) {
+      if (fallback_exec) *fallback_exec = true;
+      return {false, "codex", sid, "desktop_live", "", "QUEUE_RESUME_UNAVAILABLE", "", ""};
+    }
+    return {true, "codex", sid, "desktop_live", "已将消息加入 Codex 桌面端队列，等待回复中...",
+            "", "", ""};
+  }
+  if (fallback_exec &&
+      CodexModelResolver::IsQueueSubcommandUnsupported(r.stdout_text, r.stderr_text)) {
+    *fallback_exec = true;
+  }
+  return {false, "codex", sid, "desktop_live", "", "QUEUE_FAILED",
+          CodexEngine::FormatCodexError(r.stdout_text, r.stderr_text), ""};
+}
+
+}  // namespace
 
 ActionResult CodexEngine::SendMessage(const std::string& session_id,
                                       const std::string& cwd,
@@ -410,58 +463,30 @@ ActionResult CodexEngine::SendMessage(const std::string& session_id,
                                       const std::string& mode_override,
                                       const ToolProgressFn& /*on_progress*/,
                                       const SessionOptions& options) {
-  ActionResult res;
-  res.tool_id = Id();
-  res.session_id = session_id;
   std::string cmd_bin = FindCodexCommand();
   if (cmd_bin.empty()) {
-    res.error_code = "TOOL_NOT_READY";
-    res.error_message = "未找到 codex CLI";
-    return res;
+    return {false, Id(), session_id, "", "", "TOOL_NOT_READY", "未找到 codex CLI", ""};
   }
-  std::string effective_cwd = JsonlMirrorStore::ResolveWorkspaceDir(cwd);
-  auto run_exec_resume = [&]() -> ActionResult {
-    ActionResult er;
-    er.tool_id = Id();
-    er.session_id = session_id;
-    er.mode = "cli_native";
-    std::string perm_flag = (options.permission_mode == "plan") ? " -s read-only" : "";
-    auto run_resume = [&](const std::string& mflag) {
-      std::string cmd = cmd_bin + " exec" + perm_flag +
-                        " resume --skip-git-repo-check --json" + mflag + " " +
-                        ShellQuote(session_id) + " " + ShellQuote(prompt);
-      return RunCommand(cmd, effective_cwd, 60000);
-    };
-    auto fb = CodexModelResolver::RunWithFallback(HomeDir() + "/.codex", options.model, run_resume);
-    const auto& r = fb.exec;
-    std::string msg = CodexModelResolver::ExtractExecReply(r.stdout_text);
-    if (r.exit_code == 0) {
-      er.ok = true;
-      er.reply_text = msg.empty() ? Trim(r.stdout_text) : msg;
-      return er;
-    }
-    er.error_code = "RESUME_FAILED";
-    er.error_message = FormatCodexError(r.stdout_text, r.stderr_text);
-    return er;
-  };
+  std::string codex_dir = HomeDir() + "/.codex";
+  std::string eff_cwd = JsonlMirrorStore::ResolveWorkspaceDir(cwd);
   if (mode_override == "exec") {
-    return run_exec_resume();
+    return RunCodexExecResume(cmd_bin, codex_dir, session_id, eff_cwd, prompt, options, nullptr);
   }
-  res.mode = "desktop_live";
-  std::string cmd = cmd_bin + " queue --thread " + ShellQuote(session_id) +
-                    " --message " + ShellQuote(prompt) + " --resume";
-  auto r = RunCommand(cmd, effective_cwd, 15000);
-  if (r.exit_code == 0) {
-    res.ok = true;
-    res.reply_text = "已将消息加入 Codex 桌面端队列，等待回复中...";
-    return res;
+  const bool daemon_running = CodexModelResolver::IsLocalDaemonRunning(codex_dir);
+  const bool thread_locked = CodexModelResolver::IsThreadWriterLocked(codex_dir, session_id);
+  if (CodexModelResolver::ShouldPreferDesktopQueue(
+          daemon_running, thread_locked, options.model, options.permission_mode)) {
+    bool fallback_exec = false;
+    ActionResult qr =
+        RunCodexDesktopQueue(cmd_bin, session_id, eff_cwd, prompt, thread_locked, &fallback_exec);
+    if (qr.ok || !fallback_exec) return qr;
+    return RunCodexExecResume(cmd_bin, codex_dir, session_id, eff_cwd, prompt, options, nullptr);
   }
-  if (CodexModelResolver::IsQueueSubcommandUnsupported(r.stdout_text, r.stderr_text)) {
-    return run_exec_resume();
-  }
-  res.error_code = "QUEUE_FAILED";
-  res.error_message = FormatCodexError(r.stdout_text, r.stderr_text);
-  return res;
+  bool hit_conflict = false;
+  ActionResult er =
+      RunCodexExecResume(cmd_bin, codex_dir, session_id, eff_cwd, prompt, options, &hit_conflict);
+  if (er.ok || !hit_conflict) return er;
+  return RunCodexDesktopQueue(cmd_bin, session_id, eff_cwd, prompt, true, nullptr);
 }
 
 ActionResult CodexEngine::DeleteSession(const std::string& session_id) {

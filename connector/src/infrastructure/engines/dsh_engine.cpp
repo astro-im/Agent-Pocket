@@ -1,17 +1,18 @@
 #include "infrastructure/engines/dsh_engine.hpp"
 
+#include "infrastructure/engines/dsh_session_helpers.hpp"
 #include "infrastructure/os/engine_helpers.hpp"
 #include "infrastructure/storage/json_sqlite_helpers.hpp"
 #include "infrastructure/storage/jsonl_mirror_store.hpp"
 #include "shell_util.hpp"
 
 #include <algorithm>
-#include <cstdlib>
+#include <chrono>
 #include <filesystem>
-#include <fstream>
 #include <map>
 #include <set>
 #include <sstream>
+#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -19,76 +20,105 @@ namespace agent_pocket {
 
 namespace {
 
+using namespace dsh_detail;
+
 constexpr const char* kDshCliPath =
     "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh";
 
-struct DshBridgeEndpoint {
-  bool alive = false;
-  int port = 0;
-  std::string token;
+struct DshSessionRow {
+  int64_t upd_ms = 0;
+  SessionSummary summary;
 };
 
-DshBridgeEndpoint ProbeDshDesktopBridge() {
-  DshBridgeEndpoint ep;
-  std::ifstream in(HomeDir() + "/.agent-pocket/dsh-bridge.json");
-  if (!in.is_open()) return ep;
-  std::stringstream buf;
-  buf << in.rdbuf();
-  std::string json = buf.str();
-  ep.token = ExtractJsonStringField(json, "token");
-  size_t ppos = json.find("\"port\"");
-  if (ppos != std::string::npos) {
-    size_t colon = json.find(':', ppos);
-    if (colon != std::string::npos) ep.port = std::atoi(json.c_str() + colon + 1);
+void FetchDshBridgeSessions(const std::string& tool_id,
+                            const std::set<std::string>& archived_ids,
+                            const std::set<std::string>& deleted_ids,
+                            const std::map<std::string, std::string>& ws_cwd_by_sid,
+                            std::vector<DshSessionRow>* rows) {
+  auto bp = LoadDshBridgeConfig();
+  if (bp.port <= 0 || bp.token.empty()) return;
+  auto r = RunCommand(
+      "curl -sS --max-time 3 -H " + ShellQuote("x-agent-pocket-token: " + bp.token) + " " +
+          ShellQuote("http://127.0.0.1:" + std::to_string(bp.port) + "/sessions"),
+      "", 4000);
+  nlohmann::json data;
+  if (r.exit_code != 0 || !ParseJsonText(r.stdout_text, &data) || !data.is_object() ||
+      !data.contains("items") || !data["items"].is_array()) {
+    return;
   }
-  if (ep.port <= 0 || ep.token.empty()) return ep;
-  std::string cmd = "curl -sS --max-time 2 -H " +
-                    ShellQuote("x-agent-pocket-token: " + ep.token) + " " +
-                    ShellQuote("http://127.0.0.1:" + std::to_string(ep.port) + "/health");
-  auto r = RunCommand(cmd, "", 2500);
-  if (r.exit_code == 0 && r.stdout_text.find("\"ok\":true") != std::string::npos) ep.alive = true;
-  return ep;
-}
-
-std::string NormalizeDshSessionId(const std::string& raw) {
-  std::string sid = Trim(raw);
-  const std::string dup = "session-session-";
-  while (sid.rfind(dup, 0) == 0) {
-    sid.erase(0, 8);
-  }
-  return sid;
-}
-
-std::set<std::string> LoadDeletedDshSessionIds() {
-  std::set<std::string> out;
-  std::error_code ec;
-  fs::path trash_dir(JsonlMirrorStore::TrashDir("dsh"));
-  if (!fs::is_directory(trash_dir, ec)) return out;
-  for (const auto& entry : fs::directory_iterator(trash_dir, ec)) {
-    std::string fn = entry.path().filename().string();
-    std::string stem = fn;
-    if (fn.size() > 8 && fn.compare(fn.size() - 8, 8, ".deleted") == 0) {
-      stem = fn.substr(0, fn.size() - 8);
-    } else if (fn.size() > 6 && fn.compare(fn.size() - 6, 6, ".jsonl") == 0) {
-      stem = fn.substr(0, fn.size() - 6);
+  for (const auto& it : data["items"]) {
+    if (!it.is_object() || JsonBool(it, "blank")) continue;
+    std::string sid = NormalizeDshSessionId(JsonString(it, "sessionId"));
+    if (sid.empty() || archived_ids.count(sid) > 0 || deleted_ids.count(sid) > 0) continue;
+    nlohmann::json vals = nlohmann::json::object();
+    if (it.contains("projections") && it["projections"].is_object() &&
+        it["projections"].contains("values") && it["projections"]["values"].is_object()) {
+      vals = it["projections"]["values"];
     }
-    stem = NormalizeDshSessionId(stem);
-    if (!stem.empty()) out.insert(std::move(stem));
+    std::string title = SanitizeInlineText(JsonString(vals, "title"));
+    std::string cwd = SanitizeInlineText(JsonString(vals, "workingDirectory"));
+    if (cwd.empty()) cwd = SanitizeInlineText(JsonString(it, "cwd"));
+    if (cwd.empty() && ws_cwd_by_sid.count(sid) > 0) cwd = SanitizeInlineText(ws_cwd_by_sid.at(sid));
+    int64_t upd_ms = JsonInt64(it, "updatedAt", 0);
+    SessionSummary ss;
+    ss.tool_id = tool_id;
+    ss.session_id = sid;
+    ss.title = title.empty() ? sid : title;
+    ss.project_path = cwd;
+    ss.updated_at = FormatEpochIsoUtc(static_cast<double>(upd_ms));
+    ss.status = JsonBool(it, "running") ? "RUN_STATE_RUNNING" : "desktop_live";
+    ss.model = vals.contains("modelSelection") ? ExtractDshModelFromSelection(vals["modelSelection"]) : "";
+    rows->push_back({upd_ms, std::move(ss)});
   }
-  return out;
 }
 
-std::string ExtractDshModelFromSelection(const nlohmann::json& sel) {
-  if (!sel.is_object()) return "";
-  if (sel.contains("lastUsed") && sel["lastUsed"].is_object()) {
-    std::string m = SanitizeInlineText(JsonString(sel["lastUsed"], "model"));
-    if (!m.empty()) return m;
+void ScanDshProjcacheSessions(const std::string& tool_id,
+                              const std::set<std::string>& archived_ids,
+                              const std::set<std::string>& deleted_ids,
+                              const std::map<std::string, std::string>& ws_cwd_by_sid,
+                              std::vector<DshSessionRow>* rows) {
+  std::error_code ec;
+  fs::path pc_dir = fs::path(HomeDir()) / ".dsh" / "storages" / "session_projcache" / "sessions";
+  if (!fs::is_directory(pc_dir, ec)) return;
+  for (const auto& entry : fs::directory_iterator(pc_dir, ec)) {
+    if (!entry.is_regular_file(ec)) continue;
+    std::string fn = entry.path().filename().string();
+    if (fn.size() <= 5 || fn.compare(fn.size() - 5, 5, ".json") != 0) continue;
+    nlohmann::json doc;
+    if (!LoadJsonFile(entry.path().string(), &doc) || !doc.is_object()) continue;
+    const nlohmann::json rec =
+        (doc.contains("record") && doc["record"].is_object()) ? doc["record"] : nlohmann::json::object();
+    const nlohmann::json r =
+        (rec.contains("rows") && rec["rows"].is_object()) ? rec["rows"] : nlohmann::json::object();
+    nlohmann::json meta = (r.contains("sessionListMetadata") && r["sessionListMetadata"].is_object() &&
+                           r["sessionListMetadata"].contains("val") &&
+                           r["sessionListMetadata"]["val"].is_object())
+                              ? r["sessionListMetadata"]["val"]
+                              : nlohmann::json::object();
+    if (JsonBool(meta, "blank")) continue;
+    std::string sid = NormalizeDshSessionId(fn.substr(0, fn.size() - 5));
+    if (sid.empty() || archived_ids.count(sid) > 0 || deleted_ids.count(sid) > 0) continue;
+    std::string title = (r.contains("title") && r["title"].is_object())
+                            ? SanitizeInlineText(JsonString(r["title"], "val")) : "";
+    std::string cwd = (r.contains("workingDirectory") && r["workingDirectory"].is_object())
+                          ? SanitizeInlineText(JsonString(r["workingDirectory"], "val")) : "";
+    if (cwd.empty() && rec.contains("identity") && rec["identity"].is_object()) {
+      cwd = SanitizeInlineText(JsonString(rec["identity"], "cwd"));
+    }
+    if (cwd.empty() && ws_cwd_by_sid.count(sid) > 0) cwd = SanitizeInlineText(ws_cwd_by_sid.at(sid));
+    int64_t upd_ms = JsonInt64(meta, "lastPromptAt", FileMtimeMs(entry.path().string()));
+    SessionSummary ss;
+    ss.tool_id = tool_id;
+    ss.session_id = sid;
+    ss.title = title.empty() ? sid : title;
+    ss.project_path = cwd;
+    ss.updated_at = FormatEpochIsoUtc(static_cast<double>(upd_ms));
+    ss.status = "projcache_local";
+    ss.model = (r.contains("modelSelection") && r["modelSelection"].is_object() &&
+                r["modelSelection"].contains("val"))
+                   ? ExtractDshModelFromSelection(r["modelSelection"]["val"]) : "";
+    rows->push_back({upd_ms, std::move(ss)});
   }
-  if (sel.contains("pending") && sel["pending"].is_object()) {
-    std::string m = SanitizeInlineText(JsonString(sel["pending"], "model"));
-    if (!m.empty()) return m;
-  }
-  return "";
 }
 
 }  // namespace
@@ -201,7 +231,7 @@ std::vector<ProjectSummary> DshEngine::ListProjects() {
     if (!seen.insert(wid).second || !ws_map.contains(wid) || !ws_map[wid].is_object()) continue;
     const auto& w = ws_map[wid];
     std::string wpath = JsonString(w, "path");
-    if (wpath.empty()) continue;
+    if (wpath.empty() || !IsExistingDirectory(wpath)) continue;
     std::string wname = JsonString(w, "title");
     if (wname.empty()) wname = JsonString(w, "name");
     if (wname.empty()) wname = BasenameOfPath(wpath);
@@ -217,137 +247,18 @@ std::vector<ProjectSummary> DshEngine::ListProjects() {
 }
 
 std::vector<SessionSummary> DshEngine::ListSessions(int limit) {
-  struct Row {
-    int64_t upd_ms = 0;
-    SessionSummary summary;
-  };
-  const std::string home = HomeDir();
   std::set<std::string> archived_ids;
   std::set<std::string> deleted_ids = LoadDeletedDshSessionIds();
   std::map<std::string, std::string> ws_cwd_by_sid;
-  nlohmann::json wd;
-  if (LoadJsonFile(home + "/.dsh/storages/workspace.json", &wd) && wd.is_object()) {
-    if (wd.contains("global") && wd["global"].is_object() &&
-        wd["global"].contains("archivedSessionIds") &&
-        wd["global"]["archivedSessionIds"].is_array()) {
-      for (const auto& x : wd["global"]["archivedSessionIds"]) {
-        if (x.is_string()) archived_ids.insert(x.get<std::string>());
-      }
-    }
-    if (wd.contains("tables") && wd["tables"].is_object() &&
-        wd["tables"].contains("workspaces") && wd["tables"]["workspaces"].is_object()) {
-      for (const auto& [_, winfo] : wd["tables"]["workspaces"].items()) {
-        if (!winfo.is_object()) continue;
-        std::string wpath = JsonString(winfo, "path");
-        if (wpath.empty() || !winfo.contains("sessionIds") || !winfo["sessionIds"].is_array()) {
-          continue;
-        }
-        for (const auto& wsid : winfo["sessionIds"]) {
-          if (wsid.is_string()) ws_cwd_by_sid[wsid.get<std::string>()] = wpath;
-        }
-      }
-    }
-  }
+  LoadDshWorkspaceMeta(&archived_ids, &ws_cwd_by_sid);
 
-  std::vector<Row> rows;
-  nlohmann::json bp;
-  if (LoadJsonFile(home + "/.agent-pocket/dsh-bridge.json", &bp) && bp.is_object()) {
-    int port = static_cast<int>(JsonInt64(bp, "port", 0));
-    std::string token = JsonString(bp, "token");
-    if (port > 0 && !token.empty()) {
-      auto r = RunCommand(
-          "curl -sS --max-time 3 -H " + ShellQuote("x-agent-pocket-token: " + token) + " " +
-              ShellQuote("http://127.0.0.1:" + std::to_string(port) + "/sessions"),
-          "", 4000);
-      nlohmann::json data;
-      if (r.exit_code == 0 && ParseJsonText(r.stdout_text, &data) && data.is_object() &&
-          data.contains("items") && data["items"].is_array()) {
-        for (const auto& it : data["items"]) {
-          if (!it.is_object() || JsonBool(it, "blank")) continue;
-          std::string sid = NormalizeDshSessionId(JsonString(it, "sessionId"));
-          if (sid.empty() || archived_ids.count(sid) > 0 || deleted_ids.count(sid) > 0) continue;
-          nlohmann::json vals = nlohmann::json::object();
-          if (it.contains("projections") && it["projections"].is_object() &&
-              it["projections"].contains("values") && it["projections"]["values"].is_object()) {
-            vals = it["projections"]["values"];
-          }
-          std::string title = SanitizeInlineText(JsonString(vals, "title"));
-          std::string cwd = SanitizeInlineText(JsonString(vals, "workingDirectory"));
-          if (cwd.empty()) cwd = SanitizeInlineText(JsonString(it, "cwd"));
-          if (cwd.empty() && ws_cwd_by_sid.count(sid) > 0) cwd = SanitizeInlineText(ws_cwd_by_sid[sid]);
-          std::string model = vals.contains("modelSelection")
-                                  ? ExtractDshModelFromSelection(vals["modelSelection"])
-                                  : "";
-          int64_t upd_ms = JsonInt64(it, "updatedAt", 0);
-          SessionSummary ss;
-          ss.tool_id = Id();
-          ss.session_id = sid;
-          ss.title = title.empty() ? sid : title;
-          ss.project_path = cwd;
-          ss.updated_at = FormatEpochIsoUtc(static_cast<double>(upd_ms));
-          ss.status = JsonBool(it, "running") ? "RUN_STATE_RUNNING" : "desktop_live";
-          ss.model = model;
-          rows.push_back({upd_ms, std::move(ss)});
-        }
-      }
-    }
-  }
-
+  std::vector<DshSessionRow> rows;
+  FetchDshBridgeSessions(Id(), archived_ids, deleted_ids, ws_cwd_by_sid, &rows);
   if (rows.empty()) {
-    std::error_code ec;
-    fs::path pc_dir = fs::path(home) / ".dsh" / "storages" / "session_projcache" / "sessions";
-    if (fs::is_directory(pc_dir, ec)) {
-      for (const auto& entry : fs::directory_iterator(pc_dir, ec)) {
-        if (!entry.is_regular_file(ec)) continue;
-        std::string fn = entry.path().filename().string();
-        if (fn.size() <= 5 || fn.compare(fn.size() - 5, 5, ".json") != 0) continue;
-        nlohmann::json doc;
-        if (!LoadJsonFile(entry.path().string(), &doc) || !doc.is_object()) continue;
-        const nlohmann::json rec =
-            (doc.contains("record") && doc["record"].is_object()) ? doc["record"]
-                                                                  : nlohmann::json::object();
-        const nlohmann::json r =
-            (rec.contains("rows") && rec["rows"].is_object()) ? rec["rows"]
-                                                              : nlohmann::json::object();
-        nlohmann::json meta = nlohmann::json::object();
-        if (r.contains("sessionListMetadata") && r["sessionListMetadata"].is_object() &&
-            r["sessionListMetadata"].contains("val") &&
-            r["sessionListMetadata"]["val"].is_object()) {
-          meta = r["sessionListMetadata"]["val"];
-        }
-        if (JsonBool(meta, "blank")) continue;
-        std::string sid = NormalizeDshSessionId(fn.substr(0, fn.size() - 5));
-        if (sid.empty() || archived_ids.count(sid) > 0 || deleted_ids.count(sid) > 0) continue;
-        std::string title = (r.contains("title") && r["title"].is_object())
-                                ? SanitizeInlineText(JsonString(r["title"], "val"))
-                                : "";
-        std::string cwd = (r.contains("workingDirectory") && r["workingDirectory"].is_object())
-                              ? SanitizeInlineText(JsonString(r["workingDirectory"], "val"))
-                              : "";
-        if (cwd.empty() && rec.contains("identity") && rec["identity"].is_object()) {
-          cwd = SanitizeInlineText(JsonString(rec["identity"], "cwd"));
-        }
-        if (cwd.empty() && ws_cwd_by_sid.count(sid) > 0) cwd = SanitizeInlineText(ws_cwd_by_sid[sid]);
-        std::string model = (r.contains("modelSelection") && r["modelSelection"].is_object() &&
-                             r["modelSelection"].contains("val"))
-                                ? ExtractDshModelFromSelection(r["modelSelection"]["val"])
-                                : "";
-        int64_t upd_ms = JsonInt64(meta, "lastPromptAt", FileMtimeMs(entry.path().string()));
-        SessionSummary ss;
-        ss.tool_id = Id();
-        ss.session_id = sid;
-        ss.title = title.empty() ? sid : title;
-        ss.project_path = cwd;
-        ss.updated_at = FormatEpochIsoUtc(static_cast<double>(upd_ms));
-        ss.status = "projcache_local";
-        ss.model = model;
-        rows.push_back({upd_ms, std::move(ss)});
-      }
-    }
+    ScanDshProjcacheSessions(Id(), archived_ids, deleted_ids, ws_cwd_by_sid, &rows);
   }
-
   std::sort(rows.begin(), rows.end(),
-            [](const Row& a, const Row& b) { return a.upd_ms > b.upd_ms; });
+            [](const DshSessionRow& a, const DshSessionRow& b) { return a.upd_ms > b.upd_ms; });
   std::vector<SessionSummary> out;
   for (size_t i = 0; i < rows.size() && static_cast<int>(i) < limit; ++i) {
     out.push_back(std::move(rows[i].summary));
@@ -448,24 +359,32 @@ ActionResult DshEngine::CreateSession(const std::string& cwd,
                                       const SessionOptions& /*options*/) {
   ActionResult res;
   res.tool_id = Id();
+  std::string trimmed_cwd = Trim(cwd);
+  if (!trimmed_cwd.empty() && trimmed_cwd != "/" && trimmed_cwd != "\\" &&
+      !IsExistingDirectory(trimmed_cwd)) {
+    res.error_code = "WORKDIR_NOT_FOUND";
+    res.error_message = "所选工作目录不存在（" + trimmed_cwd + "），无法创建 DSH 会话。";
+    res.fix_hint = "请选择本机仍存在的项目目录，或先恢复该目录后再新建会话。";
+    return res;
+  }
+  std::string effective_cwd = JsonlMirrorStore::ResolveWorkspaceDir(trimmed_cwd);
   auto bridge = ProbeDshDesktopBridge();
   if (bridge.alive) {
     res.mode = "desktop_live";
-    std::string body = "{\"cwd\":\"" + JsonEscape(cwd) + "\",\"prompt\":\"" + JsonEscape(prompt) + "\"}";
-    std::string cmd = "curl -sS --max-time 15 -X POST -H " +
-                      ShellQuote("Content-Type: application/json") + " -H " +
-                      ShellQuote("x-agent-pocket-token: " + bridge.token) + " -d " +
-                      ShellQuote(body) + " " +
-                      ShellQuote("http://127.0.0.1:" + std::to_string(bridge.port) + "/create");
-    auto r = RunCommand(cmd, cwd, 16000);
-    res.session_id = ExtractJsonStringField(r.stdout_text, "sessionId");
-    if (r.exit_code == 0 && r.stdout_text.find("\"ok\":true") != std::string::npos && !res.session_id.empty()) {
-      res.ok = true;
-      res.reply_text = "已通过 DSH 桌面桥接插件创建并启动会话（免 Key · 桌面侧边栏实时可见）";
-      return res;
+    std::string body =
+        "{\"cwd\":\"" + JsonEscape(effective_cwd) + "\",\"prompt\":\"" + JsonEscape(prompt) + "\"}";
+    auto r = DshBridgePost(bridge, "/create", body);
+    nlohmann::json resp;
+    if (r.exit_code == 0 && ParseJsonText(r.stdout_text, &resp) && resp.is_object() &&
+        JsonBool(resp, "ok", false)) {
+      res.session_id = NormalizeDshSessionId(JsonString(resp, "sessionId"));
+      if (!res.session_id.empty()) {
+        res.ok = true;
+        res.reply_text = "已通过 DSH 桌面桥接插件创建并启动会话（免 Key · 桌面侧边栏实时可见）";
+        return res;
+      }
     }
-    res.error_code = "BRIDGE_CREATE_FAILED";
-    res.error_message = Trim(r.stdout_text + " " + r.stderr_text);
+    ApplyDshBridgeError(r, "BRIDGE_CREATE_FAILED", &res);
     return res;
   }
   res.mode = "cli_native";
@@ -476,7 +395,7 @@ ActionResult DshEngine::CreateSession(const std::string& cwd,
   }
   auto r = RunCommand(std::string(ShellQuote(kDshCliPath)) +
                           " headless --json --approval-policy never " + ShellQuote(prompt),
-                      cwd, 60000);
+                      effective_cwd, 60000);
   res.session_id = ExtractJsonStringField(r.stdout_text, "sessionId");
   if (r.stdout_text.find("MISSING_CREDENTIAL") != std::string::npos ||
       r.stdout_text.find("ACCOUNT_SIGN_IN_REQUIRED") != std::string::npos) {
@@ -505,31 +424,56 @@ ActionResult DshEngine::SendMessage(const std::string& session_id,
   ActionResult res;
   res.tool_id = Id();
   res.session_id = norm_sid;
+
+  std::string session_cwd = ResolveDshSessionWorkingDir(norm_sid, cwd);
+  if (!session_cwd.empty() && !IsExistingDirectory(session_cwd)) {
+    res.error_code = "WORKDIR_NOT_FOUND";
+    res.error_message = "该 DSH 会话绑定的工作目录已不存在（" + session_cwd + "），无法继续发送消息。";
+    res.fix_hint = "请确认该目录是否已被删除或移动，或在有效项目目录下新建 DSH 会话后再发送。";
+    return res;
+  }
+
   auto bridge = ProbeDshDesktopBridge();
   if (bridge.alive) {
     res.mode = "desktop_live";
+    int64_t before_seq = ReadDshProjcacheInfo(norm_sid).turn_seq;
+    int64_t started_ms = JsonlMirrorStore::NowMs();
     std::string body = "{\"sessionId\":\"" + JsonEscape(norm_sid) + "\",\"prompt\":\"" +
                        JsonEscape(prompt) + "\"}";
-    std::string cmd = "curl -sS --max-time 15 -X POST -H " +
-                      ShellQuote("Content-Type: application/json") + " -H " +
-                      ShellQuote("x-agent-pocket-token: " + bridge.token) + " -d " +
-                      ShellQuote(body) + " " +
-                      ShellQuote("http://127.0.0.1:" + std::to_string(bridge.port) + "/prompt");
-    auto r = RunCommand(cmd, cwd, 16000);
-    if (r.exit_code == 0 && r.stdout_text.find("\"ok\":true") != std::string::npos) {
+    auto r = DshBridgePost(bridge, "/prompt", body);
+    nlohmann::json resp;
+    if (r.exit_code == 0 && ParseJsonText(r.stdout_text, &resp) && resp.is_object() &&
+        JsonBool(resp, "ok", false)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(350));
+      std::string turn_err = ReadDshRecentTurnError(norm_sid, before_seq, started_ms - 1000);
+      if (!turn_err.empty()) {
+        if (turn_err.find("working-directory: directory does not exist") != std::string::npos ||
+            turn_err.find("is also unavailable") != std::string::npos) {
+          res.error_code = "WORKDIR_NOT_FOUND";
+          res.error_message = "该 DSH 会话绑定的工作目录不可用：" + turn_err;
+          res.fix_hint = "请确认目录是否存在，或在有效项目目录下新建 DSH 会话后再发送。";
+        } else {
+          res.error_code = "DSH_TURN_FAILED";
+          res.error_message = "DSH 桌面端本轮运行失败：" + turn_err;
+          res.fix_hint = "请在 DeepSeek Harness 桌面端查看该会话错误提示并清理排队消息。";
+        }
+        return res;
+      }
       res.ok = true;
       res.reply_text = "已通过 DSH 桌面桥接插件向会话发送消息（免 Key · 桌面实时可见）";
       return res;
     }
-    res.error_code = "BRIDGE_PROMPT_FAILED";
-    res.error_message = Trim(r.stdout_text + " " + r.stderr_text);
+    ApplyDshBridgeError(r, "BRIDGE_PROMPT_FAILED", &res);
     return res;
   }
+
   res.mode = "cli_native";
+  std::string cli_cwd =
+      JsonlMirrorStore::ResolveWorkspaceDir(session_cwd.empty() ? cwd : session_cwd);
   auto r = RunCommand(std::string(ShellQuote(kDshCliPath)) +
                           " headless --json --approval-policy never --session-id " +
                           ShellQuote(norm_sid) + " " + ShellQuote(prompt),
-                      cwd, 60000);
+                      cli_cwd, 60000);
   if (r.stdout_text.find("MISSING_CREDENTIAL") != std::string::npos) {
     res.error_code = "MISSING_CREDENTIAL";
     res.error_message = "DSH headless 缺少凭证";

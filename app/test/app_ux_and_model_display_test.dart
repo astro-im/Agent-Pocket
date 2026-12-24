@@ -465,4 +465,252 @@ void main() {
       ctrl.dispose();
     });
   });
+
+  group('REQ-003: Multi-question wizard card', () {
+    testWidgets('single question keeps direct one-tap submit without wizard chrome', (tester) async {
+      tester.view.physicalSize = const Size(430, 932);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final sdk = _TestRelaySdk();
+      final ctrl = _buildSeededController(sdk, tmpDir);
+      final sess = PocketSession(
+        localId: 's_single_q',
+        runtimeSessionId: 'rs_single_q',
+        machineUid: 'pc_mac',
+        toolId: 'antigravity',
+        cwd: '/repo',
+        title: 'Single Question Session',
+        messages: [
+          ChatEntry(
+            kind: MessageKind.question,
+            text: '是否继续执行？',
+            options: const ['继续', '取消'],
+          ),
+        ],
+      );
+      ctrl.sessions.add(sess);
+
+      await tester.pumpWidget(AgentPocketApp(controllerOverride: ctrl));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Single Question Session'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('是否继续执行？'), findsOneWidget);
+      expect(find.text('1 / 1'), findsNothing);
+      expect(find.text('下一题'), findsNothing);
+
+      await tester.tap(find.text('继续'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+
+      final submits = sdk.sent.where((e) => (e['envelope'] as Map)['kind'] == 'task.submit').toList();
+      expect(submits.length, 1);
+      expect((submits.first['envelope'] as Map)['prompt'], '继续');
+      expect(sess.messages.first.selectedOption, '继续');
+      ctrl.dispose();
+    });
+
+    testWidgets('multi-question aggregates into step wizard, supports back-edit, and submits once',
+        (tester) async {
+      tester.view.physicalSize = const Size(430, 932);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final sdk = _TestRelaySdk();
+      final ctrl = _buildSeededController(sdk, tmpDir);
+      final sess = PocketSession(
+        localId: 's_multi_q',
+        runtimeSessionId: 'rs_multi_q',
+        machineUid: 'pc_mac',
+        toolId: 'antigravity',
+        cwd: '/repo',
+        title: 'Multi Question Session',
+        messages: [
+          ChatEntry(
+            kind: MessageKind.question,
+            text: '第一题：选择目标环境',
+            options: const ['开发环境', '生产环境'],
+            questionGroupId: 'qg_demo_1',
+          ),
+          ChatEntry(
+            kind: MessageKind.question,
+            text: '第二题：勾选需要构建的端',
+            options: const ['iOS', 'Android', 'macOS'],
+            isMultiSelect: true,
+            questionGroupId: 'qg_demo_1',
+          ),
+          ChatEntry(
+            kind: MessageKind.question,
+            text: '第三题：补充发布策略',
+            options: const ['立即发布', '仅生成产物'],
+            questionGroupId: 'qg_demo_1',
+          ),
+        ],
+      );
+      ctrl.sessions.add(sess);
+
+      await tester.pumpWidget(AgentPocketApp(controllerOverride: ctrl));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Multi Question Session'));
+      await tester.pumpAndSettle();
+      sdk.sent.clear();
+
+      // Only question 1 is shown initially, with 1 / 3 progress indicator
+      expect(find.text('1 / 3'), findsOneWidget);
+      expect(find.text('第一题：选择目标环境'), findsOneWidget);
+      expect(find.text('第二题：勾选需要构建的端'), findsNothing);
+      expect(find.text('第三题：补充发布策略'), findsNothing);
+
+      // Step 1: pick single-select -> auto advances to step 2 without sending task.submit yet
+      await tester.tap(find.text('开发环境'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('2 / 3'), findsOneWidget);
+      expect(find.text('第二题：勾选需要构建的端'), findsOneWidget);
+      expect(
+        sdk.sent.where((e) => (e['envelope'] as Map)['kind'] == 'task.submit'),
+        isEmpty,
+      );
+
+      // Step 2: pick two multi-select options
+      await tester.tap(find.text('iOS'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Android'));
+      await tester.pumpAndSettle();
+
+      // Navigate back to step 1 and revise choice
+      await tester.tap(find.text('上一题'));
+      await tester.pumpAndSettle();
+      expect(find.text('1 / 3'), findsOneWidget);
+      await tester.tap(find.text('生产环境'));
+      await tester.pumpAndSettle();
+
+      // Auto-advanced back to step 2; step 2 picks are preserved, tap 下一题 -> step 3
+      expect(find.text('2 / 3'), findsOneWidget);
+      await tester.tap(find.text('下一题'));
+      await tester.pumpAndSettle();
+      expect(find.text('3 / 3'), findsOneWidget);
+      expect(find.text('第三题：补充发布策略'), findsOneWidget);
+
+      // Step 3: use custom reply
+      await tester.tap(find.text('自定义回复'));
+      await tester.pumpAndSettle();
+      final customField = find.byWidgetPredicate(
+        (w) => w is TextField && w.decoration?.hintText == '输入你的自定义选择或说明…',
+      );
+      expect(customField, findsOneWidget);
+      await tester.enterText(customField, '灰度 10% 发布');
+      await tester.pumpAndSettle();
+
+      // Still no submit until tapping final submit button
+      expect(
+        sdk.sent.where((e) => (e['envelope'] as Map)['kind'] == 'task.submit'),
+        isEmpty,
+      );
+
+      expect(find.text('提交全部 (3/3)'), findsOneWidget);
+      await tester.tap(find.text('提交全部 (3/3)'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+
+      // Unified single task.submit sent with all 3 answers
+      final submits =
+          sdk.sent.where((e) => (e['envelope'] as Map)['kind'] == 'task.submit').toList();
+      expect(submits.length, 1);
+      final prompt = (submits.first['envelope'] as Map)['prompt'].toString();
+      expect(prompt, contains('1. 第一题：选择目标环境：生产环境'));
+      expect(prompt, contains('2. 第二题：勾选需要构建的端：iOS；Android'));
+      expect(prompt, contains('3. 第三题：补充发布策略：灰度 10% 发布'));
+
+      // Card transitions into compact answered summary
+      expect(find.text('已提交选择'), findsOneWidget);
+      expect(find.text('共 3 题'), findsOneWidget);
+      expect(sess.hasUnansweredQuestion, isFalse);
+      ctrl.dispose();
+    });
+  });
+
+  group('REQ-005: Explicit dismiss keyboard button in composer', () {
+    testWidgets('shows hide keyboard button when focused or soft keyboard open, and dismisses on tap (phone & iPad)',
+        (tester) async {
+      // 1. Phone layout
+      tester.view.physicalSize = const Size(430, 932);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final sdk = _TestRelaySdk();
+      final ctrl = _buildSeededController(sdk, tmpDir);
+      final sess = PocketSession(
+        localId: 's_kb_btn',
+        runtimeSessionId: 'rs_kb_btn',
+        machineUid: 'pc_mac',
+        toolId: 'codex',
+        cwd: '/repo',
+        title: 'Dismiss Btn Session',
+        messages: [
+          ChatEntry(kind: MessageKind.assistant, text: 'Ready for input'),
+        ],
+      );
+      ctrl.sessions.add(sess);
+
+      await tester.pumpWidget(AgentPocketApp(controllerOverride: ctrl));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Dismiss Btn Session'));
+      await tester.pumpAndSettle();
+
+      final btnFinder = find.byKey(const ValueKey('composer_dismiss_keyboard_btn'));
+      final inputFinder = find.byType(TextField);
+      bool inputFocused() => tester.widget<TextField>(inputFinder).focusNode?.hasFocus ?? false;
+
+      // Initially hidden when keyboard closed & unfocused
+      expect(btnFinder, findsNothing);
+
+      // Focus input -> button appears with keyboard_hide_rounded icon
+      await tester.tap(inputFinder);
+      await tester.pumpAndSettle();
+      expect(inputFocused(), isTrue);
+      expect(btnFinder, findsOneWidget);
+      expect(find.byIcon(Icons.keyboard_hide_rounded), findsOneWidget);
+
+      // Type text -> both dismiss button and Send button are visible without interference
+      await tester.enterText(inputFinder, 'Still typing');
+      await tester.pumpAndSettle();
+      expect(btnFinder, findsOneWidget);
+      expect(find.text('发送'), findsOneWidget);
+
+      // Tap explicit dismiss button -> unfocuses input and hides button
+      await tester.tap(btnFinder);
+      await tester.pumpAndSettle();
+      expect(inputFocused(), isFalse);
+      expect(btnFinder, findsNothing);
+
+      // Soft keyboard viewInsets > 0 also reveals the button
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+      expect(btnFinder, findsOneWidget);
+
+      // 2. iPad split layout
+      tester.view.resetViewInsets();
+      tester.view.physicalSize = const Size(1024, 768);
+      await tester.pumpAndSettle();
+      expect(btnFinder, findsNothing);
+
+      await tester.tap(inputFinder);
+      await tester.pumpAndSettle();
+      expect(inputFocused(), isTrue);
+      expect(btnFinder, findsOneWidget);
+
+      await tester.tap(btnFinder);
+      await tester.pumpAndSettle();
+      expect(inputFocused(), isFalse);
+      expect(btnFinder, findsNothing);
+
+      ctrl.dispose();
+    });
+  });
 }
