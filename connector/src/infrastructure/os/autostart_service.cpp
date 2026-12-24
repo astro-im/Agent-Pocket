@@ -81,9 +81,12 @@ bool InstallAndStartSystemService(const std::string& self_exe,
   auto r = RunCommand(
       "uid=$(id -u); "
       "launchctl enable \"gui/${uid}/com.agentpocket.connector\" >/dev/null 2>&1 || true; "
-      "(launchctl bootstrap \"gui/${uid}\" " + ShellQuote(plist_path) + " >/dev/null 2>&1 || "
-      "launchctl load -w " + ShellQuote(plist_path) + " >/dev/null 2>&1) && "
-      "(launchctl kickstart -k \"gui/${uid}/com.agentpocket.connector\" >/dev/null 2>&1 || true)",
+      "if launchctl bootstrap \"gui/${uid}\" " + ShellQuote(plist_path) + " >/dev/null 2>&1; then "
+      "  true; "
+      "else "
+      "  launchctl load -w " + ShellQuote(plist_path) + " >/dev/null 2>&1 || true; "
+      "  launchctl kickstart -k \"gui/${uid}/com.agentpocket.connector\" >/dev/null 2>&1 || true; "
+      "fi",
       "", 4000);
   if (r.exit_code == 0) {
     if (out_mode) *out_mode = "launchd";

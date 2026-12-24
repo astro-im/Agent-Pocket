@@ -1,7 +1,9 @@
 #include "infrastructure/engines/cursor_engine.hpp"
 
 #include "infrastructure/engines/grok_daemon_client.hpp"
+#include "infrastructure/engines/grok_daemon_interactions.hpp"
 #include "infrastructure/os/engine_helpers.hpp"
+#include "infrastructure/storage/json_sqlite_helpers.hpp"
 #include "infrastructure/storage/jsonl_mirror_store.hpp"
 #include "shell_util.hpp"
 
@@ -11,6 +13,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <sstream>
 
@@ -159,7 +162,7 @@ std::vector<std::string> FetchCursorCliModels(const std::string& agent_bin) {
   static std::vector<std::string> cached_models;
   std::lock_guard<std::mutex> lk(models_mu);
   if (cached_models.empty()) {
-    auto mr = RunCommand(ShellQuote(agent_bin) + " --list-models 2>/dev/null", "", 5000);
+    auto mr = RunCommand(ShellQuote(agent_bin) + " --list-models", "", 5000);
     std::istringstream iss(mr.stdout_text);
     std::string line;
     while (std::getline(iss, line) && cached_models.size() < 12) {
@@ -321,45 +324,65 @@ ActionResult CursorEngine::TriggerLogin() {
 }
 
 std::vector<ProjectSummary> CursorEngine::ListProjects() {
-  const char* py = R"PY(
-import json, os
-home = os.path.expanduser("~")
-seen = {}
-sess_dir = os.path.join(home, ".grok/agent-host-daemon/sessions")
-if os.path.isdir(sess_dir):
-    for sid in os.listdir(sess_dir):
-        mp = os.path.join(sess_dir, sid, "meta.json")
-        if not os.path.isfile(mp): continue
-        try:
-            m = json.load(open(mp))
-            if m.get("isArchived"): continue
-            ts = int(m.get("updatedAtMs") or m.get("createdAtMs") or 0)
-            for wp in (m.get("workspacePaths") or []):
-                wp = str(wp).rstrip("/")
-                if wp and os.path.isdir(wp) and ts > seen.get(wp, -1): seen[wp] = ts
-        except Exception:
-            pass
-picker = os.path.join(home, ".grok/build-desktop/picker-cache.json")
-if os.path.isfile(picker):
-    try:
-        for acc in (json.load(open(picker)).get("accounts") or {}).values():
-            for wp, info in (((acc.get("slots") or {}).get("remotes") or {}).get("value") or {}).items():
-                wp = str(wp).rstrip("/")
-                ts = int((info or {}).get("atMs") or 0)
-                if wp and os.path.isdir(wp) and ts > seen.get(wp, -1): seen[wp] = ts
-    except Exception:
-        pass
-for wp, _ in sorted(seen.items(), key=lambda kv: kv[1], reverse=True)[:100]:
-    name = (os.path.basename(wp) or wp).replace("\t", " ").replace("\n", " ")
-    print(f"{wp}\t{name}\t{wp}")
-)PY";
-  auto r = RunCommand(std::string("python3 -c ") + ShellQuote(py), "", 4000);
-  auto out = r.exit_code == 0 ? JsonlMirrorStore::ParseProjectTsv(Id(), r.stdout_text)
-                              : std::vector<ProjectSummary>{};
+  const std::string home = HomeDir();
+  std::map<std::string, int64_t> seen;
+  auto record_wp = [&](const std::string& raw_wp, int64_t ts) {
+    std::string wp = StripTrailingSlash(raw_wp);
+    if (wp.empty()) return;
+    std::error_code ec;
+    if (!fs::is_directory(fs::path(wp), ec)) return;
+    auto it = seen.find(wp);
+    if (it == seen.end() || ts > it->second) seen[wp] = ts;
+  };
+
+  std::error_code ec;
+  fs::path sess_dir = fs::path(home) / ".grok" / "agent-host-daemon" / "sessions";
+  if (fs::is_directory(sess_dir, ec)) {
+    for (const auto& entry : fs::directory_iterator(sess_dir, ec)) {
+      nlohmann::json m;
+      if (!LoadJsonFile((entry.path() / "meta.json").string(), &m) || !m.is_object()) continue;
+      if (JsonBool(m, "isArchived")) continue;
+      int64_t ts = JsonInt64(m, "updatedAtMs", JsonInt64(m, "createdAtMs", 0));
+      if (m.contains("workspacePaths") && m["workspacePaths"].is_array()) {
+        for (const auto& item : m["workspacePaths"]) {
+          if (item.is_string()) record_wp(item.get<std::string>(), ts);
+        }
+      }
+    }
+  }
+
+  nlohmann::json picker;
+  if (LoadJsonFile((fs::path(home) / ".grok" / "build-desktop" / "picker-cache.json").string(),
+                   &picker) &&
+      picker.is_object() && picker.contains("accounts") && picker["accounts"].is_object()) {
+    for (const auto& [_, acc] : picker["accounts"].items()) {
+      if (!acc.is_object() || !acc.contains("slots") || !acc["slots"].is_object()) continue;
+      const auto& slots = acc["slots"];
+      if (!slots.contains("remotes") || !slots["remotes"].is_object()) continue;
+      const auto& remotes = slots["remotes"];
+      if (!remotes.contains("value") || !remotes["value"].is_object()) continue;
+      for (const auto& [wp, info] : remotes["value"].items()) {
+        int64_t ts = info.is_object() ? JsonInt64(info, "atMs", 0) : 0;
+        record_wp(wp, ts);
+      }
+    }
+  }
+
+  std::vector<std::pair<std::string, int64_t>> sorted(seen.begin(), seen.end());
+  std::sort(sorted.begin(), sorted.end(),
+            [](const auto& a, const auto& b) { return a.second > b.second; });
+  std::vector<ProjectSummary> out;
+  for (size_t i = 0; i < sorted.size() && i < 100; ++i) {
+    ProjectSummary ps;
+    ps.tool_id = Id();
+    ps.id = sorted[i].first;
+    ps.name = SanitizeInlineText(BasenameOfPath(sorted[i].first));
+    ps.path = sorted[i].first;
+    out.push_back(std::move(ps));
+  }
   if (out.empty()) {
     std::string root = HomeDir() + "/.cursor/projects";
     if (PathExists(root)) {
-      std::error_code ec;
       int added = 0;
       for (const auto& entry : fs::directory_iterator(root, ec)) {
         if (!entry.is_directory(ec)) continue;
@@ -386,67 +409,94 @@ std::vector<SessionSummary> CursorEngine::ListSessions(int limit) {
     auto live = ListGrokDaemonSessions(sock, limit);
     if (!live.empty()) return live;
   }
-  const char* py = R"PY(
-import datetime, json, os, re, sys
-limit = int(sys.argv[1])
-home = os.path.expanduser("~")
-by_sid = {}
-def fmt_ms(ms):
-    try:
-        v = float(ms)
-        if v <= 0: return ""
-        if v > 1e11: v /= 1000.0
-        return datetime.datetime.fromtimestamp(v, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    except Exception:
-        return ""
-sess_dir = os.path.join(home, ".grok/agent-host-daemon/sessions")
-if os.path.isdir(sess_dir):
-    for sid in os.listdir(sess_dir):
-        mp = os.path.join(sess_dir, sid, "meta.json")
-        if not os.path.isfile(mp): continue
-        try:
-            m = json.load(open(mp))
-            if m.get("isArchived"): continue
-            real_sid = m.get("sessionId") or sid
-            title = (m.get("title") or "").strip()
-            wps = m.get("workspacePaths") or []
-            cwd = str(wps[0]).rstrip("/") if wps else ""
-            upd_ms = int(m.get("updatedAtMs") or m.get("createdAtMs") or 0)
-            by_sid[real_sid] = (upd_ms, real_sid, title or real_sid, cwd, fmt_ms(upd_ms), "grok_build")
-        except Exception:
-            pass
-cur_proj = os.path.join(home, ".cursor/projects")
-if os.path.isdir(cur_proj):
-    for slug in os.listdir(cur_proj):
-        tr = os.path.join(cur_proj, slug, "agent-transcripts")
-        if not os.path.isdir(tr): continue
-        for sid in os.listdir(tr):
-            fp = os.path.join(tr, sid, f"{sid}.jsonl")
-            if not os.path.isfile(fp): continue
-            try:
-                upd_ms = int(os.path.getmtime(fp) * 1000)
-                prev = by_sid.get(sid)
-                if prev and prev[0] >= upd_ms: continue
-                title = prev[2] if prev else sid
-                if not prev:
-                    first = open(fp, encoding="utf-8", errors="ignore").readline()
-                    m_q = re.search(r"<user_query>\s*(.*?)\s*</user_query>", first, re.S)
-                    if m_q and m_q.group(1).strip():
-                        title = m_q.group(1).strip()[:60]
-                cwd = prev[3] if (prev and prev[3]) else slug
-                by_sid[sid] = (upd_ms, sid, title, cwd, fmt_ms(upd_ms), "cursor_cli")
-            except Exception:
-                pass
-for _, sid, title, cwd, upd, st in sorted(by_sid.values(), key=lambda x: x[0], reverse=True)[:limit]:
-    print(f"{sid}\t{title.replace(chr(9), ' ').replace(chr(10), ' ')}\t{cwd.replace(chr(9), ' ').replace(chr(10), ' ')}\t{upd}\t{st}")
-)PY";
-  auto r = RunCommand(std::string("python3 -c ") + ShellQuote(py) + " " + std::to_string(limit), "", 5000);
-  return r.exit_code == 0 ? JsonlMirrorStore::ParseSessionTsv(Id(), r.stdout_text)
-                          : std::vector<SessionSummary>{};
+
+  struct Row {
+    int64_t upd_ms = 0;
+    SessionSummary summary;
+  };
+  const std::string home = HomeDir();
+  std::map<std::string, Row> by_sid;
+  std::error_code ec;
+
+  fs::path sess_dir = fs::path(home) / ".grok" / "agent-host-daemon" / "sessions";
+  if (fs::is_directory(sess_dir, ec)) {
+    for (const auto& entry : fs::directory_iterator(sess_dir, ec)) {
+      std::string dir_sid = entry.path().filename().string();
+      nlohmann::json m;
+      if (!LoadJsonFile((entry.path() / "meta.json").string(), &m) || !m.is_object()) continue;
+      if (JsonBool(m, "isArchived")) continue;
+      std::string real_sid = JsonString(m, "sessionId", dir_sid);
+      if (real_sid.empty()) real_sid = dir_sid;
+      std::string title = SanitizeInlineText(JsonString(m, "title"));
+      std::string cwd;
+      if (m.contains("workspacePaths") && m["workspacePaths"].is_array() &&
+          !m["workspacePaths"].empty() && m["workspacePaths"][0].is_string()) {
+        cwd = StripTrailingSlash(m["workspacePaths"][0].get<std::string>());
+      }
+      int64_t upd_ms = JsonInt64(m, "updatedAtMs", JsonInt64(m, "createdAtMs", 0));
+      SessionSummary ss;
+      ss.tool_id = Id();
+      ss.session_id = real_sid;
+      ss.title = title.empty() ? real_sid : title;
+      ss.project_path = SanitizeInlineText(cwd);
+      ss.updated_at = FormatEpochIsoUtc(static_cast<double>(upd_ms));
+      ss.status = "grok_desktop";
+      by_sid[real_sid] = Row{upd_ms, std::move(ss)};
+    }
+  }
+
+  fs::path cur_proj = fs::path(home) / ".cursor" / "projects";
+  if (fs::is_directory(cur_proj, ec)) {
+    for (const auto& p_entry : fs::directory_iterator(cur_proj, ec)) {
+      if (!p_entry.is_directory(ec)) continue;
+      std::string slug = p_entry.path().filename().string();
+      fs::path tr = p_entry.path() / "agent-transcripts";
+      if (!fs::is_directory(tr, ec)) continue;
+      for (const auto& s_entry : fs::directory_iterator(tr, ec)) {
+        std::string sid = s_entry.path().filename().string();
+        fs::path fp = s_entry.path() / (sid + ".jsonl");
+        if (!fs::is_regular_file(fp, ec)) continue;
+        int64_t upd_ms = FileMtimeMs(fp.string());
+        auto it = by_sid.find(sid);
+        if (it != by_sid.end() && it->second.upd_ms >= upd_ms) continue;
+        std::string title = (it != by_sid.end()) ? it->second.summary.title : sid;
+        if (it == by_sid.end()) {
+          std::ifstream in(fp);
+          std::string first_line;
+          if (std::getline(in, first_line)) {
+            std::string q = ExtractTagInner(ExtractJsonStringField(first_line, "text"), "user_query");
+            q = SanitizeInlineText(q);
+            if (!q.empty()) title = q.size() > 60 ? q.substr(0, 60) : q;
+          }
+        }
+        std::string cwd = (it != by_sid.end() && !it->second.summary.project_path.empty())
+                              ? it->second.summary.project_path
+                              : slug;
+        SessionSummary ss;
+        ss.tool_id = Id();
+        ss.session_id = sid;
+        ss.title = title;
+        ss.project_path = SanitizeInlineText(cwd);
+        ss.updated_at = FormatEpochIsoUtc(static_cast<double>(upd_ms));
+        ss.status = "cursor_cli";
+        by_sid[sid] = Row{upd_ms, std::move(ss)};
+      }
+    }
+  }
+
+  std::vector<Row> rows;
+  rows.reserve(by_sid.size());
+  for (auto& [_, row] : by_sid) rows.push_back(std::move(row));
+  std::sort(rows.begin(), rows.end(),
+            [](const Row& a, const Row& b) { return a.upd_ms > b.upd_ms; });
+  std::vector<SessionSummary> out;
+  for (size_t i = 0; i < rows.size() && static_cast<int>(i) < limit; ++i) {
+    out.push_back(std::move(rows[i].summary));
+  }
+  return out;
 }
 
 std::vector<SessionMessage> CursorEngine::ReadSession(const std::string& session_id, int max_messages) {
-  std::vector<SessionMessage> msgs;
   std::string grok_path = FindSessionFileByPrefix(
       HomeDir() + "/.grok/agent-host-daemon/projects", session_id, ".jsonl");
   std::string cursor_path = FindSessionFileByPrefix(
@@ -460,21 +510,7 @@ std::vector<SessionMessage> CursorEngine::ReadSession(const std::string& session
     auto t2 = fs::last_write_time(cursor_path, ec2);
     if (!ec1 && !ec2 && t2 > t1) path = cursor_path;
   }
-  std::ifstream in(path);
-  std::string line;
-  while (std::getline(in, line)) {
-    if (line.find("\"role\":\"user\"") != std::string::npos) {
-      std::string t = Trim(ExtractTagInner(ExtractJsonStringField(line, "text"), "user_query"));
-      if (!t.empty()) msgs.push_back({"user", t});
-    } else if (line.find("\"role\":\"assistant\"") != std::string::npos) {
-      std::string t = Trim(ExtractJsonStringField(line, "text"));
-      if (!t.empty()) msgs.push_back({"assistant", t});
-    }
-  }
-  if (static_cast<int>(msgs.size()) > max_messages) {
-    msgs.erase(msgs.begin(), msgs.end() - max_messages);
-  }
-  return msgs;
+  return interactions_.ReadTranscriptMessages(path, max_messages);
 }
 
 ActionResult CursorEngine::CreateSession(const std::string& cwd,
@@ -656,6 +692,22 @@ ActionResult CursorEngine::DeleteSession(const std::string& session_id) {
   res.mode = "soft_delete";
   res.reply_text = "已移入回收站 (~/.agent-pocket/trash/cursor)";
   return res;
+}
+
+bool CursorEngine::IsSessionRunning(const std::string& session_id) {
+  return interactions_.IsSessionRunning(FindGrokDaemonSocket(), session_id);
+}
+
+PendingInteraction CursorEngine::DetectPendingApproval(const std::string& session_id) {
+  return interactions_.DetectPendingApproval(FindGrokDaemonSocket(), session_id);
+}
+
+ActionResult CursorEngine::SubmitApprovalDecision(const std::string& session_id,
+                                                  const std::string& approval_id,
+                                                  const std::string& decision,
+                                                  const std::string& reason) {
+  return interactions_.SubmitApprovalDecision(FindGrokDaemonSocket(), session_id, approval_id,
+                                              decision, reason);
 }
 
 }  // namespace agent_pocket

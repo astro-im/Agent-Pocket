@@ -29,7 +29,7 @@ namespace fs = std::filesystem;
 using namespace agent_pocket;
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.5"
+#define AGENT_POCKET_VERSION "0.3.6"
 #endif
 #ifndef AGENT_POCKET_DEFAULT_APP_ID
 #define AGENT_POCKET_DEFAULT_APP_ID ""
@@ -375,16 +375,35 @@ int main(int argc, char** argv) {
     }
     bool run_once = HasFlag(argc, argv, "--once");
 
-    std::cout << "\n  Agent-Pocket Connector v" << AGENT_POCKET_VERSION
-              << " (C++ · im_net_sdk " << RelayClient::SdkVersion() << ")\n";
-    auto results = RunFourToolDoctor();
-    int ready = PrintDoctorReport(results);
-
     std::string state_dir = HomeDir() + "/.agent-pocket";
     std::error_code ec;
     fs::create_directories(state_dir + "/sdk_data", ec);
     RestrictPermissions(state_dir, true);
     RotateLogFileIfNeeded(state_dir + "/connector.log");
+
+    ::signal(SIGINT, OnSignal);
+    ::signal(SIGTERM, OnSignal);
+
+    ConnectorInstanceLock instance_lock;
+    if (!run_once) {
+      int holder_pid = 0;
+      if (!instance_lock.Acquire(state_dir, &holder_pid)) {
+        std::cout << "\n  ⚠ 检测到另一个 Agent-Pocket Connector 实例正在运行"
+                  << (holder_pid > 0 ? " (PID " + std::to_string(holder_pid) + ")" : "")
+                  << "，当前进程已退出以避免双活冲突。\n\n" << std::flush;
+        return 0;
+      }
+      int cleaned = CleanupStrayConnectorProcesses();
+      if (cleaned > 0) {
+        std::cout << "  ✓ 已自动清理 " << cleaned << " 个历史残留的旧 Connector 进程。\n"
+                  << std::flush;
+      }
+    }
+
+    std::cout << "\n  Agent-Pocket Connector v" << AGENT_POCKET_VERSION
+              << " (C++ · im_net_sdk " << RelayClient::SdkVersion() << ")\n";
+    auto results = RunFourToolDoctor();
+    int ready = PrintDoctorReport(results);
 
     auto dotenv = LoadDotEnv(state_dir + "/.env");
     auto get_cfg = [&](const std::string& flag, const char* env_key, const char* builtin_default) {

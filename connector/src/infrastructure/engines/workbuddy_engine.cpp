@@ -1,14 +1,19 @@
 #include "infrastructure/engines/workbuddy_engine.hpp"
 
 #include "infrastructure/os/engine_helpers.hpp"
+#include "infrastructure/storage/json_sqlite_helpers.hpp"
 #include "infrastructure/storage/jsonl_mirror_store.hpp"
 #include "shell_util.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <mutex>
+#include <regex>
+#include <set>
 #include <sstream>
 
 namespace fs = std::filesystem;
@@ -296,11 +301,11 @@ ToolCheckResult WorkBuddyEngine::Check() {
       }
     }
     if (!hit) {
-      auto cnt = RunCommand(
-          "python3 -c \"import os,sqlite3; p=os.path.expanduser('~/.workbuddy/workbuddy.db'); "
-          "c=sqlite3.connect(p); print(c.execute('SELECT COUNT(*) FROM sessions WHERE deleted_at IS NULL OR deleted_at<=0').fetchone()[0])\" 2>/dev/null",
-          "", 2500);
-      r.session_count = std::atoi(Trim(cnt.stdout_text).c_str());
+      SqliteReadOnlyDb db;
+      if (db.Open(wb_db)) {
+        r.session_count = static_cast<int>(db.QueryInt64(
+            "SELECT COUNT(*) FROM sessions WHERE deleted_at IS NULL OR deleted_at<=0"));
+      }
       std::lock_guard<std::mutex> lk(cnt_mu);
       cached_sig = sig;
       cached_cnt = r.session_count;
@@ -434,36 +439,38 @@ ActionResult WorkBuddyEngine::TriggerLogin() {
 }
 
 std::vector<ProjectSummary> WorkBuddyEngine::ListProjects() {
-  const char* py = R"PY(
-import os, sqlite3
-db_path = os.path.expanduser("~/.workbuddy/workbuddy.db")
-seen = {}
-if os.path.isfile(db_path):
-    try:
-        conn = sqlite3.connect(db_path)
-        for sql in [
-            "SELECT path, last_opened_at FROM workspaces",
-            "SELECT primary_folder_path, updated_at FROM spaces WHERE deleted_at <= 0 AND primary_folder_path IS NOT NULL",
-            "SELECT cwd, updated_at FROM sessions WHERE (deleted_at IS NULL OR deleted_at <= 0)",
-        ]:
-            try:
-                for p, ts in conn.execute(sql):
-                    wp = str(p or "").strip().rstrip("/")
-                    t = int(ts or 0)
-                    if wp and os.path.isdir(wp) and t > seen.get(wp, -1):
-                        seen[wp] = t
-            except Exception:
-                pass
-        conn.close()
-    except Exception:
-        pass
-for wp, _ in sorted(seen.items(), key=lambda kv: kv[1], reverse=True)[:100]:
-    name = (os.path.basename(wp) or wp).replace("\t", " ").replace("\n", " ")
-    print(f"{wp}\t{name}\t{wp}")
-)PY";
-  auto r = RunCommand(std::string("python3 -c ") + ShellQuote(py), "", 3500);
-  return r.exit_code == 0 ? JsonlMirrorStore::ParseProjectTsv(Id(), r.stdout_text)
-                          : std::vector<ProjectSummary>{};
+  std::map<std::string, int64_t> seen;
+  SqliteReadOnlyDb db;
+  if (db.Open(HomeDir() + "/.workbuddy/workbuddy.db")) {
+    const char* queries[] = {
+        "SELECT path, last_opened_at FROM workspaces",
+        "SELECT primary_folder_path, updated_at FROM spaces WHERE deleted_at <= 0 AND primary_folder_path IS NOT NULL",
+        "SELECT cwd, updated_at FROM sessions WHERE (deleted_at IS NULL OR deleted_at <= 0)",
+    };
+    std::error_code ec;
+    for (const char* sql : queries) {
+      db.ForEachRow(sql, {}, [&](sqlite3_stmt* stmt) {
+        std::string wp = StripTrailingSlash(Trim(SqliteReadOnlyDb::ColText(stmt, 0)));
+        int64_t ts = SqliteReadOnlyDb::ColInt64(stmt, 1);
+        if (wp.empty() || !fs::is_directory(fs::path(wp), ec)) return;
+        auto it = seen.find(wp);
+        if (it == seen.end() || ts > it->second) seen[wp] = ts;
+      });
+    }
+  }
+  std::vector<std::pair<std::string, int64_t>> sorted(seen.begin(), seen.end());
+  std::sort(sorted.begin(), sorted.end(),
+            [](const auto& a, const auto& b) { return a.second > b.second; });
+  std::vector<ProjectSummary> out;
+  for (size_t i = 0; i < sorted.size() && i < 100; ++i) {
+    ProjectSummary ps;
+    ps.tool_id = Id();
+    ps.id = sorted[i].first;
+    ps.name = SanitizeInlineText(BasenameOfPath(sorted[i].first));
+    ps.path = sorted[i].first;
+    out.push_back(std::move(ps));
+  }
+  return out;
 }
 
 std::vector<SessionSummary> WorkBuddyEngine::ListSessions(int limit) {
@@ -485,69 +492,98 @@ std::vector<SessionSummary> WorkBuddyEngine::ListSessions(int limit) {
     }
   }
 
-  const char* py = R"PY(
-import datetime, json, os, sqlite3, sys
-limit = int(sys.argv[1])
-home = os.path.expanduser("~")
-trash_dir = os.path.join(home, ".agent-pocket/trash/workbuddy")
-deleted_ids = {fn[:-8] if fn.endswith(".deleted") else fn[:-6]
-               for fn in (os.listdir(trash_dir) if os.path.isdir(trash_dir) else [])
-               if fn.endswith((".deleted", ".jsonl"))}
+  std::set<std::string> deleted_ids;
+  std::error_code ec;
+  fs::path trash_dir = fs::path(home) / ".agent-pocket" / "trash" / "workbuddy";
+  if (fs::is_directory(trash_dir, ec)) {
+    for (const auto& entry : fs::directory_iterator(trash_dir, ec)) {
+      std::string fn = entry.path().filename().string();
+      if (fn.size() > 8 && fn.compare(fn.size() - 8, 8, ".deleted") == 0) {
+        deleted_ids.insert(fn.substr(0, fn.size() - 8));
+      } else if (fn.size() > 6 && fn.compare(fn.size() - 6, 6, ".jsonl") == 0) {
+        deleted_ids.insert(fn.substr(0, fn.size() - 6));
+      }
+    }
+  }
 
-def fmt_ms(ms):
-    try:
-        v = float(ms)
-        if v <= 0: return ""
-        if v > 1e11: v /= 1000.0
-        return datetime.datetime.fromtimestamp(v, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    except Exception:
-        return ""
+  struct Row {
+    int64_t upd_ms = 0;
+    SessionSummary summary;
+  };
+  std::map<std::string, Row> by_sid;
+  SqliteReadOnlyDb db;
+  if (db.Open(wb_db)) {
+    db.ForEachRow(
+        "SELECT id, COALESCE(NULLIF(custom_title,''), title, ''), cwd, "
+        "COALESCE(updated_at, created_at, 0), COALESCE(status, 'completed') "
+        "FROM sessions WHERE (deleted_at IS NULL OR deleted_at <= 0)",
+        {}, [&](sqlite3_stmt* stmt) {
+          std::string sid = Trim(SqliteReadOnlyDb::ColText(stmt, 0));
+          if (sid.empty() || deleted_ids.count(sid) > 0) return;
+          std::string title = SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 1));
+          std::string cwd = SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 2));
+          int64_t upd_ms = SqliteReadOnlyDb::ColInt64(stmt, 3);
+          std::string status = Trim(SqliteReadOnlyDb::ColText(stmt, 4));
+          SessionSummary ss;
+          ss.tool_id = Id();
+          ss.session_id = sid;
+          ss.title = title.empty() ? sid : title;
+          ss.project_path = cwd;
+          ss.updated_at = FormatEpochIsoUtc(static_cast<double>(upd_ms));
+          ss.status = status.empty() ? "workbuddy" : status;
+          by_sid[sid] = {upd_ms, std::move(ss)};
+        });
+  }
 
-by_sid = {}
-db_path = os.path.join(home, ".workbuddy/workbuddy.db")
-if os.path.isfile(db_path):
-    try:
-        conn = sqlite3.connect(db_path)
-        for sid, title, cwd, upd_ms, status in conn.execute(
-            "SELECT id, COALESCE(NULLIF(custom_title,''), title, ''), cwd, COALESCE(updated_at, created_at, 0), COALESCE(status, 'completed') "
-            "FROM sessions WHERE (deleted_at IS NULL OR deleted_at <= 0)"
-        ):
-            sid = str(sid or "").strip()
-            if sid and sid not in deleted_ids:
-                by_sid[sid] = (int(upd_ms or 0), sid, str(title or "").strip() or sid, str(cwd or "").strip(), fmt_ms(upd_ms), str(status or "workbuddy"))
-        conn.close()
-    except Exception:
-        pass
+  fs::path mirror_dir = fs::path(home) / ".agent-pocket" / "workbuddy-sessions";
+  if (fs::is_directory(mirror_dir, ec)) {
+    for (const auto& entry : fs::directory_iterator(mirror_dir, ec)) {
+      if (!entry.is_regular_file(ec)) continue;
+      std::string fn = entry.path().filename().string();
+      if (fn.size() <= 6 || fn.compare(fn.size() - 6, 6, ".jsonl") != 0) continue;
+      std::ifstream in(entry.path());
+      std::string line;
+      nlohmann::json meta;
+      bool has_meta = false;
+      while (std::getline(in, line)) {
+        nlohmann::json d;
+        if (ParseJsonText(line, &d) && d.is_object() && JsonString(d, "type") == "meta") {
+          meta = std::move(d);
+          has_meta = true;
+        }
+      }
+      if (!has_meta) continue;
+      std::string sid = Trim(JsonString(meta, "session_id", fn.substr(0, fn.size() - 6)));
+      if (sid.empty() || deleted_ids.count(sid) > 0) continue;
+      int64_t upd_ms = JsonInt64(meta, "updated_at_ms", FileMtimeMs(entry.path().string()));
+      auto it = by_sid.find(sid);
+      if (it != by_sid.end() && upd_ms < it->second.upd_ms) continue;
+      std::string title = SanitizeInlineText(JsonString(meta, "title"));
+      if (title.empty() && it != by_sid.end()) title = it->second.summary.title;
+      if (title.empty()) title = sid;
+      std::string cwd = SanitizeInlineText(JsonString(meta, "cwd"));
+      if (cwd.empty() && it != by_sid.end()) cwd = it->second.summary.project_path;
+      SessionSummary ss;
+      ss.tool_id = Id();
+      ss.session_id = sid;
+      ss.title = title;
+      ss.project_path = cwd;
+      ss.updated_at = FormatEpochIsoUtc(static_cast<double>(upd_ms));
+      ss.status = "workbuddy";
+      by_sid[sid] = {upd_ms, std::move(ss)};
+    }
+  }
 
-mirror_dir = os.path.join(home, ".agent-pocket/workbuddy-sessions")
-if os.path.isdir(mirror_dir):
-    for fn in os.listdir(mirror_dir):
-        if not fn.endswith(".jsonl"): continue
-        fp = os.path.join(mirror_dir, fn)
-        try:
-            meta = None
-            for line in open(fp, errors="ignore"):
-                d = json.loads(line)
-                if d.get("type") == "meta": meta = d
-            if meta:
-                sid = str(meta.get("session_id") or fn[:-6]).strip()
-                if not sid or sid in deleted_ids: continue
-                upd_ms = int(meta.get("updated_at_ms") or (os.path.getmtime(fp) * 1000))
-                prev = by_sid.get(sid)
-                title = str(meta.get("title") or (prev[2] if prev else "") or sid).strip()
-                cwd = str(meta.get("cwd") or (prev[3] if prev else "")).strip()
-                if not prev or upd_ms >= prev[0]:
-                    by_sid[sid] = (upd_ms, sid, title, cwd, fmt_ms(upd_ms), "workbuddy")
-        except Exception:
-            pass
-
-for _, sid, title, cwd, upd, st in sorted(by_sid.values(), key=lambda x: x[0], reverse=True)[:limit]:
-    print(f"{sid}\t{title.replace(chr(9), ' ').replace(chr(10), ' ')}\t{cwd.replace(chr(9), ' ').replace(chr(10), ' ')}\t{upd}\t{st}")
-)PY";
-  auto r = RunCommand(std::string("python3 -c ") + ShellQuote(py) + " " + std::to_string(limit), "", 5000);
-  auto out = r.exit_code == 0 ? JsonlMirrorStore::ParseSessionTsv(Id(), r.stdout_text)
-                              : std::vector<SessionSummary>{};
-  if (r.exit_code == 0) {
+  std::vector<Row> rows;
+  rows.reserve(by_sid.size());
+  for (auto& [_, row] : by_sid) rows.push_back(std::move(row));
+  std::sort(rows.begin(), rows.end(),
+            [](const Row& a, const Row& b) { return a.upd_ms > b.upd_ms; });
+  std::vector<SessionSummary> out;
+  for (size_t i = 0; i < rows.size() && static_cast<int>(i) < limit; ++i) {
+    out.push_back(std::move(rows[i].summary));
+  }
+  {
     std::lock_guard<std::mutex> lk(cache_mu);
     cached_sig = sig;
     cached_limit = limit;
@@ -558,51 +594,79 @@ for _, sid, title, cwd, upd, st in sorted(by_sid.values(), key=lambda x: x[0], r
 
 std::vector<SessionMessage> WorkBuddyEngine::ReadSession(const std::string& session_id,
                                                          int max_messages) {
-  const char* py = R"PY(
-import json, os, re, sys
-sid = sys.argv[1]
-home = os.path.expanduser("~")
-safe_key = re.sub(r"[^A-Za-z0-9_-]", "_", sid) or "unknown"
-out = []
-found_native = False
-for root_base in [os.path.join(home, ".workbuddy/projects"), os.path.join(home, ".codebuddy/projects")]:
-    if not os.path.isdir(root_base): continue
-    for root, _, files in os.walk(root_base):
-        if (sid + ".jsonl") in files:
-            found_native = True
-            for line in open(os.path.join(root, sid + ".jsonl"), errors="ignore"):
-                try: d = json.loads(line)
-                except Exception: continue
-                if d.get("type") != "message": continue
-                role = d.get("role", "")
-                if role not in ("user", "assistant"): continue
-                txt = "".join(c.get("text", "") for c in (d.get("content") or []) if isinstance(c, dict))
-                if role == "user":
-                    txt = re.sub(r"<system-reminder\b[^>]*>.*?</system-reminder>", "", txt, flags=re.S).strip()
-                    m = re.search(r"<user_query>(.*?)</user_query>", txt, flags=re.S)
-                    if m: txt = m.group(1).strip()
-                if txt.strip(): out.append((role, txt.strip()))
-            break
-    if found_native: break
+  std::vector<SessionMessage> out;
+  const std::string home = HomeDir();
+  std::string safe_key = session_id;
+  for (char& c : safe_key) {
+    if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') c = '_';
+  }
+  if (safe_key.empty()) safe_key = "unknown";
 
-mirror_fp = os.path.join(home, ".agent-pocket/workbuddy-sessions", safe_key + ".jsonl")
-if os.path.isfile(mirror_fp):
-    is_handoff, mirror_msgs = False, []
-    for line in open(mirror_fp, errors="ignore"):
-        try: d = json.loads(line)
-        except Exception: continue
-        if d.get("type") == "meta" and d.get("handoff"): is_handoff = True
-        elif d.get("role") in ("user", "assistant") and str(d.get("text") or "").strip():
-            mirror_msgs.append((d["role"], str(d["text"]).strip()))
-    if not found_native or is_handoff:
-        out.extend(mirror_msgs)
+  bool found_native = false;
+  static const std::regex kSysReminderRe(R"(<system-reminder\b[^>]*>[\s\S]*?</system-reminder>)");
+  std::error_code ec;
+  for (const std::string& root_base :
+       {home + "/.workbuddy/projects", home + "/.codebuddy/projects"}) {
+    if (!fs::is_directory(root_base, ec)) continue;
+    std::string target_name = session_id + ".jsonl";
+    for (const auto& entry : fs::recursive_directory_iterator(
+             root_base, fs::directory_options::skip_permission_denied, ec)) {
+      if (!entry.is_regular_file(ec) || entry.path().filename().string() != target_name) continue;
+      found_native = true;
+      std::ifstream in(entry.path());
+      std::string line;
+      while (std::getline(in, line)) {
+        nlohmann::json d;
+        if (!ParseJsonText(line, &d) || !d.is_object()) continue;
+        if (JsonString(d, "type") != "message") continue;
+        std::string role = JsonString(d, "role");
+        if (role != "user" && role != "assistant") continue;
+        std::string txt;
+        if (d.contains("content") && d["content"].is_array()) {
+          for (const auto& c : d["content"]) {
+            if (c.is_object()) txt += JsonString(c, "text");
+          }
+        }
+        if (role == "user") {
+          txt = Trim(std::regex_replace(txt, kSysReminderRe, ""));
+          txt = ExtractTagInner(txt, "user_query");
+        }
+        txt = Trim(txt);
+        if (!txt.empty()) out.push_back({role, std::move(txt)});
+      }
+      break;
+    }
+    if (found_native) break;
+  }
 
-for role, txt in out:
-    print(json.dumps({"role": role, "text": txt}, ensure_ascii=False))
-)PY";
-  auto r = RunCommand(std::string("python3 -c ") + ShellQuote(py) + " " + ShellQuote(session_id), "", 5000);
-  return r.exit_code == 0 ? JsonlMirrorStore::ParseMessageJsonLines(r.stdout_text, max_messages)
-                          : std::vector<SessionMessage>{};
+  fs::path mirror_fp = fs::path(home) / ".agent-pocket" / "workbuddy-sessions" / (safe_key + ".jsonl");
+  if (fs::is_regular_file(mirror_fp, ec)) {
+    bool is_handoff = false;
+    std::vector<SessionMessage> mirror_msgs;
+    std::ifstream in(mirror_fp);
+    std::string line;
+    while (std::getline(in, line)) {
+      nlohmann::json d;
+      if (!ParseJsonText(line, &d) || !d.is_object()) continue;
+      if (JsonString(d, "type") == "meta" && JsonBool(d, "handoff")) {
+        is_handoff = true;
+      } else {
+        std::string role = JsonString(d, "role");
+        std::string txt = Trim(JsonString(d, "text"));
+        if ((role == "user" || role == "assistant") && !txt.empty()) {
+          mirror_msgs.push_back({std::move(role), std::move(txt)});
+        }
+      }
+    }
+    if (!found_native || is_handoff) {
+      out.insert(out.end(), std::make_move_iterator(mirror_msgs.begin()),
+                 std::make_move_iterator(mirror_msgs.end()));
+    }
+  }
+  if (static_cast<int>(out.size()) > max_messages) {
+    out.erase(out.begin(), out.end() - max_messages);
+  }
+  return out;
 }
 
 }  // namespace agent_pocket

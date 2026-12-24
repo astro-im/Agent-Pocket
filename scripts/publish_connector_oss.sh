@@ -119,7 +119,7 @@ package_local_macos() {
     exit 1
   fi
   if [[ -n "$COMMIT_SHA" && "$COMMIT_SHA" != "unknown" ]]; then
-    if ! strings "$bin_path" | grep -Fqx "$COMMIT_SHA"; then
+    if ! grep -Fqa "$COMMIT_SHA" "$bin_path"; then
       echo "✗ 本机编译产物 commit 不匹配：期望包含 ${COMMIT_SHA}" >&2
       exit 1
     fi

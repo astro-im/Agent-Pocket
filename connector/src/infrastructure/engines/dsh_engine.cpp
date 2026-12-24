@@ -1,12 +1,16 @@
 #include "infrastructure/engines/dsh_engine.hpp"
 
 #include "infrastructure/os/engine_helpers.hpp"
+#include "infrastructure/storage/json_sqlite_helpers.hpp"
 #include "infrastructure/storage/jsonl_mirror_store.hpp"
 #include "shell_util.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <set>
 #include <sstream>
 
 namespace fs = std::filesystem;
@@ -132,99 +136,172 @@ ActionResult DshEngine::LaunchDesktopApp() {
 }
 
 std::vector<ProjectSummary> DshEngine::ListProjects() {
-  const char* py = R"PY(
-import json, os
-p = os.path.expanduser("~/.dsh/storages/workspace.json")
-if not os.path.exists(p): raise SystemExit(0)
-d = json.load(open(p))
-ws_map = d.get("tables", {}).get("workspaces", {})
-order = d.get("global", {}).get("workspaceIds", list(ws_map.keys()))
-seen = set()
-for wid in list(order) + list(ws_map.keys()):
-    if wid in seen or wid not in ws_map: continue
-    seen.add(wid)
-    w = ws_map[wid] or {}
-    wpath = w.get("path") or ""
-    wname = w.get("title") or w.get("name") or os.path.basename(wpath) or wid[:8]
-    if wpath: print(f"{wid}\t{wname}\t{wpath}")
-)PY";
-  auto r = RunCommand(std::string("python3 -c ") + ShellQuote(py), "", 3000);
-  return r.exit_code == 0 ? JsonlMirrorStore::ParseProjectTsv(Id(), r.stdout_text)
-                          : std::vector<ProjectSummary>{};
+  std::vector<ProjectSummary> out;
+  nlohmann::json d;
+  if (!LoadJsonFile(HomeDir() + "/.dsh/storages/workspace.json", &d) || !d.is_object()) {
+    return out;
+  }
+  if (!d.contains("tables") || !d["tables"].is_object() ||
+      !d["tables"].contains("workspaces") || !d["tables"]["workspaces"].is_object()) {
+    return out;
+  }
+  const auto& ws_map = d["tables"]["workspaces"];
+  std::vector<std::string> order;
+  if (d.contains("global") && d["global"].is_object() &&
+      d["global"].contains("workspaceIds") && d["global"]["workspaceIds"].is_array()) {
+    for (const auto& item : d["global"]["workspaceIds"]) {
+      if (item.is_string()) order.push_back(item.get<std::string>());
+    }
+  }
+  for (const auto& [wid, _] : ws_map.items()) order.push_back(wid);
+
+  std::set<std::string> seen;
+  for (const auto& wid : order) {
+    if (!seen.insert(wid).second || !ws_map.contains(wid) || !ws_map[wid].is_object()) continue;
+    const auto& w = ws_map[wid];
+    std::string wpath = JsonString(w, "path");
+    if (wpath.empty()) continue;
+    std::string wname = JsonString(w, "title");
+    if (wname.empty()) wname = JsonString(w, "name");
+    if (wname.empty()) wname = BasenameOfPath(wpath);
+    if (wname.empty()) wname = wid.substr(0, 8);
+    ProjectSummary ps;
+    ps.tool_id = Id();
+    ps.id = wid;
+    ps.name = SanitizeInlineText(wname);
+    ps.path = SanitizeInlineText(wpath);
+    out.push_back(std::move(ps));
+  }
+  return out;
 }
 
 std::vector<SessionSummary> DshEngine::ListSessions(int limit) {
-  const char* py = R"PY(
-import datetime, json, os, sys, urllib.request
-limit = int(sys.argv[1])
-home = os.path.expanduser("~")
-rows = []
-def fmt_ms(ms):
-    try:
-        v = float(ms)
-        if v <= 0: return ""
-        if v > 1e11: v /= 1000.0
-        return datetime.datetime.fromtimestamp(v, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    except Exception:
-        return ""
-archived_ids, ws_cwd_by_sid = set(), {}
-ws_json = os.path.join(home, ".dsh/storages/workspace.json")
-if os.path.isfile(ws_json):
-    try:
-        wd = json.load(open(ws_json))
-        archived_ids = set((wd.get("global") or {}).get("archivedSessionIds") or [])
-        for winfo in ((wd.get("tables") or {}).get("workspaces") or {}).values():
-            wpath = (winfo or {}).get("path") or ""
-            if wpath:
-                for wsid in ((winfo or {}).get("sessionIds") or []): ws_cwd_by_sid[wsid] = wpath
-    except Exception:
-        pass
-bp = os.path.join(home, ".agent-pocket/dsh-bridge.json")
-if os.path.isfile(bp):
-    try:
-        b = json.load(open(bp))
-        if b.get("port") and b.get("token"):
-            req = urllib.request.Request(f"http://127.0.0.1:{b['port']}/sessions",
-                                         headers={"x-agent-pocket-token": b["token"]})
-            with urllib.request.urlopen(req, timeout=3) as resp:
-                data = json.loads(resp.read())
-            for it in (data.get("items") or []):
-                if it.get("blank"): continue
-                sid = it.get("sessionId", "")
-                if not sid or sid in archived_ids: continue
-                vals = (it.get("projections") or {}).get("values") or {}
-                title = (vals.get("title") or "").strip()
-                cwd = (vals.get("workingDirectory") or it.get("cwd") or ws_cwd_by_sid.get(sid) or "").strip()
-                upd_ms = int(it.get("updatedAt") or 0)
-                st = "RUN_STATE_RUNNING" if it.get("running") else "desktop_live"
-                rows.append((upd_ms, sid, title or sid, cwd, fmt_ms(upd_ms), st))
-    except Exception:
-        pass
-if not rows:
-    pc_dir = os.path.join(home, ".dsh/storages/session_projcache/sessions")
-    if os.path.isdir(pc_dir):
-        for fn in os.listdir(pc_dir):
-            if not fn.endswith(".json"): continue
-            fp = os.path.join(pc_dir, fn)
-            try:
-                rec = json.load(open(fp)).get("record") or {}
-                r = rec.get("rows") or {}
-                meta = (r.get("sessionListMetadata") or {}).get("val") or {}
-                if meta.get("blank"): continue
-                sid = "session-" + fn[:-5]
-                if sid in archived_ids: continue
-                title = str((r.get("title") or {}).get("val") or "").strip()
-                cwd = str((r.get("workingDirectory") or {}).get("val") or (rec.get("identity") or {}).get("cwd") or ws_cwd_by_sid.get(sid) or "").strip()
-                upd_ms = int(meta.get("lastPromptAt") or (os.path.getmtime(fp) * 1000))
-                rows.append((upd_ms, sid, title or sid, cwd, fmt_ms(upd_ms), "projcache_local"))
-            except Exception:
-                pass
-for _, sid, title, cwd, upd, st in sorted(rows, key=lambda x: x[0], reverse=True)[:limit]:
-    print(f"{sid}\t{title.replace(chr(9), ' ').replace(chr(10), ' ')}\t{cwd.replace(chr(9), ' ').replace(chr(10), ' ')}\t{upd}\t{st}")
-)PY";
-  auto r = RunCommand(std::string("python3 -c ") + ShellQuote(py) + " " + std::to_string(limit), "", 5000);
-  return r.exit_code == 0 ? JsonlMirrorStore::ParseSessionTsv(Id(), r.stdout_text)
-                          : std::vector<SessionSummary>{};
+  struct Row {
+    int64_t upd_ms = 0;
+    SessionSummary summary;
+  };
+  const std::string home = HomeDir();
+  std::set<std::string> archived_ids;
+  std::map<std::string, std::string> ws_cwd_by_sid;
+  nlohmann::json wd;
+  if (LoadJsonFile(home + "/.dsh/storages/workspace.json", &wd) && wd.is_object()) {
+    if (wd.contains("global") && wd["global"].is_object() &&
+        wd["global"].contains("archivedSessionIds") &&
+        wd["global"]["archivedSessionIds"].is_array()) {
+      for (const auto& x : wd["global"]["archivedSessionIds"]) {
+        if (x.is_string()) archived_ids.insert(x.get<std::string>());
+      }
+    }
+    if (wd.contains("tables") && wd["tables"].is_object() &&
+        wd["tables"].contains("workspaces") && wd["tables"]["workspaces"].is_object()) {
+      for (const auto& [_, winfo] : wd["tables"]["workspaces"].items()) {
+        if (!winfo.is_object()) continue;
+        std::string wpath = JsonString(winfo, "path");
+        if (wpath.empty() || !winfo.contains("sessionIds") || !winfo["sessionIds"].is_array()) {
+          continue;
+        }
+        for (const auto& wsid : winfo["sessionIds"]) {
+          if (wsid.is_string()) ws_cwd_by_sid[wsid.get<std::string>()] = wpath;
+        }
+      }
+    }
+  }
+
+  std::vector<Row> rows;
+  nlohmann::json bp;
+  if (LoadJsonFile(home + "/.agent-pocket/dsh-bridge.json", &bp) && bp.is_object()) {
+    int port = static_cast<int>(JsonInt64(bp, "port", 0));
+    std::string token = JsonString(bp, "token");
+    if (port > 0 && !token.empty()) {
+      auto r = RunCommand(
+          "curl -sS --max-time 3 -H " + ShellQuote("x-agent-pocket-token: " + token) + " " +
+              ShellQuote("http://127.0.0.1:" + std::to_string(port) + "/sessions"),
+          "", 4000);
+      nlohmann::json data;
+      if (r.exit_code == 0 && ParseJsonText(r.stdout_text, &data) && data.is_object() &&
+          data.contains("items") && data["items"].is_array()) {
+        for (const auto& it : data["items"]) {
+          if (!it.is_object() || JsonBool(it, "blank")) continue;
+          std::string sid = JsonString(it, "sessionId");
+          if (sid.empty() || archived_ids.count(sid) > 0) continue;
+          nlohmann::json vals = nlohmann::json::object();
+          if (it.contains("projections") && it["projections"].is_object() &&
+              it["projections"].contains("values") && it["projections"]["values"].is_object()) {
+            vals = it["projections"]["values"];
+          }
+          std::string title = SanitizeInlineText(JsonString(vals, "title"));
+          std::string cwd = SanitizeInlineText(JsonString(vals, "workingDirectory"));
+          if (cwd.empty()) cwd = SanitizeInlineText(JsonString(it, "cwd"));
+          if (cwd.empty() && ws_cwd_by_sid.count(sid) > 0) cwd = SanitizeInlineText(ws_cwd_by_sid[sid]);
+          int64_t upd_ms = JsonInt64(it, "updatedAt", 0);
+          SessionSummary ss;
+          ss.tool_id = Id();
+          ss.session_id = sid;
+          ss.title = title.empty() ? sid : title;
+          ss.project_path = cwd;
+          ss.updated_at = FormatEpochIsoUtc(static_cast<double>(upd_ms));
+          ss.status = JsonBool(it, "running") ? "RUN_STATE_RUNNING" : "desktop_live";
+          rows.push_back({upd_ms, std::move(ss)});
+        }
+      }
+    }
+  }
+
+  if (rows.empty()) {
+    std::error_code ec;
+    fs::path pc_dir = fs::path(home) / ".dsh" / "storages" / "session_projcache" / "sessions";
+    if (fs::is_directory(pc_dir, ec)) {
+      for (const auto& entry : fs::directory_iterator(pc_dir, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        std::string fn = entry.path().filename().string();
+        if (fn.size() <= 5 || fn.compare(fn.size() - 5, 5, ".json") != 0) continue;
+        nlohmann::json doc;
+        if (!LoadJsonFile(entry.path().string(), &doc) || !doc.is_object()) continue;
+        const nlohmann::json rec =
+            (doc.contains("record") && doc["record"].is_object()) ? doc["record"]
+                                                                  : nlohmann::json::object();
+        const nlohmann::json r =
+            (rec.contains("rows") && rec["rows"].is_object()) ? rec["rows"]
+                                                              : nlohmann::json::object();
+        nlohmann::json meta = nlohmann::json::object();
+        if (r.contains("sessionListMetadata") && r["sessionListMetadata"].is_object() &&
+            r["sessionListMetadata"].contains("val") &&
+            r["sessionListMetadata"]["val"].is_object()) {
+          meta = r["sessionListMetadata"]["val"];
+        }
+        if (JsonBool(meta, "blank")) continue;
+        std::string sid = "session-" + fn.substr(0, fn.size() - 5);
+        if (archived_ids.count(sid) > 0) continue;
+        std::string title = (r.contains("title") && r["title"].is_object())
+                                ? SanitizeInlineText(JsonString(r["title"], "val"))
+                                : "";
+        std::string cwd = (r.contains("workingDirectory") && r["workingDirectory"].is_object())
+                              ? SanitizeInlineText(JsonString(r["workingDirectory"], "val"))
+                              : "";
+        if (cwd.empty() && rec.contains("identity") && rec["identity"].is_object()) {
+          cwd = SanitizeInlineText(JsonString(rec["identity"], "cwd"));
+        }
+        if (cwd.empty() && ws_cwd_by_sid.count(sid) > 0) cwd = SanitizeInlineText(ws_cwd_by_sid[sid]);
+        int64_t upd_ms = JsonInt64(meta, "lastPromptAt", FileMtimeMs(entry.path().string()));
+        SessionSummary ss;
+        ss.tool_id = Id();
+        ss.session_id = sid;
+        ss.title = title.empty() ? sid : title;
+        ss.project_path = cwd;
+        ss.updated_at = FormatEpochIsoUtc(static_cast<double>(upd_ms));
+        ss.status = "projcache_local";
+        rows.push_back({upd_ms, std::move(ss)});
+      }
+    }
+  }
+
+  std::sort(rows.begin(), rows.end(),
+            [](const Row& a, const Row& b) { return a.upd_ms > b.upd_ms; });
+  std::vector<SessionSummary> out;
+  for (size_t i = 0; i < rows.size() && static_cast<int>(i) < limit; ++i) {
+    out.push_back(std::move(rows[i].summary));
+  }
+  return out;
 }
 
 std::vector<SessionMessage> DshEngine::ReadSession(const std::string& session_id, int max_messages) {
@@ -235,37 +312,63 @@ std::vector<SessionMessage> DshEngine::ReadSession(const std::string& session_id
   }
   if (path.empty()) return msgs;
 
-  const char* py_dsh = R"PY(
-import json, subprocess, sys
-zstd_bin, path = sys.argv[1], sys.argv[2]
-p = subprocess.run([zstd_bin, "-dc", path], capture_output=True, text=True)
-if p.returncode != 0: raise SystemExit(0)
-for line in p.stdout.splitlines():
-    if '"user/message"' not in line and '"assistant/message"' not in line: continue
-    try: d = json.loads(line)
-    except Exception: continue
-    t = d.get("type")
-    if t == "user/message":
-        data = d.get("data") or {}
-        src = (data.get("source") or {}).get("kind")
-        if src and src != "user": continue
-        parts = [(b.get("text") or "").strip() for b in (data.get("content") or [])
-                 if isinstance(b, dict) and b.get("type") == "text"]
-        text = "\n".join(x for x in parts if x and not x.startswith("<system-reminder>")
-                         and not x.startswith("Time sampled while preparing turn"))
-        if text: print(json.dumps({"role": "user", "text": text}, ensure_ascii=False))
-    elif t == "assistant/message":
-        msg = (d.get("data") or {}).get("message") or {}
-        parts = [(b.get("text") or "").strip() for b in (msg.get("content") or [])
-                 if isinstance(b, dict) and b.get("type") == "text"]
-        text = "\n".join(x for x in parts if x)
-        if text: print(json.dumps({"role": "assistant", "text": text}, ensure_ascii=False))
-)PY";
-  auto r = RunCommand(std::string("python3 -c ") + ShellQuote(py_dsh) + " " +
-                          ShellQuote(FindZstdBin()) + " " + ShellQuote(path),
-                      "", 8000);
-  return r.exit_code == 0 ? JsonlMirrorStore::ParseMessageJsonLines(r.stdout_text, max_messages)
-                          : msgs;
+  auto r = RunCommand(ShellQuote(FindZstdBin()) + " -dc " + ShellQuote(path), "", 8000);
+  if (r.exit_code != 0) return msgs;
+
+  std::istringstream iss(r.stdout_text);
+  std::string line;
+  while (std::getline(iss, line)) {
+    if (line.find("\"user/message\"") == std::string::npos &&
+        line.find("\"assistant/message\"") == std::string::npos) {
+      continue;
+    }
+    nlohmann::json d;
+    if (!ParseJsonText(line, &d) || !d.is_object()) continue;
+    std::string t = JsonString(d, "type");
+    if (t == "user/message") {
+      if (!d.contains("data") || !d["data"].is_object()) continue;
+      const auto& data = d["data"];
+      if (data.contains("source") && data["source"].is_object()) {
+        std::string kind = JsonString(data["source"], "kind");
+        if (!kind.empty() && kind != "user") continue;
+      }
+      std::string text;
+      if (data.contains("content") && data["content"].is_array()) {
+        for (const auto& b : data["content"]) {
+          if (!b.is_object() || JsonString(b, "type") != "text") continue;
+          std::string part = Trim(JsonString(b, "text"));
+          if (part.empty() || part.rfind("<system-reminder>", 0) == 0 ||
+              part.rfind("Time sampled while preparing turn", 0) == 0) {
+            continue;
+          }
+          if (!text.empty()) text += "\n";
+          text += part;
+        }
+      }
+      if (!text.empty()) msgs.push_back({"user", std::move(text)});
+    } else if (t == "assistant/message") {
+      if (!d.contains("data") || !d["data"].is_object() ||
+          !d["data"].contains("message") || !d["data"]["message"].is_object()) {
+        continue;
+      }
+      const auto& msg = d["data"]["message"];
+      std::string text;
+      if (msg.contains("content") && msg["content"].is_array()) {
+        for (const auto& b : msg["content"]) {
+          if (!b.is_object() || JsonString(b, "type") != "text") continue;
+          std::string part = Trim(JsonString(b, "text"));
+          if (part.empty()) continue;
+          if (!text.empty()) text += "\n";
+          text += part;
+        }
+      }
+      if (!text.empty()) msgs.push_back({"assistant", std::move(text)});
+    }
+  }
+  if (static_cast<int>(msgs.size()) > max_messages) {
+    msgs.erase(msgs.begin(), msgs.end() - max_messages);
+  }
+  return msgs;
 }
 
 ActionResult DshEngine::CreateSession(const std::string& cwd,
@@ -280,7 +383,8 @@ ActionResult DshEngine::CreateSession(const std::string& cwd,
   if (bridge.alive) {
     res.mode = "desktop_live";
     std::string body = "{\"cwd\":\"" + JsonEscape(cwd) + "\",\"prompt\":\"" + JsonEscape(prompt) + "\"}";
-    std::string cmd = "curl -sS --max-time 15 -X POST -H 'Content-Type: application/json' -H " +
+    std::string cmd = "curl -sS --max-time 15 -X POST -H " +
+                      ShellQuote("Content-Type: application/json") + " -H " +
                       ShellQuote("x-agent-pocket-token: " + bridge.token) + " -d " +
                       ShellQuote(body) + " " +
                       ShellQuote("http://127.0.0.1:" + std::to_string(bridge.port) + "/create");
@@ -336,7 +440,8 @@ ActionResult DshEngine::SendMessage(const std::string& session_id,
     res.mode = "desktop_live";
     std::string body = "{\"sessionId\":\"" + JsonEscape(session_id) + "\",\"prompt\":\"" +
                        JsonEscape(prompt) + "\"}";
-    std::string cmd = "curl -sS --max-time 15 -X POST -H 'Content-Type: application/json' -H " +
+    std::string cmd = "curl -sS --max-time 15 -X POST -H " +
+                      ShellQuote("Content-Type: application/json") + " -H " +
                       ShellQuote("x-agent-pocket-token: " + bridge.token) + " -d " +
                       ShellQuote(body) + " " +
                       ShellQuote("http://127.0.0.1:" + std::to_string(bridge.port) + "/prompt");

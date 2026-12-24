@@ -11,6 +11,8 @@ class AntigravityEngine final : public IAgentEngine {
  public:
   std::string Id() const override { return "antigravity"; }
   std::string DisplayName() const override { return "Antigravity"; }
+  bool SupportsInteractivePrompts() const override { return true; }
+  bool SupportsRemoteApproval() const override { return true; }
 
   ToolCheckResult Check() override;
   bool IsDesktopAppRunning() override;

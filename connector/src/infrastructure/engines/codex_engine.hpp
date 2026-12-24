@@ -11,6 +11,7 @@ class CodexEngine final : public IAgentEngine {
  public:
   std::string Id() const override { return "codex"; }
   std::string DisplayName() const override { return "GPT (Codex)"; }
+  bool SupportsInteractivePrompts() const override { return true; }
 
   ToolCheckResult Check() override;
   bool IsDesktopAppRunning() override;

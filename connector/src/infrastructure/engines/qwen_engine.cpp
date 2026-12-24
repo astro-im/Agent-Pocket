@@ -1,14 +1,20 @@
 #include "infrastructure/engines/qwen_engine.hpp"
 
 #include "infrastructure/os/engine_helpers.hpp"
+#include "infrastructure/storage/json_sqlite_helpers.hpp"
 #include "infrastructure/storage/jsonl_mirror_store.hpp"
 #include "shell_util.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <map>
 #include <mutex>
+#include <regex>
+#include <set>
 #include <sstream>
 
 namespace fs = std::filesystem;
@@ -272,7 +278,7 @@ ToolCheckResult QwenEngine::Check() {
     static std::vector<std::string> cached_qmodels;
     std::lock_guard<std::mutex> lk(qmodels_mu);
     if (cached_qmodels.empty()) {
-      auto mr = RunCommand(ShellQuote(cli_bin) + " --list-models 2>/dev/null", "", 5000);
+      auto mr = RunCommand(ShellQuote(cli_bin) + " --list-models", "", 5000);
       std::istringstream iss(mr.stdout_text);
       std::string line;
       while (std::getline(iss, line) && cached_qmodels.size() < 16) {
@@ -307,12 +313,10 @@ ToolCheckResult QwenEngine::Check() {
       std::string sql = !agents_db.empty()
                             ? "SELECT COUNT(*) FROM chats WHERE archived_at IS NULL AND deleted_at IS NULL"
                             : "SELECT COUNT(*) FROM session WHERE time_archived IS NULL AND (parent_id IS NULL OR parent_id = '')";
-      auto cnt = RunCommand(
-          "python3 -c \"import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); "
-          "print(c.execute(sys.argv[2]).fetchone()[0])\" " +
-              ShellQuote(count_db) + " " + ShellQuote(sql) + " 2>/dev/null",
-          "", 2500);
-      r.session_count = std::atoi(Trim(cnt.stdout_text).c_str());
+      SqliteReadOnlyDb db;
+      if (db.Open(count_db)) {
+        r.session_count = static_cast<int>(db.QueryInt64(sql));
+      }
       std::lock_guard<std::mutex> lk(cnt_mu);
       cached_sig = sig;
       cached_cnt = r.session_count;
@@ -393,142 +397,68 @@ ActionResult QwenEngine::TriggerLogin() {
   return res;
 }
 
-std::vector<ProjectSummary> QwenEngine::ListProjects() {
-  std::string agents_db = FindQwenAgentsDb();
-  const char* py = R"PY(
-import os, sqlite3, sys
-home = os.path.expanduser("~")
-agents_db = sys.argv[1]
-seen = {}
-def add_dir(p, ts):
-    wp = str(p or "").strip().rstrip("/\\")
-    if not wp or wp == "/" or not os.path.isdir(wp): return
-    v = float(ts or 0)
-    ms = int(v * 1000) if 0 < v < 1e11 else int(v)
-    if ms > seen.get(wp, -1): seen[wp] = ms
-
-if agents_db and os.path.isfile(agents_db):
-    try:
-        conn = sqlite3.connect(agents_db)
-        for sql in [
-            "SELECT path, updated_at FROM projects WHERE path IS NOT NULL",
-            "SELECT worktree_path, updated_at FROM chats WHERE deleted_at IS NULL AND worktree_path IS NOT NULL",
-        ]:
-            try:
-                for p, ts in conn.execute(sql): add_dir(p, ts)
-            except Exception: pass
-        conn.close()
-    except Exception: pass
-
-qw_db = os.path.join(home, ".qwenworkcn/.harness/flash-cli/qwenwork/qwenwork.db")
-if os.path.isfile(qw_db):
-    try:
-        conn = sqlite3.connect(qw_db)
-        for sql in [
-            "SELECT directory, time_updated FROM session WHERE time_archived IS NULL AND directory IS NOT NULL",
-            "SELECT directory, time_used FROM workspace WHERE directory IS NOT NULL",
-        ]:
-            try:
-                for p, ts in conn.execute(sql): add_dir(p, ts)
-            except Exception: pass
-        conn.close()
-    except Exception: pass
-
-for wp, _ in sorted(seen.items(), key=lambda kv: kv[1], reverse=True)[:100]:
-    name = (os.path.basename(wp) or wp).replace("\t", " ").replace("\n", " ")
-    print(f"{wp}\t{name}\t{wp}")
-)PY";
-  auto r = RunCommand(
-      std::string("python3 -c ") + ShellQuote(py) + " " + ShellQuote(agents_db), "", 3500);
-  return r.exit_code == 0 ? JsonlMirrorStore::ParseProjectTsv(Id(), r.stdout_text)
-                          : std::vector<ProjectSummary>{};
+namespace {
+int64_t NormalizeEpochMs(double ts) {
+  if (ts <= 0) return 0;
+  return ts < 1e11 ? static_cast<int64_t>(ts * 1000.0) : static_cast<int64_t>(ts);
 }
 
-namespace {
-const char* kListQwenSessionsPy = R"PY(
-import datetime, json, os, re, sqlite3, sys
-limit, agents_db = int(sys.argv[1]), sys.argv[2]
-home = os.path.expanduser("~")
-trash_dir = os.path.join(home, ".agent-pocket/trash/qwen")
-deleted_ids = {fn[:-8] if fn.endswith(".deleted") else fn[:-6]
-               for fn in (os.listdir(trash_dir) if os.path.isdir(trash_dir) else [])
-               if fn.endswith((".deleted", ".jsonl"))}
-def norm_ms(ts):
-    try:
-        v = float(ts or 0)
-        return (int(v * 1000) if v < 1e11 else int(v)) if v > 0 else 0
-    except Exception: return 0
-def fmt_ms(ms):
-    return datetime.datetime.fromtimestamp(ms / 1000.0, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if ms > 0 else ""
-def strip_ctx(t):
-    return re.sub(r"<(host|workspace)_context>[\s\S]*?</\1_context>", "", t).strip()
-
-by_sid, loaded_desktop = {}, False
-if agents_db and os.path.isfile(agents_db):
-    try:
-        conn = sqlite3.connect(agents_db)
-        for cid, name, cwd, upd in conn.execute(
-            "SELECT c.id, COALESCE(NULLIF(TRIM(c.name),''), COALESCE(sc.name,'')), "
-            "COALESCE(c.worktree_path,''), COALESCE(c.updated_at, c.created_at, 0) "
-            "FROM chats c LEFT JOIN sub_chats sc ON sc.chat_id = c.id "
-            "WHERE c.archived_at IS NULL AND c.deleted_at IS NULL"
-        ):
-            cid = str(cid or "").strip()
-            if cid and cid not in deleted_ids and cid not in by_sid:
-                ms = norm_ms(upd)
-                by_sid[cid] = (ms, cid, str(name or "").strip() or cid, str(cwd or "").strip(), fmt_ms(ms), "qwenwork")
-        conn.close(); loaded_desktop = True
-    except Exception: pass
-
-qw_db = os.path.join(home, ".qwenworkcn/.harness/flash-cli/qwenwork/qwenwork.db")
-if not loaded_desktop and os.path.isfile(qw_db):
-    try:
-        conn = sqlite3.connect(qw_db)
-        for sid, title, cwd, upd_ms in conn.execute(
-            "SELECT id, COALESCE(title,''), COALESCE(directory,''), COALESCE(time_updated, time_created, 0) "
-            "FROM session WHERE time_archived IS NULL AND (parent_id IS NULL OR parent_id = '')"
-        ):
-            sid, t = str(sid or "").strip(), str(title or "").strip()
-            if not sid or sid in deleted_ids: continue
-            if not t or t.startswith("New session -"):
-                for (pdata,) in conn.execute(
-                    "SELECT p.data FROM message m JOIN part p ON p.message_id = m.id "
-                    "WHERE m.session_id = ? ORDER BY m.time_created ASC, p.time_created ASC LIMIT 6", (sid,)
-                ):
-                    pd = json.loads(pdata)
-                    if pd.get("type") == "text" and pd.get("text"):
-                        cleaned = strip_ctx(str(pd["text"])).replace("\n", " ")
-                        if cleaned: t = cleaned[:48]; break
-            ms = norm_ms(upd_ms)
-            by_sid[sid] = (ms, sid, t or sid, str(cwd or "").strip(), fmt_ms(ms), "qwenwork")
-        conn.close()
-    except Exception: pass
-
-mirror_dir = os.path.join(home, ".agent-pocket/qwen-sessions")
-if os.path.isdir(mirror_dir):
-    for fn in os.listdir(mirror_dir):
-        if not fn.endswith(".jsonl"): continue
-        fp = os.path.join(mirror_dir, fn)
-        try:
-            meta = None
-            for line in open(fp, errors="ignore"):
-                d = json.loads(line)
-                if d.get("type") == "meta": meta = d
-            if not meta: continue
-            sid = str(meta.get("session_id") or fn[:-6]).strip()
-            if not sid or sid in deleted_ids or (loaded_desktop and sid.startswith("ses_")): continue
-            ms = norm_ms(meta.get("updated_at_ms") or (os.path.getmtime(fp) * 1000))
-            prev = by_sid.get(sid)
-            title = prev[2] if prev else str(meta.get("title") or sid).strip()
-            cwd = str(meta.get("cwd") or (prev[3] if prev else "")).strip()
-            if not prev or ms >= prev[0]:
-                by_sid[sid] = (ms, sid, title, cwd, fmt_ms(ms), "qwen_cli")
-        except Exception: pass
-
-for _, sid, title, cwd, upd, st in sorted(by_sid.values(), key=lambda x: x[0], reverse=True)[:limit]:
-    print(f"{sid}\t{title.replace(chr(9), ' ').replace(chr(10), ' ')}\t{cwd.replace(chr(9), ' ').replace(chr(10), ' ')}\t{upd}\t{st}")
-)PY";
+std::string StripQwenContextTags(const std::string& text) {
+  static const std::regex kCtxRe(R"(<(host|workspace)_context>[\s\S]*?</(host|workspace)_context>)");
+  return Trim(std::regex_replace(text, kCtxRe, ""));
+}
 }  // namespace
+
+std::vector<ProjectSummary> QwenEngine::ListProjects() {
+  std::string agents_db = FindQwenAgentsDb();
+  std::map<std::string, int64_t> seen;
+  std::error_code ec;
+  auto add_dir = [&](const std::string& p, double ts) {
+    std::string wp = StripTrailingSlash(Trim(p));
+    if (wp.empty() || wp == "/" || !fs::is_directory(fs::path(wp), ec)) return;
+    int64_t ms = NormalizeEpochMs(ts);
+    auto it = seen.find(wp);
+    if (it == seen.end() || ms > it->second) seen[wp] = ms;
+  };
+
+  SqliteReadOnlyDb adb;
+  if (!agents_db.empty() && adb.Open(agents_db)) {
+    for (const char* sql : {
+             "SELECT path, updated_at FROM projects WHERE path IS NOT NULL",
+             "SELECT worktree_path, updated_at FROM chats WHERE deleted_at IS NULL AND worktree_path IS NOT NULL",
+         }) {
+      adb.ForEachRow(sql, {}, [&](sqlite3_stmt* stmt) {
+        add_dir(SqliteReadOnlyDb::ColText(stmt, 0), SqliteReadOnlyDb::ColDouble(stmt, 1));
+      });
+    }
+  }
+
+  SqliteReadOnlyDb qdb;
+  if (qdb.Open(HomeDir() + "/.qwenworkcn/.harness/flash-cli/qwenwork/qwenwork.db")) {
+    for (const char* sql : {
+             "SELECT directory, time_updated FROM session WHERE time_archived IS NULL AND directory IS NOT NULL",
+             "SELECT directory, time_used FROM workspace WHERE directory IS NOT NULL",
+         }) {
+      qdb.ForEachRow(sql, {}, [&](sqlite3_stmt* stmt) {
+        add_dir(SqliteReadOnlyDb::ColText(stmt, 0), SqliteReadOnlyDb::ColDouble(stmt, 1));
+      });
+    }
+  }
+
+  std::vector<std::pair<std::string, int64_t>> sorted(seen.begin(), seen.end());
+  std::sort(sorted.begin(), sorted.end(),
+            [](const auto& a, const auto& b) { return a.second > b.second; });
+  std::vector<ProjectSummary> out;
+  for (size_t i = 0; i < sorted.size() && i < 100; ++i) {
+    ProjectSummary ps;
+    ps.tool_id = Id();
+    ps.id = sorted[i].first;
+    ps.name = SanitizeInlineText(BasenameOfPath(sorted[i].first));
+    ps.path = sorted[i].first;
+    out.push_back(std::move(ps));
+  }
+  return out;
+}
 
 std::vector<SessionSummary> QwenEngine::ListSessions(int limit) {
   std::string home = HomeDir();
@@ -549,12 +479,145 @@ std::vector<SessionSummary> QwenEngine::ListSessions(int limit) {
       return std::vector<SessionSummary>(cached_sessions.begin(), cached_sessions.begin() + limit);
     }
   }
-  auto r = RunCommand(std::string("python3 -c ") + ShellQuote(kListQwenSessionsPy) + " " +
-                          std::to_string(limit) + " " + ShellQuote(agents_db),
-                      "", 5000);
-  auto out = r.exit_code == 0 ? JsonlMirrorStore::ParseSessionTsv(Id(), r.stdout_text)
-                              : std::vector<SessionSummary>{};
-  if (r.exit_code == 0) {
+
+  std::set<std::string> deleted_ids;
+  std::error_code ec;
+  fs::path trash_dir = fs::path(home) / ".agent-pocket" / "trash" / "qwen";
+  if (fs::is_directory(trash_dir, ec)) {
+    for (const auto& entry : fs::directory_iterator(trash_dir, ec)) {
+      std::string fn = entry.path().filename().string();
+      if (fn.size() > 8 && fn.compare(fn.size() - 8, 8, ".deleted") == 0) {
+        deleted_ids.insert(fn.substr(0, fn.size() - 8));
+      } else if (fn.size() > 6 && fn.compare(fn.size() - 6, 6, ".jsonl") == 0) {
+        deleted_ids.insert(fn.substr(0, fn.size() - 6));
+      }
+    }
+  }
+
+  struct Row {
+    int64_t upd_ms = 0;
+    SessionSummary summary;
+  };
+  std::map<std::string, Row> by_sid;
+  bool loaded_desktop = false;
+
+  SqliteReadOnlyDb adb;
+  if (!agents_db.empty() && adb.Open(agents_db)) {
+    loaded_desktop = adb.ForEachRow(
+        "SELECT c.id, COALESCE(NULLIF(TRIM(c.name),''), COALESCE(sc.name,'')), "
+        "COALESCE(c.worktree_path,''), COALESCE(c.updated_at, c.created_at, 0) "
+        "FROM chats c LEFT JOIN sub_chats sc ON sc.chat_id = c.id "
+        "WHERE c.archived_at IS NULL AND c.deleted_at IS NULL",
+        {}, [&](sqlite3_stmt* stmt) {
+          std::string cid = Trim(SqliteReadOnlyDb::ColText(stmt, 0));
+          if (cid.empty() || deleted_ids.count(cid) > 0 || by_sid.count(cid) > 0) return;
+          std::string name = SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 1));
+          std::string cwd = SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 2));
+          int64_t ms = NormalizeEpochMs(SqliteReadOnlyDb::ColDouble(stmt, 3));
+          SessionSummary ss;
+          ss.tool_id = Id();
+          ss.session_id = cid;
+          ss.title = name.empty() ? cid : name;
+          ss.project_path = cwd;
+          ss.updated_at = FormatEpochIsoUtc(static_cast<double>(ms));
+          ss.status = "qwenwork";
+          by_sid[cid] = {ms, std::move(ss)};
+        });
+  }
+
+  SqliteReadOnlyDb qdb;
+  if (!loaded_desktop && qdb.Open(qw_db)) {
+    qdb.ForEachRow(
+        "SELECT id, COALESCE(title,''), COALESCE(directory,''), COALESCE(time_updated, time_created, 0) "
+        "FROM session WHERE time_archived IS NULL AND (parent_id IS NULL OR parent_id = '')",
+        {}, [&](sqlite3_stmt* stmt) {
+          std::string sid = Trim(SqliteReadOnlyDb::ColText(stmt, 0));
+          if (sid.empty() || deleted_ids.count(sid) > 0) return;
+          std::string t = SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 1));
+          std::string cwd = SanitizeInlineText(SqliteReadOnlyDb::ColText(stmt, 2));
+          int64_t ms = NormalizeEpochMs(SqliteReadOnlyDb::ColDouble(stmt, 3));
+          if (t.empty() || t.rfind("New session -", 0) == 0) {
+            qdb.ForEachRow(
+                "SELECT p.data FROM message m JOIN part p ON p.message_id = m.id "
+                "WHERE m.session_id = ? ORDER BY m.time_created ASC, p.time_created ASC LIMIT 6",
+                {sid}, [&](sqlite3_stmt* pstmt) {
+                  if (!t.empty() && t.rfind("New session -", 0) != 0) return;
+                  nlohmann::json pd;
+                  if (!ParseJsonText(SqliteReadOnlyDb::ColText(pstmt, 0), &pd) || !pd.is_object()) {
+                    return;
+                  }
+                  if (JsonString(pd, "type") == "text") {
+                    std::string cleaned = SanitizeInlineText(StripQwenContextTags(JsonString(pd, "text")));
+                    if (!cleaned.empty()) {
+                      t = cleaned.size() > 48 ? cleaned.substr(0, 48) : cleaned;
+                    }
+                  }
+                });
+          }
+          SessionSummary ss;
+          ss.tool_id = Id();
+          ss.session_id = sid;
+          ss.title = t.empty() ? sid : t;
+          ss.project_path = cwd;
+          ss.updated_at = FormatEpochIsoUtc(static_cast<double>(ms));
+          ss.status = "qwenwork";
+          by_sid[sid] = {ms, std::move(ss)};
+        });
+  }
+
+  fs::path mirror_dir = fs::path(home) / ".agent-pocket" / "qwen-sessions";
+  if (fs::is_directory(mirror_dir, ec)) {
+    for (const auto& entry : fs::directory_iterator(mirror_dir, ec)) {
+      if (!entry.is_regular_file(ec)) continue;
+      std::string fn = entry.path().filename().string();
+      if (fn.size() <= 6 || fn.compare(fn.size() - 6, 6, ".jsonl") != 0) continue;
+      std::ifstream in(entry.path());
+      std::string line;
+      nlohmann::json meta;
+      bool has_meta = false;
+      while (std::getline(in, line)) {
+        nlohmann::json d;
+        if (ParseJsonText(line, &d) && d.is_object() && JsonString(d, "type") == "meta") {
+          meta = std::move(d);
+          has_meta = true;
+        }
+      }
+      if (!has_meta) continue;
+      std::string sid = Trim(JsonString(meta, "session_id", fn.substr(0, fn.size() - 6)));
+      if (sid.empty() || deleted_ids.count(sid) > 0 ||
+          (loaded_desktop && sid.rfind("ses_", 0) == 0)) {
+        continue;
+      }
+      int64_t ms = NormalizeEpochMs(static_cast<double>(
+          JsonInt64(meta, "updated_at_ms", FileMtimeMs(entry.path().string()))));
+      auto it = by_sid.find(sid);
+      if (it != by_sid.end() && ms < it->second.upd_ms) continue;
+      std::string title = (it != by_sid.end()) ? it->second.summary.title
+                                               : SanitizeInlineText(JsonString(meta, "title", sid));
+      if (title.empty()) title = sid;
+      std::string cwd = SanitizeInlineText(JsonString(meta, "cwd"));
+      if (cwd.empty() && it != by_sid.end()) cwd = it->second.summary.project_path;
+      SessionSummary ss;
+      ss.tool_id = Id();
+      ss.session_id = sid;
+      ss.title = title;
+      ss.project_path = cwd;
+      ss.updated_at = FormatEpochIsoUtc(static_cast<double>(ms));
+      ss.status = "qwen_cli";
+      by_sid[sid] = {ms, std::move(ss)};
+    }
+  }
+
+  std::vector<Row> rows;
+  rows.reserve(by_sid.size());
+  for (auto& [_, row] : by_sid) rows.push_back(std::move(row));
+  std::sort(rows.begin(), rows.end(),
+            [](const Row& a, const Row& b) { return a.upd_ms > b.upd_ms; });
+  std::vector<SessionSummary> out;
+  for (size_t i = 0; i < rows.size() && static_cast<int>(i) < limit; ++i) {
+    out.push_back(std::move(rows[i].summary));
+  }
+  {
     std::lock_guard<std::mutex> lk(cache_mu);
     cached_sig = sig;
     cached_limit = limit;
@@ -563,68 +626,107 @@ std::vector<SessionSummary> QwenEngine::ListSessions(int limit) {
   return out;
 }
 
-namespace {
-const char* kReadQwenSessionPy = R"PY(
-import json, os, re, sqlite3, sys
-sid, agents_db = sys.argv[1], sys.argv[2]
-home = os.path.expanduser("~")
-safe_key = re.sub(r"[^A-Za-z0-9_-]", "_", sid) or "unknown"
-out = []
-def push_msg(role, txt):
-    txt = txt.strip()
-    if not txt or role not in ("user", "assistant"): return
-    if out and out[-1][0] == "assistant" and role == "assistant":
-        out[-1] = ("assistant", out[-1][1] + "\n\n" + txt)
-    else: out.append((role, txt))
-
-if agents_db and os.path.isfile(agents_db):
-    try:
-        conn = sqlite3.connect(agents_db)
-        chat_id = sid
-        if sid.startswith("ses_"):
-            r = conn.execute("SELECT chat_id FROM sub_chats WHERE ext LIKE ?", (f"%{sid}%",)).fetchone()
-            if r and r[0]: chat_id = str(r[0])
-        for role, parts_raw in conn.execute("SELECT role, parts FROM messages WHERE chat_id = ? ORDER BY sequence ASC, created_at ASC", (chat_id,)):
-            parts = json.loads(parts_raw) if parts_raw else []
-            push_msg(role, "\n".join(str(p["text"]) for p in parts if isinstance(p, dict) and p.get("type") == "text" and p.get("text")))
-        conn.close()
-    except Exception: pass
-
-qw_db = os.path.join(home, ".qwenworkcn/.harness/flash-cli/qwenwork/qwenwork.db")
-if not out and os.path.isfile(qw_db):
-    try:
-        conn = sqlite3.connect(qw_db)
-        msgs = conn.execute("SELECT id, data FROM message WHERE session_id = ? ORDER BY time_created ASC", (sid,)).fetchall()
-        if msgs:
-            parts_by_mid = {}
-            for mid, pdata in conn.execute("SELECT message_id, data FROM part WHERE session_id = ? ORDER BY time_created ASC", (sid,)):
-                pd = json.loads(pdata)
-                if pd.get("type") == "text" and pd.get("text"): parts_by_mid.setdefault(mid, []).append(str(pd["text"]))
-            for mid, mdata in msgs:
-                txt = re.sub(r"<(host|workspace)_context>[\s\S]*?</\1_context>", "", "\n".join(parts_by_mid.get(mid, [])))
-                push_msg(json.loads(mdata).get("role", ""), txt)
-        conn.close()
-    except Exception: pass
-
-mirror_fp = os.path.join(home, ".agent-pocket/qwen-sessions", safe_key + ".jsonl")
-if os.path.isfile(mirror_fp):
-    for line in open(mirror_fp, errors="ignore"):
-        try: d = json.loads(line)
-        except Exception: continue
-        if d.get("role") in ("user", "assistant") and str(d.get("text") or "").strip():
-            out.append((d["role"], str(d["text"]).strip()))
-for role, txt in out: print(json.dumps({"role": role, "text": txt}, ensure_ascii=False))
-)PY";
-}  // namespace
-
 std::vector<SessionMessage> QwenEngine::ReadSession(const std::string& session_id,
                                                     int max_messages) {
+  std::vector<SessionMessage> out;
+  auto push_msg = [&](const std::string& role, std::string txt) {
+    txt = Trim(txt);
+    if (txt.empty() || (role != "user" && role != "assistant")) return;
+    if (!out.empty() && out.back().role == "assistant" && role == "assistant") {
+      out.back().text += "\n\n" + txt;
+    } else {
+      out.push_back({role, std::move(txt)});
+    }
+  };
+
   std::string agents_db = FindQwenAgentsDb();
-  auto r = RunCommand(std::string("python3 -c ") + ShellQuote(kReadQwenSessionPy) + " " +
-                          ShellQuote(session_id) + " " + ShellQuote(agents_db),
-                      "", 5000);
-  return r.exit_code == 0 ? JsonlMirrorStore::ParseMessageJsonLines(r.stdout_text, max_messages)
-                          : std::vector<SessionMessage>{};
+  SqliteReadOnlyDb adb;
+  if (!agents_db.empty() && adb.Open(agents_db)) {
+    std::string chat_id = session_id;
+    if (session_id.rfind("ses_", 0) == 0) {
+      adb.ForEachRow("SELECT chat_id FROM sub_chats WHERE ext LIKE ? LIMIT 1",
+                     {"%" + session_id + "%"}, [&](sqlite3_stmt* stmt) {
+                       std::string cid = Trim(SqliteReadOnlyDb::ColText(stmt, 0));
+                       if (!cid.empty()) chat_id = cid;
+                     });
+    }
+    adb.ForEachRow(
+        "SELECT role, parts FROM messages WHERE chat_id = ? ORDER BY sequence ASC, created_at ASC",
+        {chat_id}, [&](sqlite3_stmt* stmt) {
+          std::string role = SqliteReadOnlyDb::ColText(stmt, 0);
+          nlohmann::json parts;
+          if (!ParseJsonText(SqliteReadOnlyDb::ColText(stmt, 1), &parts) || !parts.is_array()) {
+            return;
+          }
+          std::string joined;
+          for (const auto& p : parts) {
+            if (!p.is_object() || JsonString(p, "type") != "text") continue;
+            std::string t = JsonString(p, "text");
+            if (t.empty()) continue;
+            if (!joined.empty()) joined += "\n";
+            joined += t;
+          }
+          push_msg(role, std::move(joined));
+        });
+  }
+
+  SqliteReadOnlyDb qdb;
+  if (out.empty() && qdb.Open(HomeDir() + "/.qwenworkcn/.harness/flash-cli/qwenwork/qwenwork.db")) {
+    std::vector<std::pair<std::string, std::string>> msgs;
+    qdb.ForEachRow("SELECT id, data FROM message WHERE session_id = ? ORDER BY time_created ASC",
+                   {session_id}, [&](sqlite3_stmt* stmt) {
+                     msgs.emplace_back(SqliteReadOnlyDb::ColText(stmt, 0),
+                                       SqliteReadOnlyDb::ColText(stmt, 1));
+                   });
+    if (!msgs.empty()) {
+      std::map<std::string, std::string> parts_by_mid;
+      qdb.ForEachRow("SELECT message_id, data FROM part WHERE session_id = ? ORDER BY time_created ASC",
+                     {session_id}, [&](sqlite3_stmt* stmt) {
+                       nlohmann::json pd;
+                       if (!ParseJsonText(SqliteReadOnlyDb::ColText(stmt, 1), &pd) ||
+                           !pd.is_object() || JsonString(pd, "type") != "text") {
+                         return;
+                       }
+                       std::string t = JsonString(pd, "text");
+                       if (t.empty()) return;
+                       auto& slot = parts_by_mid[SqliteReadOnlyDb::ColText(stmt, 0)];
+                       if (!slot.empty()) slot += "\n";
+                       slot += t;
+                     });
+      for (const auto& [mid, mdata] : msgs) {
+        nlohmann::json md;
+        if (!ParseJsonText(mdata, &md) || !md.is_object()) continue;
+        auto pit = parts_by_mid.find(mid);
+        if (pit == parts_by_mid.end()) continue;
+        push_msg(JsonString(md, "role"), StripQwenContextTags(pit->second));
+      }
+    }
+  }
+
+  std::string safe_key = session_id;
+  for (char& c : safe_key) {
+    if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') c = '_';
+  }
+  if (safe_key.empty()) safe_key = "unknown";
+  std::error_code ec;
+  fs::path mirror_fp = fs::path(HomeDir()) / ".agent-pocket" / "qwen-sessions" / (safe_key + ".jsonl");
+  if (fs::is_regular_file(mirror_fp, ec)) {
+    std::ifstream in(mirror_fp);
+    std::string line;
+    while (std::getline(in, line)) {
+      nlohmann::json d;
+      if (!ParseJsonText(line, &d) || !d.is_object()) continue;
+      std::string role = JsonString(d, "role");
+      std::string txt = Trim(JsonString(d, "text"));
+      if ((role == "user" || role == "assistant") && !txt.empty()) {
+        out.push_back({std::move(role), std::move(txt)});
+      }
+    }
+  }
+  if (static_cast<int>(out.size()) > max_messages) {
+    out.erase(out.begin(), out.end() - max_messages);
+  }
+  return out;
 }
 
 }  // namespace agent_pocket

@@ -1,10 +1,12 @@
 #include "dispatcher.hpp"
 
 #include "application/dispatcher_payloads.hpp"
+#include "application/turn_approval_watcher.hpp"
 #include "shell_util.hpp"
 #include "tools.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -305,7 +307,20 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
         };
       }
 
+      std::unique_ptr<ScopedTurnApprovalWatcher> approval_watcher;
+      if (is_streaming_cli && !sid.empty()) {
+        approval_watcher = std::make_unique<ScopedTurnApprovalWatcher>(
+            tool, sid, client_sid,
+            [this](const std::string& t, const std::string& r) { MarkPhoneActivity(t, r); },
+            [this](const std::string& t, const std::string& r, const std::string& c,
+                   const std::string& data) { RememberPendingApproval(t, r, c, data); },
+            [this](const std::string& t, const std::string& r, std::string* out_c,
+                   std::string* out_data) { return ConsumeClearedApproval(t, r, out_c, out_data); },
+            emit);
+      }
+
       auto res = SendToolMessage(tool, sid, cwd, prompt, mode, on_progress, options);
+      if (approval_watcher) approval_watcher->Stop();
       if (!res.ok) {
         emit("error",
              "{\"session_id\":\"" + JsonEscape(client_sid) +

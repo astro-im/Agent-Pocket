@@ -17,6 +17,8 @@ class IAgentEngine {
   virtual std::string DisplayName() const = 0;
   virtual bool IncludeInDoctor() const { return true; }
   virtual bool SupportsStreamingCli() const { return false; }
+  virtual bool SupportsInteractivePrompts() const { return false; }
+  virtual bool SupportsRemoteApproval() const { return false; }
 
   // Lifecycle & 4-state health check (must stay fast, <= 4s).
   virtual ToolCheckResult Check() = 0;

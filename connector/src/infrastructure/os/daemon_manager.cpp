@@ -21,6 +21,7 @@
 #include <windows.h>
 #else
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -76,19 +77,25 @@ int ReadPidFile(const std::string& pid_path) {
   return (in >> pid && pid > 0) ? pid : 0;
 }
 
-int FindFallbackRunningUpPid() {
-#ifdef _WIN32
-  return 0;
-#else
+std::vector<int> FindAllRunningUpPids() {
+  std::vector<int> pids;
+#ifndef _WIN32
   auto r = RunCommand("pgrep -f 'agent-pocket up' 2>/dev/null || true", "", 1500);
   std::istringstream iss(r.stdout_text);
   int cand = 0;
   int self = CurrentPid();
   while (iss >> cand) {
-    if (cand > 0 && cand != self && IsAgentPocketProcessAlive(cand)) return cand;
+    if (cand > 0 && cand != self && IsAgentPocketProcessAlive(cand)) {
+      pids.push_back(cand);
+    }
   }
-  return 0;
 #endif
+  return pids;
+}
+
+int FindFallbackRunningUpPid() {
+  auto pids = FindAllRunningUpPids();
+  return pids.empty() ? 0 : pids.front();
 }
 
 int SpawnDetachedUpProcess(const std::string& self_exe,
@@ -237,6 +244,100 @@ std::string ResolveSelfExecutablePath(const char* argv0) {
   return HomeDir() + "/.local/bin/agent-pocket";
 }
 
+ConnectorInstanceLock::~ConnectorInstanceLock() {
+  Release();
+}
+
+bool ConnectorInstanceLock::IsHeld() const {
+#ifdef _WIN32
+  return handle_ != nullptr;
+#else
+  return fd_ >= 0;
+#endif
+}
+
+void ConnectorInstanceLock::Release() {
+#ifdef _WIN32
+  if (handle_ != nullptr) {
+    ::CloseHandle(static_cast<HANDLE>(handle_));
+    handle_ = nullptr;
+  }
+#else
+  if (fd_ >= 0) {
+    ::flock(fd_, LOCK_UN);
+    ::close(fd_);
+    fd_ = -1;
+  }
+#endif
+}
+
+bool ConnectorInstanceLock::Acquire(const std::string& state_dir, int* holder_pid) {
+  if (holder_pid) *holder_pid = 0;
+  if (IsHeld()) return true;
+
+  std::error_code ec;
+  fs::create_directories(state_dir, ec);
+  std::string lock_path = state_dir + "/connector.lock";
+
+  // Retry briefly to ride out graceful shutdown during `restart` or `connector.update`.
+  for (int attempt = 0; attempt < 10; ++attempt) {
+#ifdef _WIN32
+    HANDLE h = ::CreateFileA(lock_path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                             FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+      DWORD written = 0;
+      std::string pid_str = std::to_string(CurrentPid()) + "\n";
+      ::SetFilePointer(h, 0, nullptr, FILE_BEGIN);
+      ::WriteFile(h, pid_str.data(), static_cast<DWORD>(pid_str.size()), &written, nullptr);
+      ::SetEndOfFile(h);
+      handle_ = h;
+      return true;
+    }
+#else
+    int fd = ::open(lock_path.c_str(), O_CREAT | O_RDWR, 0600);
+    if (fd >= 0) {
+      if (::flock(fd, LOCK_EX | LOCK_NB) == 0) {
+        int flags = ::fcntl(fd, F_GETFD);
+        if (flags >= 0) ::fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+        if (::ftruncate(fd, 0) == 0) {
+          std::string pid_str = std::to_string(CurrentPid()) + "\n";
+          (void)::write(fd, pid_str.data(), pid_str.size());
+        }
+        fd_ = fd;
+        return true;
+      }
+      ::close(fd);
+    }
+#endif
+    if (attempt < 9) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    }
+  }
+
+  if (holder_pid) {
+    int p = ReadPidFile(lock_path);
+    if (p <= 0 || !IsAgentPocketProcessAlive(p)) {
+      p = ReadPidFile(state_dir + "/connector.pid");
+    }
+    if (p <= 0 || !IsAgentPocketProcessAlive(p)) {
+      p = FindFallbackRunningUpPid();
+    }
+    *holder_pid = p;
+  }
+  return false;
+}
+
+int CleanupStrayConnectorProcesses() {
+  auto pids = FindAllRunningUpPids();
+  int killed = 0;
+  for (int pid : pids) {
+    TerminateConnectorPid(pid);
+    ++killed;
+  }
+  return killed;
+}
+
 void WriteDaemonPidFile(const std::string& state_dir) {
   std::error_code ec;
   fs::create_directories(state_dir, ec);
@@ -365,8 +466,9 @@ int StopConnectorDaemon(const std::string& state_dir, bool quiet, bool disable_a
     StopSystemServiceIfPresent();
   }
   if (before.pid > 0) TerminateConnectorPid(before.pid);
-  int leftover = FindFallbackRunningUpPid();
-  if (leftover > 0) TerminateConnectorPid(leftover);
+  for (int pid : FindAllRunningUpPids()) {
+    TerminateConnectorPid(pid);
+  }
 
   std::error_code ec;
   fs::remove(state_dir + "/connector.pid", ec);

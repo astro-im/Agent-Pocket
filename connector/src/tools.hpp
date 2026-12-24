@@ -150,6 +150,12 @@ ActionResult TriggerToolLogin(const std::string& tool_id);
 // Returns true if tool_id uses synchronous stream-json CLI turns (ack early + stream.delta).
 bool IsStreamingCliTool(const std::string& tool_id);
 
+// Returns true if tool_id supports pending approvals or interactive user-choice prompts.
+bool ToolSupportsInteractivePrompts(const std::string& tool_id);
+
+// Returns true if tool_id supports detecting and resolving remote approval requests.
+bool ToolSupportsRemoteApproval(const std::string& tool_id);
+
 struct PendingInteraction {
   bool found = false;
   bool can_reply_remotely = false;

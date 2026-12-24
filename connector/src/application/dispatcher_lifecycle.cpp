@@ -515,7 +515,7 @@ void ConnectorDispatcher::PollDesktopActivity() {
                                  : ("r_" + s.tool_id + "_" + s.session_id);
 
     // 1. Check if a session paused on an approval request or user choice prompt
-    if (s.tool_id == "antigravity" || s.tool_id == "codex") {
+    if (ToolSupportsInteractivePrompts(s.tool_id)) {
       auto pending_a = DetectPendingToolApproval(s.tool_id, s.session_id);
       if (pending_a.found) {
         if (RememberPendingApprovalLocked(s.tool_id, s.session_id, client_sid,

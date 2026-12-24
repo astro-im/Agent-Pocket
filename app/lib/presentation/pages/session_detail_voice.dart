@@ -263,15 +263,19 @@ extension _SessionDetailVoice on _SessionDetailBodyState {
 
   Future<void> _startVoiceHold() async {
     if (_voiceFinalizing) return;
-    final hasModel = await _asr.isModelDownloaded();
-    if (!mounted) return;
-    if (!hasModel) {
-      final p = _PocketPalette.of(widget.ctrl.isDarkMode);
-      final downloaded = await _showAsrDownloadDialog(context, p);
-      if (mounted && downloaded) {
-        _rebuild(() => _voiceBarMode = true);
+    if (!_asr.isReady) {
+      final hasModel = await _asr.isModelDownloaded();
+      if (!mounted) return;
+      if (!hasModel) {
+        _voicePointerActive = false;
+        final p = _PocketPalette.of(widget.ctrl.isDarkMode);
+        final downloaded = await _showAsrDownloadDialog(context, p);
+        if (mounted && downloaded) {
+          _rebuild(() => _voiceBarMode = true);
+        }
+        return;
       }
-      return;
+      if (!_voicePointerActive) return;
     }
 
     HapticFeedback.mediumImpact();
@@ -285,6 +289,15 @@ extension _SessionDetailVoice on _SessionDetailBodyState {
     });
 
     final started = await _asr.start(
+      onPartialResult: (text) {
+        if (!mounted || !_voiceListening) return;
+        _rebuild(() {
+          _voiceTranscript = text;
+          if (_speechErrorMsg == '正在加载 SenseVoice 离线模型…') {
+            _speechErrorMsg = null;
+          }
+        });
+      },
       onSoundLevel: (level) {
         if (!mounted || !_voiceListening) return;
         _rebuild(() => _voiceLevel = level);
@@ -298,12 +311,17 @@ extension _SessionDetailVoice on _SessionDetailBodyState {
       },
     );
 
-    if (!mounted) {
+    if (!mounted || !_voiceListening || !_voicePointerActive) {
       if (started) unawaited(_asr.cancel());
-      return;
-    }
-    if (!_voiceListening) {
-      if (started) unawaited(_asr.cancel());
+      if (mounted && _voiceListening && !_voicePointerActive && !_voiceFinalizing) {
+        _rebuild(() {
+          _voiceListening = false;
+          _voiceZone = _VoiceHoldZone.send;
+          _voiceLevel = 0;
+          _voiceTranscript = '';
+          _speechErrorMsg = null;
+        });
+      }
       return;
     }
     if (started) {
@@ -322,15 +340,18 @@ extension _SessionDetailVoice on _SessionDetailBodyState {
   }
 
   void _updateVoicePointer(Offset globalPosition) {
-    if (!_voiceListening) return;
+    if (!_voiceListening || _voiceFinalizing) return;
     final box = context.findRenderObject() as RenderBox?;
-    final width = box?.size.width ?? MediaQuery.of(context).size.width;
+    final size = box?.size ?? MediaQuery.of(context).size;
+    final localPos = box != null ? box.globalToLocal(globalPosition) : globalPosition;
     final startY = _voiceDownPos?.dy ?? globalPosition.dy;
     final dy = globalPosition.dy - startY;
 
+    // Enter left (cancel) / right (edit) zone when sliding up past the bottom arc
+    final inUpperZone = dy < -36 || localPos.dy < size.height - 115;
     _VoiceHoldZone nextZone = _VoiceHoldZone.send;
-    if (dy < -44) {
-      if (globalPosition.dx < width * 0.48) {
+    if (inUpperZone) {
+      if (localPos.dx < size.width * 0.5) {
         nextZone = _VoiceHoldZone.cancel;
       } else {
         nextZone = _VoiceHoldZone.edit;
@@ -357,16 +378,14 @@ extension _SessionDetailVoice on _SessionDetailBodyState {
       await _asr.cancel();
     } else {
       if (mounted) {
-        _rebuild(() => _speechErrorMsg = '正在识别…');
+        _rebuild(() {});
       }
-      // Yield one frame so "正在识别…" renders before synchronous decode (~0.2-0.4s).
-      await Future<void>.delayed(const Duration(milliseconds: 16));
       finalText = await _asr.stop();
     }
 
     _voiceFinalizing = false;
     if (!mounted) return;
-    final errMsg = (_speechErrorMsg == '正在识别…') ? _asr.lastError : _speechErrorMsg;
+    final errMsg = _speechErrorMsg ?? _asr.lastError;
     final unavailable = _speechUnavailable;
     final p = _PocketPalette.of(widget.ctrl.isDarkMode);
     _rebuild(() {

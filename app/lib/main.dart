@@ -30,6 +30,7 @@ part 'presentation/widgets/session_card.dart';
 part 'presentation/pages/session_detail_page.dart';
 part 'presentation/pages/session_detail_voice.dart';
 part 'presentation/pages/session_detail_messages.dart';
+part 'presentation/widgets/session_info_sheet.dart';
 part 'presentation/messages/message_renderer_contract.dart';
 part 'presentation/messages/message_row_shell.dart';
 part 'presentation/messages/basic_message_renderers.dart';
@@ -40,6 +41,7 @@ part 'presentation/widgets/qr_scanner_sheet.dart';
 part 'presentation/widgets/add_machine_dialog.dart';
 part 'presentation/widgets/connection_status_banner.dart';
 part 'presentation/widgets/tool_setup_widgets.dart';
+part 'presentation/widgets/voice_hold_overlay.dart';
 part 'presentation/widgets/question_approval_sheets.dart';
 part 'presentation/widgets/app_update_widgets.dart';
 

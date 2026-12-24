@@ -27,6 +27,7 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
   final OfflineAsrEngine _asr = OfflineAsrEngine.instance;
   bool _commandMode = false;
   bool _voiceBarMode = false;
+  bool _voicePointerActive = false;
   bool _voiceListening = false;
   bool _voiceFinalizing = false;
   _VoiceHoldZone _voiceZone = _VoiceHoldZone.send;
@@ -38,15 +39,43 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
   String _lastSessionId = '';
   int _lastMsgCount = 0;
   int _lastTailLen = 0;
+  bool _restoringDraft = false;
 
   @override
   void initState() {
     super.initState();
     widget.ctrl.isViewingDetail = true;
+    final initial = widget.ctrl.activeSession;
+    if (initial != null) {
+      _lastSessionId = initial.localId;
+      _restoreDraftFor(initial);
+    }
     _inputCtrl.addListener(_onInputChanged);
   }
 
+  void _restoreDraftFor(PocketSession session) {
+    _restoringDraft = true;
+    try {
+      final draft = session.draftText;
+      if (_inputCtrl.text != draft) {
+        _inputCtrl.value = TextEditingValue(
+          text: draft,
+          selection: TextSelection.collapsed(offset: draft.length),
+        );
+      }
+    } finally {
+      _restoringDraft = false;
+    }
+  }
+
   void _onInputChanged() {
+    if (_restoringDraft) return;
+    final sid = _lastSessionId.isNotEmpty
+        ? _lastSessionId
+        : (widget.ctrl.activeSession?.localId ?? '');
+    if (sid.isNotEmpty) {
+      widget.ctrl.updateSessionDraft(sid, _inputCtrl.text);
+    }
     if (mounted) setState(() {});
   }
 
@@ -56,6 +85,12 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
   void dispose() {
     if (_voiceListening) {
       unawaited(_asr.cancel());
+    }
+    final sid = _lastSessionId.isNotEmpty
+        ? _lastSessionId
+        : (widget.ctrl.activeSession?.localId ?? '');
+    if (sid.isNotEmpty) {
+      widget.ctrl.updateSessionDraft(sid, _inputCtrl.text, immediate: true);
     }
     _inputCtrl.removeListener(_onInputChanged);
     widget.ctrl.isViewingDetail = false;
@@ -174,7 +209,15 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
   void _submitInput() {
     final t = _inputCtrl.text.trim();
     if (t.isEmpty) return;
+    final sid = _lastSessionId.isNotEmpty
+        ? _lastSessionId
+        : (widget.ctrl.activeSession?.localId ?? '');
+    _restoringDraft = true;
     _inputCtrl.clear();
+    _restoringDraft = false;
+    if (sid.isNotEmpty) {
+      widget.ctrl.updateSessionDraft(sid, '', immediate: true);
+    }
     if (_commandMode && !t.startsWith('/run ')) {
       widget.ctrl.sendInActiveSession('/run $t');
     } else {
@@ -196,6 +239,12 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
         final sessionChanged = _lastSessionId != s.localId;
         final initialLoad = _lastMsgCount == 0 && s.messages.isNotEmpty;
         final grew = s.messages.length != _lastMsgCount || tailLen != _lastTailLen;
+        if (sessionChanged) {
+          if (_lastSessionId.isNotEmpty) {
+            widget.ctrl.updateSessionDraft(_lastSessionId, _inputCtrl.text);
+          }
+          _restoreDraftFor(s);
+        }
         if (sessionChanged || grew) {
           _lastSessionId = s.localId;
           _lastMsgCount = s.messages.length;
@@ -328,7 +377,9 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
               icon: Icon(Icons.more_vert_rounded, size: 20, color: p.text2),
               color: p.sheetBg,
               onSelected: (v) async {
-                if (v == 'rename') {
+                if (v == 'detail') {
+                  _showSessionInfoSheet(context, widget.ctrl, s, p);
+                } else if (v == 'rename') {
                   _showRenameSessionDialog(context, widget.ctrl, s, p);
                 } else if (v == 'delete') {
                   final deleted = await _showDeleteSessionDialog(context, widget.ctrl, s, p);
@@ -336,6 +387,10 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                 }
               },
               itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: 'detail',
+                  child: Text(l.t('会话详情', 'Session Details'), style: TextStyle(color: p.text, fontSize: 14)),
+                ),
                 PopupMenuItem(
                   value: 'rename',
                   child: Text(l.t('重命名', 'Rename'), style: TextStyle(color: p.text, fontSize: 14)),
@@ -480,10 +535,22 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                                   GestureDetector(
                                     behavior: HitTestBehavior.opaque,
                                     onTap: () => _toggleVoiceBarMode(p),
-                                    onLongPressStart: (_) => _startVoiceHold(),
+                                    onLongPressStart: (details) {
+                                      _voicePointerActive = true;
+                                      _voiceDownPos = details.globalPosition;
+                                      _startVoiceHold();
+                                    },
                                     onLongPressMoveUpdate: _updateVoiceDrag,
-                                    onLongPressEnd: (_) => _finishVoiceHold(),
-                                    onLongPressCancel: () => _finishVoiceHold(forceCancel: true),
+                                    onLongPressEnd: (_) {
+                                      _voicePointerActive = false;
+                                      _voiceDownPos = null;
+                                      _finishVoiceHold();
+                                    },
+                                    onLongPressCancel: () {
+                                      _voicePointerActive = false;
+                                      _voiceDownPos = null;
+                                      _finishVoiceHold(forceCancel: true);
+                                    },
                                     child: SizedBox(
                                       width: 34,
                                       height: 36,
@@ -516,15 +583,18 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                                       ? Listener(
                                           behavior: HitTestBehavior.opaque,
                                           onPointerDown: (ev) {
+                                            _voicePointerActive = true;
                                             _voiceDownPos = ev.position;
                                             _startVoiceHold();
                                           },
                                           onPointerMove: (ev) => _updateVoicePointer(ev.position),
                                           onPointerUp: (_) {
+                                            _voicePointerActive = false;
                                             _voiceDownPos = null;
                                             _finishVoiceHold();
                                           },
                                           onPointerCancel: (_) {
+                                            _voicePointerActive = false;
                                             _voiceDownPos = null;
                                             _finishVoiceHold(forceCancel: true);
                                           },
@@ -653,6 +723,7 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                 transcript: _voiceTranscript,
                 zone: _voiceZone,
                 soundLevel: _voiceLevel,
+                finalizing: _voiceFinalizing,
                 speechUnavailable: _speechUnavailable,
                 speechError: _speechErrorMsg,
                 l10n: l,

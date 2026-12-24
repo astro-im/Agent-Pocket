@@ -139,14 +139,40 @@ class _SessionCardState extends State<_SessionCard> {
                         color: p.text,
                       ),
                     ),
-                    if (s.lastPreview.isNotEmpty) ...[
+                    if (s.draftText.trim().isNotEmpty) ...[
                       const SizedBox(height: 3),
-                      Text(
-                        s.lastPreview,
+                      Text.rich(
+                        TextSpan(
+                          children: [
+                            TextSpan(
+                              text: '[草稿] ',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: p.danger,
+                              ),
+                            ),
+                            TextSpan(
+                              text: s.draftText.replaceAll(RegExp(r'\s+'), ' ').trim(),
+                              style: TextStyle(fontSize: 12, color: p.text2),
+                            ),
+                          ],
+                        ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12, color: p.text2),
                       ),
+                    ] else if (s.lastPreview.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Builder(builder: (_) {
+                        final plainPreview = stripMarkdownForPreview(s.lastPreview);
+                        if (plainPreview.isEmpty) return const SizedBox.shrink();
+                        return Text(
+                          plainPreview,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: p.text2),
+                        );
+                      }),
                     ],
                     if (hasMetaRow) ...[
                       const SizedBox(height: 6),

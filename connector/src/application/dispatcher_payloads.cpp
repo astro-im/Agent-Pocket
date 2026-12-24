@@ -14,7 +14,7 @@
 namespace fs = std::filesystem;
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.5"
+#define AGENT_POCKET_VERSION "0.3.6"
 #endif
 #ifndef AGENT_POCKET_GIT_SHA
 #define AGENT_POCKET_GIT_SHA "dev"
@@ -57,7 +57,7 @@ std::string HostName() {
 }
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.5"
+#define AGENT_POCKET_VERSION "0.3.6"
 #endif
 #ifndef AGENT_POCKET_GIT_SHA
 #define AGENT_POCKET_GIT_SHA "dev"
@@ -127,7 +127,7 @@ std::string BuildVersionFieldsJson() {
       // 2. Fallback: GitHub git ls-remote
       if (cached_latest.empty()) {
         auto r = RunCommand(
-            "git ls-remote https://github.com/astro-im/Agent-Pocket.git HEAD 2>/dev/null",
+            "git ls-remote https://github.com/astro-im/Agent-Pocket.git HEAD",
             "", 4000);
         std::string out = Trim(r.stdout_text);
         if (out.size() >= 7) {

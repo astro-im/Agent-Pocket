@@ -2,11 +2,15 @@
 
 #include "infrastructure/engines/codex_model_resolver.hpp"
 #include "infrastructure/os/engine_helpers.hpp"
+#include "infrastructure/storage/json_sqlite_helpers.hpp"
 #include "infrastructure/storage/jsonl_mirror_store.hpp"
 #include "shell_util.hpp"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <set>
 #include <sstream>
 
 namespace fs = std::filesystem;
@@ -14,12 +18,29 @@ namespace fs = std::filesystem;
 namespace agent_pocket {
 
 std::string CodexEngine::FindCodexCommand() {
+#ifdef _WIN32
+  for (const char* name : {"codex.cmd", "codex.exe", "codex.bat"}) {
+    auto r = RunCommand(std::string("where.exe ") + name + " 2>NUL", "", 2000);
+    std::string out = Trim(r.stdout_text);
+    if (!out.empty()) {
+      size_t nl = out.find_first_of("\r\n");
+      std::string first = (nl == std::string::npos) ? out : Trim(out.substr(0, nl));
+      if (!first.empty() && IsExecutable(first)) return ShellQuote(first);
+    }
+  }
+  for (const char* name : {"npx.cmd", "npx.exe"}) {
+    auto npx = RunCommand(std::string("where.exe ") + name + " 2>NUL", "", 2000);
+    if (!Trim(npx.stdout_text).empty()) return "npx -y @openai/codex";
+  }
+  return "";
+#else
   auto r = RunCommand("which codex 2>/dev/null", "", 2000);
   std::string p = Trim(r.stdout_text);
   if (!p.empty() && IsExecutable(p)) return ShellQuote(p);
   auto npx = RunCommand("which npx 2>/dev/null", "", 2000);
   if (!Trim(npx.stdout_text).empty()) return "npx -y @openai/codex";
   return "";
+#endif
 }
 
 std::vector<std::string> CodexEngine::DetectAccessibleModels() {
@@ -142,73 +163,120 @@ ActionResult CodexEngine::LaunchDesktopApp() {
 }
 
 std::vector<ProjectSummary> CodexEngine::ListProjects() {
-  const char* py = R"PY(
-import json, os
-p = os.path.expanduser("~/.codex/.codex-global-state.json")
-if not os.path.exists(p): raise SystemExit(0)
-projs = json.load(open(p)).get("local-projects", {})
-for pid, info in list(projs.items())[:100]:
-    roots = info.get("rootPaths") or []
-    wpath = roots[0] if roots else ""
-    wname = info.get("name") or os.path.basename(wpath) or pid[:8]
-    if wpath: print(f"{pid}\t{wname}\t{wpath}")
-)PY";
-  auto r = RunCommand(std::string("python3 -c ") + ShellQuote(py), "", 3000);
-  return r.exit_code == 0 ? JsonlMirrorStore::ParseProjectTsv(Id(), r.stdout_text)
-                          : std::vector<ProjectSummary>{};
+  std::vector<ProjectSummary> out;
+  nlohmann::json root;
+  if (!LoadJsonFile(HomeDir() + "/.codex/.codex-global-state.json", &root) ||
+      !root.is_object() || !root.contains("local-projects") ||
+      !root["local-projects"].is_object()) {
+    return out;
+  }
+  for (const auto& [pid, info] : root["local-projects"].items()) {
+    if (!info.is_object()) continue;
+    std::string wpath;
+    if (info.contains("rootPaths") && info["rootPaths"].is_array() &&
+        !info["rootPaths"].empty() && info["rootPaths"][0].is_string()) {
+      wpath = info["rootPaths"][0].get<std::string>();
+    }
+    if (wpath.empty()) continue;
+    std::string wname = JsonString(info, "name");
+    if (wname.empty()) wname = BasenameOfPath(wpath);
+    if (wname.empty()) wname = pid.substr(0, 8);
+    ProjectSummary ps;
+    ps.tool_id = Id();
+    ps.id = pid;
+    ps.name = SanitizeInlineText(wname);
+    ps.path = SanitizeInlineText(wpath);
+    out.push_back(std::move(ps));
+    if (out.size() >= 100) break;
+  }
+  return out;
 }
 
 std::vector<SessionSummary> CodexEngine::ListSessions(int limit) {
-  const char* py = R"PY(
-import json, os, subprocess, sys
-limit = int(sys.argv[1])
-home = os.path.expanduser("~")
-idx_path = os.path.join(home, ".codex/session_index.jsonl")
-if not os.path.isfile(idx_path): raise SystemExit(0)
-lines = [l.strip() for l in open(idx_path, errors="ignore") if l.strip()]
-recent = []
-for raw in reversed(lines[-limit:]):
-    try:
-        d = json.loads(raw)
-        if d.get("id"): recent.append((d["id"], d.get("thread_name", ""), d.get("updated_at", "")))
-    except Exception:
-        pass
-if not recent: raise SystemExit(0)
-need = {sid for sid, _, _ in recent}
-cwd_map = {}
-sess_root = os.path.join(home, ".codex/sessions")
-if os.path.isdir(sess_root):
-    for root, _, files in os.walk(sess_root):
-        if not need: break
-        for fn in files:
-            if not (fn.endswith(".jsonl") or fn.endswith(".jsonl.zst")): continue
-            matched = next((sid for sid in list(need) if sid in fn), None)
-            if not matched: continue
-            fp = os.path.join(root, fn)
-            first = ""
-            try:
-                if fn.endswith(".jsonl"):
-                    with open(fp, errors="ignore") as f: first = f.readline()
-                else:
-                    out = subprocess.check_output(["zstd", "-dc", fp], stderr=subprocess.DEVNULL, timeout=3)
-                    nl = out.find(b"\n")
-                    first = (out[:nl] if nl >= 0 else out).decode("utf-8", errors="ignore")
-                if first:
-                    meta = json.loads(first)
-                    cwd = (meta.get("payload") or {}).get("cwd") or meta.get("cwd") or ""
-                    if cwd: cwd_map[matched] = cwd
-            except Exception:
-                pass
-            need.discard(matched)
-for sid, title, upd in recent:
-    t = (title or sid).replace("\t", " ").replace("\n", " ")
-    c = cwd_map.get(sid, "").replace("\t", " ").replace("\n", " ")
-    u = (upd or "").replace("\t", " ").replace("\n", " ")
-    print(f"{sid}\t{t}\t{c}\t{u}\tindexed")
-)PY";
-  auto r = RunCommand(std::string("python3 -c ") + ShellQuote(py) + " " + std::to_string(limit), "", 5000);
-  return r.exit_code == 0 ? JsonlMirrorStore::ParseSessionTsv(Id(), r.stdout_text)
-                          : std::vector<SessionSummary>{};
+  std::vector<SessionSummary> out;
+  std::string idx_path = HomeDir() + "/.codex/session_index.jsonl";
+  std::ifstream in(idx_path);
+  if (!in.is_open()) return out;
+
+  std::vector<std::string> lines;
+  std::string line;
+  while (std::getline(in, line)) {
+    std::string t = Trim(line);
+    if (!t.empty()) lines.push_back(std::move(t));
+  }
+  struct RecentEntry {
+    std::string id;
+    std::string title;
+    std::string updated_at;
+  };
+  std::vector<RecentEntry> recent;
+  std::set<std::string> need;
+  int start = std::max(0, static_cast<int>(lines.size()) - limit);
+  for (int i = static_cast<int>(lines.size()) - 1; i >= start; --i) {
+    nlohmann::json d;
+    if (!ParseJsonText(lines[static_cast<size_t>(i)], &d) || !d.is_object()) continue;
+    std::string sid = JsonString(d, "id");
+    if (sid.empty()) continue;
+    need.insert(sid);
+    recent.push_back({sid, JsonString(d, "thread_name"), JsonString(d, "updated_at")});
+  }
+  if (recent.empty()) return out;
+
+  std::map<std::string, std::string> cwd_map;
+  std::string sess_root = HomeDir() + "/.codex/sessions";
+  std::error_code ec;
+  if (fs::is_directory(sess_root, ec)) {
+    for (const auto& entry : fs::recursive_directory_iterator(
+             sess_root, fs::directory_options::skip_permission_denied, ec)) {
+      if (need.empty()) break;
+      if (!entry.is_regular_file(ec)) continue;
+      std::string fn = entry.path().filename().string();
+      bool is_jsonl = fn.size() >= 6 && fn.compare(fn.size() - 6, 6, ".jsonl") == 0;
+      bool is_zst = fn.size() >= 10 && fn.compare(fn.size() - 10, 10, ".jsonl.zst") == 0;
+      if (!is_jsonl && !is_zst) continue;
+      std::string matched;
+      for (const auto& sid : need) {
+        if (fn.find(sid) != std::string::npos) {
+          matched = sid;
+          break;
+        }
+      }
+      if (matched.empty()) continue;
+      std::string first;
+      if (is_jsonl) {
+        std::ifstream sf(entry.path());
+        std::getline(sf, first);
+      } else {
+        auto zr = RunCommand(ShellQuote(FindZstdBin()) + " -dc " + ShellQuote(entry.path().string()),
+                             "", 3000, true);
+        size_t nl = zr.stdout_text.find('\n');
+        first = nl == std::string::npos ? zr.stdout_text : zr.stdout_text.substr(0, nl);
+      }
+      nlohmann::json meta;
+      if (ParseJsonText(first, &meta) && meta.is_object()) {
+        std::string cwd;
+        if (meta.contains("payload") && meta["payload"].is_object()) {
+          cwd = JsonString(meta["payload"], "cwd");
+        }
+        if (cwd.empty()) cwd = JsonString(meta, "cwd");
+        if (!cwd.empty()) cwd_map[matched] = cwd;
+      }
+      need.erase(matched);
+    }
+  }
+
+  for (const auto& rec : recent) {
+    SessionSummary ss;
+    ss.tool_id = Id();
+    ss.session_id = rec.id;
+    ss.title = SanitizeInlineText(rec.title.empty() ? rec.id : rec.title);
+    auto it = cwd_map.find(rec.id);
+    ss.project_path = it != cwd_map.end() ? SanitizeInlineText(it->second) : "";
+    ss.updated_at = SanitizeInlineText(rec.updated_at);
+    ss.status = "indexed";
+    out.push_back(std::move(ss));
+  }
+  return out;
 }
 
 std::vector<SessionMessage> CodexEngine::ReadSession(const std::string& session_id, int max_messages) {
@@ -355,50 +423,87 @@ PendingInteraction CodexEngine::DetectPendingQuestion(const std::string& session
   PendingInteraction out;
   std::string codex_dir = HomeDir() + "/.codex/sessions";
   if (session_id.empty() || !PathExists(codex_dir)) return out;
-  const char* py_codex = R"PY(
-import json, os, sys
-root, sid = sys.argv[1], sys.argv[2]
-matches = [os.path.join(dp, fn) for dp, _, fns in os.walk(root) for fn in fns if fn.endswith(".jsonl") and sid in fn]
-if not matches: raise SystemExit(0)
-matches.sort(key=lambda p: os.path.getmtime(p), reverse=True)
-pending_call, answered_ids = None, set()
-for line in open(matches[0], encoding="utf-8", errors="ignore"):
-    try: d = json.loads(line)
-    except Exception: continue
-    if d.get("type") != "response_item": continue
-    pl = d.get("payload") or {}
-    if pl.get("type") == "function_call" and pl.get("name") in ("request_user_input", "request_user_input_async"):
-        pending_call = pl
-    elif pl.get("type") == "function_call_output" and pl.get("call_id"):
-        answered_ids.add(pl["call_id"])
-if not pending_call or (pending_call.get("call_id") in answered_ids): raise SystemExit(0)
-raw_args = pending_call.get("arguments", "{}")
-args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-norm_qs = []
-for item in (args.get("questions") or []):
-    if not isinstance(item, dict): continue
-    qtext = item.get("question") or item.get("title") or item.get("header") or "请选择一项"
-    opts = []
-    for o in (item.get("options") or []):
-        if isinstance(o, dict):
-            label = str(o.get("label") or o.get("title") or o.get("value") or "").strip()
-            desc = str(o.get("description") or "").strip()
-            if label: opts.append(f"{label} — {desc}" if desc else label)
-        elif isinstance(o, str) and o.strip():
-            opts.append(o.strip())
-    norm_qs.append({"question": str(qtext), "options": opts,
-                    "is_multi_select": bool(item.get("is_multi_select") or item.get("multi_select") or False)})
-if norm_qs:
-    print(json.dumps({"call_id": pending_call.get("call_id") or "", "questions": norm_qs}, ensure_ascii=False))
-)PY";
-  auto qr = RunCommand(std::string("python3 -c ") + ShellQuote(py_codex) + " " +
-                           ShellQuote(codex_dir) + " " + ShellQuote(session_id),
-                       "", 3000);
-  std::string qjson = Trim(qr.stdout_text);
-  if (!qjson.empty()) {
+
+  std::string newest_path;
+  int64_t newest_mt = -1;
+  std::error_code ec;
+  for (const auto& entry : fs::recursive_directory_iterator(
+           codex_dir, fs::directory_options::skip_permission_denied, ec)) {
+    if (!entry.is_regular_file(ec)) continue;
+    std::string fn = entry.path().filename().string();
+    if (fn.size() < 6 || fn.compare(fn.size() - 6, 6, ".jsonl") != 0) continue;
+    if (fn.find(session_id) == std::string::npos) continue;
+    int64_t mt = FileMtimeMs(entry.path().string());
+    if (mt > newest_mt) {
+      newest_mt = mt;
+      newest_path = entry.path().string();
+    }
+  }
+  if (newest_path.empty()) return out;
+
+  nlohmann::json pending_call;
+  bool has_pending = false;
+  std::set<std::string> answered_ids;
+  std::ifstream in(newest_path);
+  std::string line;
+  while (std::getline(in, line)) {
+    nlohmann::json d;
+    if (!ParseJsonText(line, &d) || !d.is_object()) continue;
+    if (JsonString(d, "type") != "response_item") continue;
+    if (!d.contains("payload") || !d["payload"].is_object()) continue;
+    const auto& pl = d["payload"];
+    std::string ptype = JsonString(pl, "type");
+    std::string pname = JsonString(pl, "name");
+    if (ptype == "function_call" &&
+        (pname == "request_user_input" || pname == "request_user_input_async")) {
+      pending_call = pl;
+      has_pending = true;
+    } else if (ptype == "function_call_output") {
+      std::string cid = JsonString(pl, "call_id");
+      if (!cid.empty()) answered_ids.insert(cid);
+    }
+  }
+  std::string call_id = has_pending ? JsonString(pending_call, "call_id") : "";
+  if (!has_pending || answered_ids.count(call_id) > 0) return out;
+
+  nlohmann::json args = nlohmann::json::object();
+  if (pending_call.contains("arguments")) {
+    if (pending_call["arguments"].is_string()) {
+      ParseJsonText(pending_call["arguments"].get<std::string>(), &args);
+    } else if (pending_call["arguments"].is_object()) {
+      args = pending_call["arguments"];
+    }
+  }
+  nlohmann::json norm_qs = nlohmann::json::array();
+  if (args.is_object() && args.contains("questions") && args["questions"].is_array()) {
+    for (const auto& item : args["questions"]) {
+      if (!item.is_object()) continue;
+      std::string qtext = JsonString(item, "question");
+      if (qtext.empty()) qtext = JsonString(item, "title");
+      if (qtext.empty()) qtext = JsonString(item, "header", "请选择一项");
+      nlohmann::json opts = nlohmann::json::array();
+      if (item.contains("options") && item["options"].is_array()) {
+        for (const auto& o : item["options"]) {
+          if (o.is_object()) {
+            std::string label = Trim(JsonString(o, "label"));
+            if (label.empty()) label = Trim(JsonString(o, "title"));
+            if (label.empty()) label = Trim(JsonString(o, "value"));
+            std::string desc = Trim(JsonString(o, "description"));
+            if (!label.empty()) opts.push_back(desc.empty() ? label : (label + " — " + desc));
+          } else if (o.is_string()) {
+            std::string s = Trim(o.get<std::string>());
+            if (!s.empty()) opts.push_back(s);
+          }
+        }
+      }
+      bool multi = JsonBool(item, "is_multi_select") || JsonBool(item, "multi_select");
+      norm_qs.push_back({{"question", qtext}, {"options", opts}, {"is_multi_select", multi}});
+    }
+  }
+  if (!norm_qs.empty()) {
     out.found = true;
     out.can_reply_remotely = true;
-    out.data_json = qjson;
+    out.data_json = nlohmann::json({{"call_id", call_id}, {"questions", norm_qs}}).dump();
   }
   return out;
 }

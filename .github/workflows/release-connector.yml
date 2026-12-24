@@ -219,8 +219,9 @@ jobs:
             done
           done
           cp -R connector/plugins "${STAGE}/plugins"
-          # Verify standalone execution with clean Windows-only PATH (no MSYS2 in PATH)
+          # Verify standalone execution with clean Windows-only PATH (no MSYS2 or Python in PATH)
           PATH="/c/Windows/System32:/c/Windows" "${STAGE}/agent-pocket.exe" selftest
+          PATH="/c/Windows/System32:/c/Windows" "${STAGE}/agent-pocket.exe" sessions >/dev/null
           mkdir -p dist
           powershell.exe -NoProfile -Command "Compress-Archive -Path '$(cygpath -w "${STAGE}")\*' -DestinationPath 'dist\agent-pocket-windows-x64.zip' -Force"
 

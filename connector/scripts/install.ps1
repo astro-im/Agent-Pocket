@@ -43,6 +43,23 @@ function Persist-AntigravityEndpoint {
     }
 }
 
+function Resolve-RealPython3 {
+    foreach ($Cand in @(
+        @{ Bin = "python"; PreArgs = @("-X", "utf8"); Quoted = "python -X utf8" },
+        @{ Bin = "py"; PreArgs = @("-3", "-X", "utf8"); Quoted = "py -3 -X utf8" },
+        @{ Bin = "python3"; PreArgs = @("-X", "utf8"); Quoted = "python3 -X utf8" }
+    )) {
+        try {
+            $AllArgs = @($Cand.PreArgs) + @("-c", "import sys; print(sys.version_info[0])")
+            $Ver = (& $Cand.Bin @AllArgs 2>$null | Out-String).Trim()
+            if ($LASTEXITCODE -eq 0 -and $Ver -eq "3") {
+                return $Cand
+            }
+        } catch {}
+    }
+    return $null
+}
+
 function Install-BundledPlugins {
     param([string]$PluginsDir)
     if ($PluginsDir -and (Test-Path $PluginsDir)) {
@@ -60,32 +77,23 @@ function Install-BundledPlugins {
             if (Test-Path $AgyDst) { Remove-Item -Path $AgyDst -Recurse -Force }
             Copy-Item -Path $AgySrc -Destination $AgyDst -Recurse -Force
 
-            # Windows 下若无 python3 命令，自动将 hooks.json 与 sidecar.json 中的 python3 适配为 python / py -3
+            # 优先将 hooks.json 与 sidecar.json 指向内置 Python（跳过 Windows Store 占位 python3.exe）
             $HooksFile = Join-Path $AgyDst "hooks.json"
             $SidecarFile = Join-Path $AgyDst "sidecars\relay\sidecar.json"
-            if (-not (Get-Command python3 -ErrorAction SilentlyContinue)) {
-                $PyCmd = $null
-                $PyBin = $null
-                $PyPreArgs = @()
-                if (Get-Command python -ErrorAction SilentlyContinue) {
-                    $PyCmd = "python"
-                    $PyBin = "python"
-                } elseif (Get-Command py -ErrorAction SilentlyContinue) {
-                    $PyCmd = "py -3"
-                    $PyBin = "py"
-                    $PyPreArgs = @("-3")
-                }
-                if ($PyCmd -and (Test-Path $HooksFile)) {
+            $PyInfo = Resolve-RealPython3
+            if ($PyInfo) {
+                if (Test-Path $HooksFile) {
                     $Raw = Get-Content -Path $HooksFile -Raw -Encoding UTF8
-                    Set-Content -Path $HooksFile -Value ($Raw -replace '\bpython3\b', $PyCmd) -Encoding UTF8
+                    $JsonSafeCmd = $PyInfo.Quoted.Replace('\', '\\').Replace('"', '\"')
+                    Set-Content -Path $HooksFile -Value $Raw.Replace('"python3 ', "`"$JsonSafeCmd ") -Encoding UTF8
                 }
-                if ($PyBin -and (Test-Path $SidecarFile)) {
+                if (Test-Path $SidecarFile) {
                     try {
                         $ScObj = Get-Content -Path $SidecarFile -Raw -Encoding UTF8 | ConvertFrom-Json
                         if ($ScObj.command -eq "python3") {
-                            $ScObj.command = $PyBin
-                            if ($PyPreArgs.Count -gt 0) {
-                                $ScObj.args = @($PyPreArgs + @($ScObj.args))
+                            $ScObj.command = $PyInfo.Bin
+                            if ($PyInfo.PreArgs.Count -gt 0) {
+                                $ScObj.args = @($PyInfo.PreArgs + @($ScObj.args))
                             }
                             Set-Content -Path $SidecarFile -Value ($ScObj | ConvertTo-Json -Depth 5) -Encoding UTF8
                         }

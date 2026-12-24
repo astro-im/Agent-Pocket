@@ -26,6 +26,31 @@ struct DaemonStartOptions {
 
 std::string ResolveSelfExecutablePath(const char* argv0);
 
+class ConnectorInstanceLock {
+ public:
+  ConnectorInstanceLock() = default;
+  ~ConnectorInstanceLock();
+  ConnectorInstanceLock(const ConnectorInstanceLock&) = delete;
+  ConnectorInstanceLock& operator=(const ConnectorInstanceLock&) = delete;
+
+  // Acquires an exclusive OS-level lock on <state_dir>/connector.lock.
+  // Retries briefly to avoid transient overlap during restart/update handoff.
+  // Returns false if another live connector instance already holds the lock.
+  bool Acquire(const std::string& state_dir, int* holder_pid = nullptr);
+  void Release();
+  bool IsHeld() const;
+
+ private:
+#ifdef _WIN32
+  void* handle_ = nullptr;
+#else
+  int fd_ = -1;
+#endif
+};
+
+// Terminates any stray `agent-pocket up` processes other than the current process.
+int CleanupStrayConnectorProcesses();
+
 void WriteDaemonPidFile(const std::string& state_dir);
 void RemoveDaemonPidFileIfSelf(const std::string& state_dir);
 

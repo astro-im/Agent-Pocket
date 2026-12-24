@@ -70,6 +70,8 @@ else()
   )
 endif()
 
+find_package(SQLite3 REQUIRED)
+
 add_executable(agent-pocket
   src/main.cpp
   src/shell_util.cpp
@@ -87,6 +89,7 @@ add_executable(agent-pocket
   src/infrastructure/qr/qr_encoder.cpp
   src/infrastructure/qr/pairing_qr.cpp
   src/infrastructure/storage/jsonl_mirror_store.cpp
+  src/infrastructure/storage/json_sqlite_helpers.cpp
   src/infrastructure/storage/session_config_store.cpp
   src/infrastructure/engines/stream_cli_engine_base.cpp
   src/infrastructure/engines/antigravity_engine.cpp
@@ -95,6 +98,7 @@ add_executable(agent-pocket
   src/infrastructure/engines/dsh_engine.cpp
   src/infrastructure/engines/cursor_engine.cpp
   src/infrastructure/engines/grok_daemon_client.cpp
+  src/infrastructure/engines/grok_daemon_interactions.cpp
   src/infrastructure/engines/workbuddy_engine.cpp
   src/infrastructure/engines/qwen_engine.cpp
   src/infrastructure/engines/pocket_engine.cpp
@@ -102,10 +106,12 @@ add_executable(agent-pocket
 
 target_include_directories(agent-pocket PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
   ${AGENT_POCKET_SDK_INCLUDES}
+  ${SQLite3_INCLUDE_DIRS}
 )
 
-target_link_libraries(agent-pocket PRIVATE ${AGENT_POCKET_SDK_TARGET})
+target_link_libraries(agent-pocket PRIVATE ${AGENT_POCKET_SDK_TARGET} ${SQLite3_LIBRARIES})
 
 execute_process(
   COMMAND git rev-parse --short HEAD
@@ -127,7 +133,7 @@ execute_process(
 if(_ap_git_tag)
   string(REGEX REPLACE "^v" "" AGENT_POCKET_VERSION "${_ap_git_tag}")
 else()
-  set(AGENT_POCKET_VERSION "0.3.5")
+  set(AGENT_POCKET_VERSION "0.3.6")
 endif()
 get_filename_component(AGENT_POCKET_REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 

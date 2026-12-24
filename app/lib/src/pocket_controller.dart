@@ -262,7 +262,7 @@ class PocketController extends ChangeNotifier {
     bool isQuestion = false,
     bool isApproval = false,
   }) {
-    final clean = preview.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final clean = stripMarkdownForPreview(preview);
     target.lastPreview = clean.length > 60 ? '${clean.substring(0, 60)}...' : clean;
     target.updatedAt = '刚刚';
     // Move session with fresh activity to top of list
@@ -373,6 +373,54 @@ class PocketController extends ChangeNotifier {
     return sessions
         .where((s) => s.machineUid.isEmpty || s.machineUid == selectedMachineFilter)
         .toList();
+  }
+
+  static int _toolStateRank(String state) {
+    switch (state) {
+      case 'ready':
+        return 3;
+      case 'not_running':
+        return 2;
+      case 'needs_setup':
+        return 1;
+      default:
+        return 0;
+    }
+  }
+
+  /// Installed tools for the currently selected machine (or aggregated across all
+  /// paired machines when viewing "All computers"). Tools reported as
+  /// `not_installed` are always excluded.
+  List<ToolBadge> get toolsForSelectedContext {
+    if (selectedMachineFilter != 'all') {
+      final list = _toolsByMachine[selectedMachineFilter] ??
+          (selectedMachineFilter == pairedNodeUid ? tools : const <ToolBadge>[]);
+      return list.where((t) => !t.isNotInstalled).toList();
+    }
+    if (_toolsByMachine.isEmpty) {
+      return tools.where((t) => !t.isNotInstalled).toList();
+    }
+    final merged = <String, ToolBadge>{};
+    final order = <String>[];
+    final sources = machines.isNotEmpty
+        ? machines.map((m) => _toolsByMachine[m.nodeUid]).whereType<List<ToolBadge>>()
+        : _toolsByMachine.values;
+    for (final list in sources) {
+      for (final t in list) {
+        if (t.isNotInstalled) continue;
+        final prev = merged[t.id];
+        if (prev == null) {
+          order.add(t.id);
+          merged[t.id] = t;
+        } else if (_toolStateRank(t.state) > _toolStateRank(prev.state)) {
+          merged[t.id] = t;
+        }
+      }
+    }
+    if (order.isEmpty) {
+      return tools.where((t) => !t.isNotInstalled).toList();
+    }
+    return order.map((id) => merged[id]!).toList();
   }
 
   bool get isAllMachinesMultiView =>
@@ -842,6 +890,24 @@ class PocketController extends ChangeNotifier {
 
   List<ProjectItem> projectsForTool(String toolId) =>
       projects.where((p) => p.toolId == toolId).toList();
+
+  /// Persists the unsent composer draft for a specific session without triggering
+  /// a full controller notification on every keystroke.
+  void updateSessionDraft(String localId, String text, {bool immediate = false}) {
+    if (localId.isEmpty) return;
+    for (final s in sessions) {
+      if (s.localId == localId) {
+        if (s.draftText == text) return;
+        s.draftText = text;
+        _scheduleSaveWorkspaceCache(immediate: immediate);
+        return;
+      }
+    }
+    if (activeSession?.localId == localId && activeSession!.draftText != text) {
+      activeSession!.draftText = text;
+      _scheduleSaveWorkspaceCache(immediate: immediate);
+    }
+  }
 
   String? _pendingPairUid;
   Timer? _pairTimer;

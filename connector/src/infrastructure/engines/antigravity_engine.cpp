@@ -1,14 +1,18 @@
 #include "infrastructure/engines/antigravity_engine.hpp"
 
 #include "infrastructure/os/engine_helpers.hpp"
+#include "infrastructure/storage/json_sqlite_helpers.hpp"
 #include "infrastructure/storage/jsonl_mirror_store.hpp"
 #include "shell_util.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <mutex>
+#include <regex>
 #include <sstream>
 #include <unordered_set>
 
@@ -99,8 +103,8 @@ SidecarSendStatus SendViaSidecar(const std::string& session_id,
   std::string body = "{\"conversation_id\":\"" + JsonEscape(session_id) +
                      "\",\"prompt\":\"" + JsonEscape(prompt) + "\"}";
   std::string cmd =
-      "curl -sS --max-time 25 -X POST -H 'Content-Type: application/json' -H " +
-      ShellQuote("x-agent-pocket-token: " + token) + " -d " + ShellQuote(body) + " " +
+      "curl -sS --max-time 25 -X POST -H " + ShellQuote("Content-Type: application/json") +
+      " -H " + ShellQuote("x-agent-pocket-token: " + token) + " -d " + ShellQuote(body) + " " +
       ShellQuote("http://127.0.0.1:" + std::to_string(port) + "/send");
   auto r = RunCommand(cmd, "", 27000);
   if (r.exit_code == 0 && (r.stdout_text.find("\"ok\": true") != std::string::npos ||
@@ -120,7 +124,8 @@ std::string RpcCurl(const AntigravityEndpoint& ep,
                     int max_time_sec) {
   return "curl -sS --max-time " + std::to_string(max_time_sec) + " -X POST " +
          ShellQuote("http://" + ep.ls_addr + "/product.v1.ConversationService/" + method) +
-         " -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1'" +
+         " -H " + ShellQuote("Content-Type: application/json") +
+         " -H " + ShellQuote("Connect-Protocol-Version: 1") +
          " -H " + ShellQuote("x-antigravity-csrf-token: " + ep.csrf) +
          " -d " + ShellQuote(body);
 }
@@ -305,80 +310,111 @@ ActionResult AntigravityEngine::LaunchDesktopApp() {
       {"Antigravity"}, {"antigravity"});
 }
 
+std::string UrlDecodePath(const std::string& in) {
+  std::string out;
+  out.reserve(in.size());
+  for (size_t i = 0; i < in.size(); ++i) {
+    if (in[i] == '%' && i + 2 < in.size() &&
+        std::isxdigit(static_cast<unsigned char>(in[i + 1])) &&
+        std::isxdigit(static_cast<unsigned char>(in[i + 2]))) {
+      int hi = std::isdigit(static_cast<unsigned char>(in[i + 1]))
+                   ? (in[i + 1] - '0')
+                   : (std::tolower(static_cast<unsigned char>(in[i + 1])) - 'a' + 10);
+      int lo = std::isdigit(static_cast<unsigned char>(in[i + 2]))
+                   ? (in[i + 2] - '0')
+                   : (std::tolower(static_cast<unsigned char>(in[i + 2])) - 'a' + 10);
+      out.push_back(static_cast<char>((hi << 4) | lo));
+      i += 2;
+    } else {
+      out.push_back(in[i]);
+    }
+  }
+  return out;
+}
+
 std::vector<ProjectSummary> AntigravityEngine::ListProjects() {
+  std::vector<ProjectSummary> out;
   auto ep = ResolveEndpoint();
-  if (ep.ls_addr.empty() || ep.csrf.empty()) return {};
-  const char* py = R"PY(
-import json, os, sqlite3, urllib.parse, urllib.request
-addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "")
-csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "")
-if not addr or not csrf:
-    ep_path = os.path.expanduser("~/.agent-pocket/agy-bridge/endpoint.json")
-    if os.path.exists(ep_path):
-        try:
-            ep = json.load(open(ep_path))
-            addr, csrf = ep.get("ls_address", ""), ep.get("csrf_token", "")
-        except Exception:
-            pass
-if not addr or not csrf: raise SystemExit(0)
-req = urllib.request.Request(
-    f"http://{addr}/product.v1.ConversationService/ListConversations",
-    data=b'{"pageSize":100}',
-    headers={"Content-Type":"application/json","Connect-Protocol-Version":"1","x-antigravity-csrf-token":csrf},
-)
-with urllib.request.urlopen(req, timeout=4) as resp:
-    convs = json.loads(resp.read()).get("conversations", [])
-pid_info = {}
-db_path = os.path.expanduser("~/.gemini/antigravity/conversation_summaries.db")
-if os.path.exists(db_path):
-    try:
-        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        for pid, uris_raw in con.execute(
-            "SELECT project_id, workspace_uris FROM conversation_summaries "
-            "WHERE project_id != '' AND workspace_uris != '' AND workspace_uris != '[]' ORDER BY last_modified_time DESC"
-        ):
-            if pid in pid_info: continue
-            try:
-                uris = json.loads(uris_raw)
-                if isinstance(uris, list) and uris:
-                    u = str(uris[0])
-                    p = (urllib.parse.unquote(u[7:]) if u.startswith("file://") else u).rstrip("/")
-                    if p: pid_info[pid] = (os.path.basename(p), p)
-            except Exception:
-                pass
-        con.close()
-    except Exception:
-        pass
-conv_to_proj = {}
-cache_path = os.path.expanduser("~/.gemini/antigravity/plugin_data/agy-powertools/db-events-cache.json")
-if os.path.exists(cache_path):
-    try:
-        for fobj in json.load(open(cache_path)).get("files", {}).values():
-            for ev in fobj.get("events", []):
-                cid = ev.get("conversationId")
-                if cid and ev.get("projectPath"):
-                    conv_to_proj[cid] = (ev.get("projectName", ""), ev.get("projectPath", ""))
-    except Exception:
-        pass
-pids_order, seen_pids = [], set()
-for c in convs:
-    pid = c.get("metadata", {}).get("projectId", "")
-    cid = c.get("id", "")
-    if pid and pid != "outside-of-project":
-        if pid not in seen_pids:
-            seen_pids.add(pid)
-            pids_order.append(pid)
-        if cid in conv_to_proj and pid not in pid_info: pid_info[pid] = conv_to_proj[cid]
-for pid in pids_order:
-    if pid not in pid_info: continue
-    name, path = pid_info[pid]
-    name = (name or os.path.basename(path) or pid[:8]).replace("\t", " ").replace("\n", " ")
-    path = (path or "").replace("\t", " ").replace("\n", " ")
-    print(f"{pid}\t{name}\t{path}")
-)PY";
-  auto r = RunCommand(std::string("python3 -c ") + ShellQuote(py), "", 5000);
-  return r.exit_code == 0 ? JsonlMirrorStore::ParseProjectTsv(Id(), r.stdout_text)
-                          : std::vector<ProjectSummary>{};
+  if (ep.ls_addr.empty() || ep.csrf.empty()) return out;
+
+  auto r = RunCommand(RpcCurl(ep, "ListConversations", "{\"pageSize\":100}", 4), "", 5000);
+  nlohmann::json resp;
+  if (r.exit_code != 0 || !ParseJsonText(r.stdout_text, &resp) || !resp.is_object() ||
+      !resp.contains("conversations") || !resp["conversations"].is_array()) {
+    return out;
+  }
+
+  std::map<std::string, std::pair<std::string, std::string>> pid_info;
+  SqliteReadOnlyDb db;
+  if (db.Open(HomeDir() + "/.gemini/antigravity/conversation_summaries.db")) {
+    db.ForEachRow(
+        "SELECT project_id, workspace_uris FROM conversation_summaries "
+        "WHERE project_id != '' AND workspace_uris != '' AND workspace_uris != '[]' "
+        "ORDER BY last_modified_time DESC",
+        {}, [&](sqlite3_stmt* stmt) {
+          std::string pid = SqliteReadOnlyDb::ColText(stmt, 0);
+          if (pid.empty() || pid_info.count(pid) > 0) return;
+          nlohmann::json uris;
+          if (!ParseJsonText(SqliteReadOnlyDb::ColText(stmt, 1), &uris) ||
+              !uris.is_array() || uris.empty() || !uris[0].is_string()) {
+            return;
+          }
+          std::string u = uris[0].get<std::string>();
+          std::string p = u.rfind("file://", 0) == 0 ? UrlDecodePath(u.substr(7)) : u;
+          p = StripTrailingSlash(p);
+          if (!p.empty()) pid_info[pid] = {BasenameOfPath(p), p};
+        });
+  }
+
+  std::map<std::string, std::pair<std::string, std::string>> conv_to_proj;
+  nlohmann::json cache;
+  if (LoadJsonFile(HomeDir() + "/.gemini/antigravity/plugin_data/agy-powertools/db-events-cache.json",
+                   &cache) &&
+      cache.is_object() && cache.contains("files") && cache["files"].is_object()) {
+    for (const auto& [_, fobj] : cache["files"].items()) {
+      if (!fobj.is_object() || !fobj.contains("events") || !fobj["events"].is_array()) continue;
+      for (const auto& ev : fobj["events"]) {
+        if (!ev.is_object()) continue;
+        std::string cid = JsonString(ev, "conversationId");
+        std::string ppath = JsonString(ev, "projectPath");
+        if (!cid.empty() && !ppath.empty()) {
+          conv_to_proj[cid] = {JsonString(ev, "projectName"), ppath};
+        }
+      }
+    }
+  }
+
+  std::vector<std::string> pids_order;
+  std::unordered_set<std::string> seen_pids;
+  for (const auto& c : resp["conversations"]) {
+    if (!c.is_object()) continue;
+    std::string pid = (c.contains("metadata") && c["metadata"].is_object())
+                          ? JsonString(c["metadata"], "projectId")
+                          : "";
+    std::string cid = JsonString(c, "id");
+    if (pid.empty() || pid == "outside-of-project") continue;
+    if (seen_pids.insert(pid).second) pids_order.push_back(pid);
+    auto cit = conv_to_proj.find(cid);
+    if (cit != conv_to_proj.end() && pid_info.count(pid) == 0) {
+      pid_info[pid] = cit->second;
+    }
+  }
+
+  for (const auto& pid : pids_order) {
+    auto it = pid_info.find(pid);
+    if (it == pid_info.end()) continue;
+    std::string name = it->second.first;
+    std::string path = it->second.second;
+    if (name.empty()) name = BasenameOfPath(path);
+    if (name.empty()) name = pid.substr(0, 8);
+    ProjectSummary ps;
+    ps.tool_id = Id();
+    ps.id = pid;
+    ps.name = SanitizeInlineText(name);
+    ps.path = SanitizeInlineText(path);
+    out.push_back(std::move(ps));
+  }
+  return out;
 }
 
 std::vector<SessionSummary> AntigravityEngine::ListSessions(int limit) {
@@ -721,49 +757,66 @@ PendingInteraction AntigravityEngine::DetectPendingQuestion(const std::string& s
       return out;
     }
   }
-  const char* py_q = R"PY(
-import json, re, sys
-lines = [l.strip() for l in open(sys.argv[1], encoding="utf-8", errors="ignore") if l.strip()]
-tail_records = []
-for raw in reversed(lines[-24:]):
-    try: d = json.loads(raw)
-    except Exception: continue
-    t = d.get("type") or ""
-    if t == "USER_INPUT": break
-    if t == "PLANNER_RESPONSE":
-        tcs = d.get("tool_calls") or []
-        for tc in tcs:
-            if tc.get("name") == "ask_question":
-                done_generics = [
-                    r for r in tail_records
-                    if r.get("type") == "GENERIC" and r.get("status") == "DONE"
-                ]
-                answered = (len(done_generics) >= max(1, len(tcs))) or any(
-                    (
-                        r.get("type") == "GENERIC"
-                        and (
-                            bool(re.search(r"(^|\n)A\d+:\s", str(r.get("content") or "")))
-                            or "User answered" in str(r.get("content") or "")
-                            or "用户在手机端" in str(r.get("content") or "")
-                        )
-                    )
-                    or (r.get("type") == "SYSTEM_MESSAGE" and "用户在手机端" in str(r.get("content") or ""))
-                    for r in tail_records
-                )
-                if not answered:
-                    raw_qs = (tc.get("args") or {}).get("questions", "[]")
-                    qs = json.loads(raw_qs) if isinstance(raw_qs, str) else raw_qs
-                    if qs: print(json.dumps({"step": d.get("step_index", 0), "questions": qs}, ensure_ascii=False))
-                break
-        break
-    tail_records.append(d)
-)PY";
-  auto qr = RunCommand(std::string("python3 -c ") + ShellQuote(py_q) + " " + ShellQuote(tr_path), "", 3000);
-  std::string qjson = Trim(qr.stdout_text);
-  if (!qjson.empty()) {
-    out.found = true;
-    out.can_reply_remotely = false;
-    out.data_json = qjson;
+  std::ifstream in(tr_path);
+  std::vector<std::string> lines;
+  std::string line;
+  while (std::getline(in, line)) {
+    std::string t = Trim(line);
+    if (!t.empty()) lines.push_back(std::move(t));
+  }
+  std::vector<nlohmann::json> tail_records;
+  static const std::regex kAnsRe(R"((^|\n)A\d+:\s)");
+  int start = std::max(0, static_cast<int>(lines.size()) - 24);
+  for (int i = static_cast<int>(lines.size()) - 1; i >= start; --i) {
+    nlohmann::json d;
+    if (!ParseJsonText(lines[static_cast<size_t>(i)], &d) || !d.is_object()) continue;
+    std::string t = JsonString(d, "type");
+    if (t == "USER_INPUT") break;
+    if (t == "PLANNER_RESPONSE") {
+      if (d.contains("tool_calls") && d["tool_calls"].is_array()) {
+        const auto& tcs = d["tool_calls"];
+        for (const auto& tc : tcs) {
+          if (!tc.is_object() || JsonString(tc, "name") != "ask_question") continue;
+          size_t done_generics = 0;
+          bool answered_text = false;
+          for (const auto& rec : tail_records) {
+            std::string rt = JsonString(rec, "type");
+            std::string content = JsonString(rec, "content");
+            if (rt == "GENERIC" && JsonString(rec, "status") == "DONE") ++done_generics;
+            if (rt == "GENERIC" &&
+                (std::regex_search(content, kAnsRe) ||
+                 content.find("User answered") != std::string::npos ||
+                 content.find("用户在手机端") != std::string::npos)) {
+              answered_text = true;
+            }
+            if (rt == "SYSTEM_MESSAGE" && content.find("用户在手机端") != std::string::npos) {
+              answered_text = true;
+            }
+          }
+          bool answered = (done_generics >= std::max<size_t>(1, tcs.size())) || answered_text;
+          if (!answered && tc.contains("args") && tc["args"].is_object() &&
+              tc["args"].contains("questions")) {
+            nlohmann::json qs;
+            const auto& raw_qs = tc["args"]["questions"];
+            if (raw_qs.is_string()) {
+              ParseJsonText(raw_qs.get<std::string>(), &qs);
+            } else {
+              qs = raw_qs;
+            }
+            if (qs.is_array() && !qs.empty()) {
+              out.found = true;
+              out.can_reply_remotely = false;
+              out.data_json =
+                  nlohmann::json({{"step", JsonInt64(d, "step_index", 0)}, {"questions", qs}})
+                      .dump();
+            }
+          }
+          break;
+        }
+      }
+      break;
+    }
+    tail_records.push_back(std::move(d));
   }
   return out;
 }

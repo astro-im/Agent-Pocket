@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <regex>
 #include <sstream>
 #ifdef _WIN32
 #include <windows.h>
@@ -158,24 +159,28 @@ bool HasWindowsProcess(const std::vector<std::string>& exes) {
 bool PgrepMatch(const std::string& pattern, bool case_insensitive) {
 #ifndef _WIN32
   std::string table = CachedProcessTableSnapshot();
-  if (table.empty()) return false;
-  std::string hay = table;
-  std::string pat = pattern;
-  if (case_insensitive) {
-    std::transform(hay.begin(), hay.end(), hay.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    std::transform(pat.begin(), pat.end(), pat.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  if (table.empty() || pattern.empty()) return false;
+  try {
+    auto flags = std::regex::ECMAScript;
+    if (case_insensitive) flags |= std::regex::icase;
+    std::regex re(pattern, flags);
+    std::istringstream iss(table);
+    std::string line;
+    while (std::getline(iss, line)) {
+      if (!line.empty() && std::regex_search(line, re)) return true;
+    }
+    return false;
+  } catch (const std::regex_error&) {
+    std::string hay = table;
+    std::string pat = pattern;
+    if (case_insensitive) {
+      std::transform(hay.begin(), hay.end(), hay.begin(),
+                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+      std::transform(pat.begin(), pat.end(), pat.begin(),
+                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    }
+    return hay.find(pat) != std::string::npos;
   }
-  size_t pos = 0;
-  while (pos <= pat.size()) {
-    size_t bar = pat.find('|', pos);
-    std::string tok = (bar == std::string::npos) ? pat.substr(pos) : pat.substr(pos, bar - pos);
-    if (!tok.empty() && hay.find(tok) != std::string::npos) return true;
-    if (bar == std::string::npos) break;
-    pos = bar + 1;
-  }
-  return false;
 #else
   (void)pattern;
   (void)case_insensitive;

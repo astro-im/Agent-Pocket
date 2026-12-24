@@ -311,5 +311,77 @@ void main() {
       expect(homeSess.messages.any((m) => m.text == 'pong from home'), isTrue);
       expect(workSess.messages.any((m) => m.text == 'pong from home'), isFalse);
     });
+
+    test('toolsForSelectedContext excludes not_installed tools per machine and in all-machines view', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final futureExp = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 7200;
+      SharedPreferences.setMockInitialValues({
+        'phone_account': 'owner',
+        'phone_password': 'secret',
+        'phone_uid': 'u_owner',
+        'im_access_token': 'at_cached',
+        'im_refresh_token': 'rt_cached',
+        'im_token_expires_at': futureExp,
+        'im_allow_everyone_done_u_owner': true,
+        'paired_machines_u_owner': jsonEncode([
+          {'node_uid': 'node_mac_work', 'host_name': 'Work MacBook'},
+          {'node_uid': 'node_mac_home', 'host_name': 'Home Mac Studio'},
+        ]),
+        'paired_node_uid_u_owner': 'node_mac_work',
+      });
+      final tmpDir = await Directory.systemTemp.createTemp('ap_tool_vis_test_');
+      addTearDown(() async {
+        if (await tmpDir.exists()) await tmpDir.delete(recursive: true);
+      });
+
+      final sdk = _DummyRelaySdk();
+      final ctrl = PocketController(
+        sdk: sdk,
+        docsDirProvider: () async => tmpDir,
+        clientSecretOverride: 'test-secret',
+      );
+      addTearDown(ctrl.dispose);
+      await ctrl.bootstrap();
+
+      sdk.emitIncoming('node_mac_work', {
+        'v': 1,
+        'kind': 'node.sync',
+        'payload': {
+          'host': 'Work MacBook',
+          'tools': [
+            {'id': 'antigravity', 'name': 'Antigravity', 'state': 'ready', 'session_count': 5},
+            {'id': 'dsh', 'name': 'DSH', 'state': 'not_installed', 'session_count': 0},
+            {'id': 'cursor', 'name': 'Cursor', 'state': 'not_installed', 'session_count': 0},
+          ],
+          'sessions': [
+            {'tool': 'cursor', 'session_id': 'stale_cursor', 'title': 'Stale cached session'},
+          ],
+        },
+      });
+      sdk.emitIncoming('node_mac_home', {
+        'v': 1,
+        'kind': 'node.sync',
+        'payload': {
+          'host': 'Home Mac Studio',
+          'tools': [
+            {'id': 'antigravity', 'name': 'Antigravity', 'state': 'ready', 'session_count': 3},
+            {'id': 'dsh', 'name': 'DSH', 'state': 'not_running', 'session_count': 1},
+            {'id': 'cursor', 'name': 'Cursor', 'state': 'not_installed', 'session_count': 0},
+          ],
+        },
+      });
+      await Future<void>.delayed(Duration.zero);
+
+      // All-machines view: includes antigravity + dsh (installed on home), excludes cursor (not_installed everywhere).
+      expect(ctrl.toolsForSelectedContext.map((t) => t.id).toList(), ['antigravity', 'dsh']);
+
+      // Single-machine view (Work MacBook): excludes both dsh and cursor even though cursor has a cached session.
+      await ctrl.setMachineFilter('node_mac_work');
+      expect(ctrl.toolsForSelectedContext.map((t) => t.id).toList(), ['antigravity']);
+
+      // Single-machine view (Home Mac Studio): shows antigravity + dsh, hides cursor.
+      await ctrl.setMachineFilter('node_mac_home');
+      expect(ctrl.toolsForSelectedContext.map((t) => t.id).toList(), ['antigravity', 'dsh']);
+    });
   });
 }

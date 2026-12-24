@@ -40,6 +40,37 @@ class RelayConnectionState {
   bool get isOffline => status == RelayConnStatus.offline;
 }
 
+/// Strips Markdown syntax (headings, emphasis, links, code fences, tables, lists,
+/// blockquotes) so session list previews and notifications render as clean plain text.
+String stripMarkdownForPreview(String raw) {
+  if (raw.isEmpty) return '';
+  var text = raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+  // Remove fenced code block markers (```lang / ~~~lang) while keeping inner text.
+  text = text.replaceAll(RegExp(r'^[ \t]*(`{3,}|~{3,})[^\n]*$', multiLine: true), '');
+  // Images ![alt](url) -> alt
+  text = text.replaceAllMapped(RegExp(r'!\[([^\]]*)\]\([^)]*\)'), (m) => m.group(1) ?? '');
+  // Links [label](url) -> label
+  text = text.replaceAllMapped(RegExp(r'\[([^\]]+)\]\([^)]*\)'), (m) => m.group(1) ?? '');
+  // Inline code `code` -> code
+  text = text.replaceAllMapped(RegExp(r'`+([^`\n]+)`+'), (m) => m.group(1) ?? '');
+  // Headings, blockquotes, horizontal rules, table divider rows
+  text = text.replaceAll(RegExp(r'^[ \t]*#{1,6}[ \t]+', multiLine: true), '');
+  text = text.replaceAll(RegExp(r'^[ \t]*>+[ \t]?', multiLine: true), '');
+  text = text.replaceAll(RegExp(r'^[ \t]*([-*_])(\s*\1){2,}[ \t]*$', multiLine: true), '');
+  text = text.replaceAll(RegExp(r'^[ \t]*\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?[ \t]*$', multiLine: true), '');
+  // List markers (-, *, +, 1.) and task checkboxes ([ ] / [x])
+  text = text.replaceAll(RegExp(r'^[ \t]*([-*+]|\d+\.)[ \t]+(\[[ xX]\][ \t]+)?', multiLine: true), '');
+  // Bold / italic / strikethrough
+  text = text.replaceAllMapped(RegExp(r'(\*\*|__)(.+?)\1'), (m) => m.group(2) ?? '');
+  text = text.replaceAllMapped(RegExp(r'~~(.+?)~~'), (m) => m.group(1) ?? '');
+  text = text.replaceAllMapped(RegExp(r'(?<!\*)\*([^*\n]+)\*(?!\*)'), (m) => m.group(1) ?? '');
+  text = text.replaceAllMapped(RegExp(r'(?<!\w)_([^_\n]+)_(?!\w)'), (m) => m.group(1) ?? '');
+  // Remaining table pipes and stray markdown markers
+  text = text.replaceAll('|', ' ');
+  text = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+  return text;
+}
+
 class PairedMachine {
   final String nodeUid;
   String hostName;
@@ -480,6 +511,7 @@ class PocketSession {
   bool needsAttention;
   String model;
   String permissionMode;
+  String draftText;
 
   PocketSession({
     required this.localId,
@@ -499,6 +531,7 @@ class PocketSession {
     this.needsAttention = false,
     this.model = '',
     this.permissionMode = '',
+    this.draftText = '',
   }) : messages = messages ?? [];
 
   bool get hasPendingApproval =>
@@ -565,6 +598,7 @@ class PocketSession {
       if (needsAttention) 'needs_attention': true,
       if (model.isNotEmpty) 'model': model,
       if (permissionMode.isNotEmpty) 'permission_mode': permissionMode,
+      if (draftText.isNotEmpty) 'draft_text': draftText,
       if (slice.isNotEmpty) 'messages': slice.map((m) => m.toJson()).toList(),
     };
   }
@@ -599,6 +633,7 @@ class PocketSession {
       needsAttention: j['needs_attention'] == true,
       model: (j['model'] ?? '').toString(),
       permissionMode: (j['permission_mode'] ?? '').toString(),
+      draftText: (j['draft_text'] ?? '').toString(),
     );
   }
 }

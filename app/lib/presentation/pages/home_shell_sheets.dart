@@ -175,12 +175,15 @@ extension _HomeShellSheets on _HomeShellState {
     if (switchedMachine) {
       unawaited(c.selectMachine(selectedMachineUid));
     }
-    final readyToolIds = c.tools.where((t) => t.state == 'ready').map((t) => t.id).toList();
+    final installedTools = c.tools.where((t) => !t.isNotInstalled).toList();
+    final readyToolIds = installedTools.where((t) => t.state == 'ready').map((t) => t.id).toList();
     String selectedTool = readyToolIds.contains('antigravity')
         ? 'antigravity'
         : (readyToolIds.isNotEmpty
             ? readyToolIds.first
-            : (c.tools.isNotEmpty ? c.tools.first.id : 'antigravity'));
+            : (installedTools.isNotEmpty
+                ? installedTools.first.id
+                : (c.tools.isNotEmpty ? c.tools.first.id : 'antigravity')));
 
     // Never match stale projects from a different machine when we just switched machines.
     final initialProjects = switchedMachine
@@ -460,7 +463,7 @@ extension _HomeShellSheets on _HomeShellState {
                       ];
                       if (c.tools.isEmpty) return fallbackIds;
                       final installed = c.tools
-                          .where((t) => t.state != 'not_installed' || t.id == selectedTool)
+                          .where((t) => !t.isNotInstalled)
                           .map((t) => t.id)
                           .toList();
                       return installed.isNotEmpty

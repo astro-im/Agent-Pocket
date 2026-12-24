@@ -182,9 +182,7 @@ extension PocketIncomingHandlerExtension on PocketController {
               ));
             }
           }
-          if (parsed.isNotEmpty ||
-              payload.containsKey('has_pending_question') ||
-              payload.containsKey('has_pending_approval')) {
+          if (parsed.isNotEmpty) {
             target.messages
               ..clear()
               ..addAll(parsed)
@@ -194,6 +192,24 @@ extension PocketIncomingHandlerExtension on PocketController {
               target.running = payload['running'] == true;
             }
             _scheduleSaveWorkspaceCache();
+          } else {
+            bool changed = false;
+            if (payload.containsKey('has_pending_approval') && !keepPendingApproval) {
+              changed = _markPendingApprovalsResolved(target) || changed;
+            }
+            if (payload.containsKey('has_pending_question') && !keepPendingQuestion) {
+              changed = _markPendingQuestionsResolved(target) || changed;
+            }
+            if (payload.containsKey('running') &&
+                !target.hasPendingApproval &&
+                !target.hasUnansweredQuestion) {
+              final nextRunning = payload['running'] == true;
+              if (target.running != nextRunning) {
+                target.running = nextRunning;
+                changed = true;
+              }
+            }
+            if (changed) _scheduleSaveWorkspaceCache();
           }
         }
         _emitChange();

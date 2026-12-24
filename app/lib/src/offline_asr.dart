@@ -5,7 +5,8 @@ import 'dart:typed_data';
 
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
-import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa_onnx;
+
+import 'offline_asr_worker.dart';
 
 /// Offline high-accuracy Chinese/English ASR engine backed by sherpa-onnx
 /// SenseVoice-Small (int8, ~239 MB, downloaded on first use).
@@ -15,6 +16,9 @@ class OfflineAsrEngine {
 
   static const int _sampleRate = 16000;
   static const int _maxSamples = _sampleRate * 60; // 60s safety cap
+  static const int _minPartialSamples = 6400; // 0.40s before first partial
+  static const int _minPartialDelta = 4000; // 0.25s new audio per partial pass
+  static const Duration _partialPollInterval = Duration(milliseconds: 450);
   static const String _modelFileName = 'model.int8.onnx';
   static const String _tokensFileName = 'tokens.txt';
   static const int _minModelBytes = 100 * 1024 * 1024; // sanity check (>100MB)
@@ -26,23 +30,31 @@ class OfflineAsrEngine {
   ];
 
   final AudioRecorder _recorder = AudioRecorder();
-  sherpa_onnx.OfflineRecognizer? _recognizer;
+  final OfflineAsrWorker _worker = OfflineAsrWorker();
   StreamSubscription<Uint8List>? _audioSub;
 
   Future<bool>? _initFuture;
-  bool _bindingsInited = false;
+  bool _modelLoaded = false;
   bool _listening = false;
   String? _lastError;
 
   final List<Float32List> _chunks = <Float32List>[];
   int _totalSamples = 0;
 
+  // Incremental live-preview state
+  int _sessionId = 0;
+  Timer? _partialTimer;
+  bool _partialDecoding = false;
+  int _lastDecodedSamples = 0;
+  String _lastPartialText = '';
+  void Function(String text)? _onPartialResult;
+
   bool _downloading = false;
   bool _downloadCancelled = false;
   HttpClient? _activeHttpClient;
 
   String? get lastError => _lastError;
-  bool get isReady => _recognizer != null;
+  bool get isReady => _modelLoaded && _worker.isSpawned;
   bool get isListening => _listening;
   bool get isDownloading => _downloading;
 
@@ -321,7 +333,7 @@ class OfflineAsrEngine {
   }
 
   Future<bool> _ensureModelLoaded() async {
-    if (_recognizer != null) return true;
+    if (_modelLoaded && _worker.isSpawned) return true;
     if (_initFuture != null) return _initFuture!;
     final future = () async {
       try {
@@ -329,31 +341,20 @@ class OfflineAsrEngine {
         final modelPath = '${dir.path}/$_modelFileName';
         final tokensPath = '${dir.path}/$_tokensFileName';
 
-        if (!_bindingsInited) {
-          sherpa_onnx.initBindings();
-          _bindingsInited = true;
-        }
-
-        final config = sherpa_onnx.OfflineRecognizerConfig(
-          feat: const sherpa_onnx.FeatureConfig(
-            sampleRate: _sampleRate,
-            featureDim: 80,
-          ),
-          model: sherpa_onnx.OfflineModelConfig(
-            senseVoice: sherpa_onnx.OfflineSenseVoiceModelConfig(
-              model: modelPath,
-              language: 'auto',
-              useInverseTextNormalization: true,
-            ),
-            tokens: tokensPath,
-            numThreads: 2,
-            debug: false,
-            provider: 'cpu',
-          ),
+        final res = await _worker.initModel(
+          modelPath: modelPath,
+          tokensPath: tokensPath,
+          sampleRate: _sampleRate,
         );
-        _recognizer = sherpa_onnx.OfflineRecognizer(config);
+        if (!res.ok) {
+          _modelLoaded = false;
+          _lastError = res.error ?? 'SenseVoice 模型加载失败';
+          return false;
+        }
+        _modelLoaded = true;
         return true;
       } catch (e) {
+        _modelLoaded = false;
         _lastError = 'SenseVoice 模型加载失败（$e）';
         return false;
       } finally {
@@ -364,21 +365,29 @@ class OfflineAsrEngine {
     return future;
   }
 
-  /// Starts capturing 16kHz PCM audio into memory; recognition runs on [stop].
+  /// Starts capturing 16kHz PCM audio and runs periodic background decoding
+  /// via [OfflineAsrWorker] so [onPartialResult] streams live text while speaking.
   Future<bool> start({
+    void Function(String text)? onPartialResult,
     void Function(double level)? onSoundLevel,
     void Function(String error)? onError,
   }) async {
     await cancel();
+    final sid = ++_sessionId;
     final ok = await ensureReady(requestPermission: true);
-    if (!ok || _recognizer == null) {
+    if (!ok || !isReady) {
       onError?.call(_lastError ?? '离线语音引擎未就绪');
       return false;
     }
+    if (sid != _sessionId) return false;
 
     try {
       _chunks.clear();
       _totalSamples = 0;
+      _lastDecodedSamples = 0;
+      _lastPartialText = '';
+      _partialDecoding = false;
+      _onPartialResult = onPartialResult;
       _listening = true;
 
       const recordConfig = RecordConfig(
@@ -387,10 +396,14 @@ class OfflineAsrEngine {
         numChannels: 1,
       );
       final pcmStream = await _recorder.startStream(recordConfig);
+      if (sid != _sessionId || !_listening) {
+        await _stopAudio();
+        return false;
+      }
 
       _audioSub = pcmStream.listen(
         (Uint8List chunk) {
-          if (!_listening || chunk.lengthInBytes < 2) return;
+          if (!_listening || sid != _sessionId || chunk.lengthInBytes < 2) return;
           final samples = _pcm16ToFloat32(chunk);
           if (samples.isEmpty) return;
 
@@ -408,9 +421,15 @@ class OfflineAsrEngine {
           onError?.call(_lastError!);
         },
       );
+
+      _partialTimer = Timer.periodic(_partialPollInterval, (_) {
+        unawaited(_runPartialDecode(sid));
+      });
       return true;
     } catch (e) {
       _listening = false;
+      _partialTimer?.cancel();
+      _partialTimer = null;
       _chunks.clear();
       _totalSamples = 0;
       _lastError = '启动录音失败（$e）';
@@ -419,51 +438,103 @@ class OfflineAsrEngine {
     }
   }
 
-  /// Stops recording and runs one-shot SenseVoice-Small recognition (~0.2-0.4s).
+  Future<void> _runPartialDecode(int sid) async {
+    if (!_listening || sid != _sessionId || _partialDecoding || !isReady) return;
+    final sampleCount = _totalSamples;
+    if (sampleCount < _minPartialSamples) return;
+    if (sampleCount - _lastDecodedSamples < _minPartialDelta) return;
+
+    final merged = _snapshotSamples(sampleCount);
+    if (merged.isEmpty) return;
+
+    _partialDecoding = true;
+    try {
+      final res = await _worker.decode(merged, sampleRate: _sampleRate);
+      if (!_listening || sid != _sessionId) return;
+      if (res.ok) {
+        _lastDecodedSamples = sampleCount;
+        final text = res.text;
+        if (text.isNotEmpty && text != _lastPartialText) {
+          _lastPartialText = text;
+          _onPartialResult?.call(text);
+        }
+      }
+    } finally {
+      _partialDecoding = false;
+    }
+  }
+
+  Float32List _snapshotSamples(int targetCount) {
+    final count = targetCount.clamp(0, _totalSamples);
+    if (count <= 0) return Float32List(0);
+    final merged = Float32List(count);
+    int offset = 0;
+    for (final c in _chunks) {
+      final remaining = count - offset;
+      if (remaining <= 0) break;
+      final take = c.length <= remaining ? c.length : remaining;
+      merged.setRange(offset, offset + take, c);
+      offset += take;
+    }
+    return merged;
+  }
+
+  /// Stops recording and runs final SenseVoice-Small decode in the worker isolate.
   Future<String> stop() async {
+    final sid = _sessionId;
     _listening = false;
+    _partialTimer?.cancel();
+    _partialTimer = null;
+    _onPartialResult = null;
     await _stopAudio();
 
-    final rec = _recognizer;
     final sampleCount = _totalSamples;
-    if (rec == null || sampleCount < 2400) {
+    final cachedPartial = _lastPartialText;
+    if (!isReady || sampleCount < 2400) {
       // Too short (< 0.15s)
       _chunks.clear();
       _totalSamples = 0;
-      return '';
+      _lastDecodedSamples = 0;
+      _lastPartialText = '';
+      return cachedPartial;
     }
 
-    final merged = Float32List(sampleCount);
-    int offset = 0;
-    for (final c in _chunks) {
-      merged.setRange(offset, offset + c.length, c);
-      offset += c.length;
+    // If audio hasn't grown since the last completed partial decode, reuse it instantly.
+    if (sampleCount == _lastDecodedSamples &&
+        cachedPartial.isNotEmpty &&
+        !_partialDecoding) {
+      _chunks.clear();
+      _totalSamples = 0;
+      _lastDecodedSamples = 0;
+      _lastPartialText = '';
+      return cachedPartial;
     }
+
+    final merged = _snapshotSamples(sampleCount);
     _chunks.clear();
     _totalSamples = 0;
+    _lastDecodedSamples = 0;
+    _lastPartialText = '';
 
-    sherpa_onnx.OfflineStream? stream;
-    try {
-      stream = rec.createStream();
-      stream.acceptWaveform(samples: merged, sampleRate: _sampleRate);
-      rec.decode(stream);
-      final raw = rec.getResult(stream).text;
-      // Strip any stray SenseVoice metadata tags if present.
-      final cleaned = raw.replaceAll(RegExp(r'<\|[^|]*\|>'), '').trim();
-      return cleaned;
-    } catch (e) {
-      _lastError = '语音识别失败（$e）';
-      return '';
-    } finally {
-      try {
-        stream?.free();
-      } catch (_) {}
+    final res = await _worker.decode(merged, sampleRate: _sampleRate);
+    if (sid != _sessionId) return '';
+    if (!res.ok) {
+      _lastError = res.error ?? '语音识别失败';
+      return cachedPartial;
     }
+    return res.text.isNotEmpty ? res.text : cachedPartial;
   }
 
   /// Immediately stops recording and discards buffered audio.
   Future<void> cancel() async {
+    _sessionId++;
     _listening = false;
+    _partialTimer?.cancel();
+    _partialTimer = null;
+    _onPartialResult = null;
+    _partialDecoding = false;
+    _lastDecodedSamples = 0;
+    _lastPartialText = '';
     await _stopAudio();
     _chunks.clear();
     _totalSamples = 0;

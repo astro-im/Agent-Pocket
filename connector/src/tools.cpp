@@ -213,7 +213,7 @@ ActionResult SubmitToolApprovalDecision(const std::string& tool_id,
   auto is_safe_id = [](const std::string& s) -> bool {
     if (s.empty() || s.size() > 160 || s.find("..") != std::string::npos) return false;
     for (unsigned char c : s) {
-      if (!(std::isalnum(c) || c == '_' || c == '-' || c == '.')) return false;
+      if (!(std::isalnum(c) || c == '_' || c == '-' || c == '.' || c == ':')) return false;
     }
     return true;
   };
@@ -261,6 +261,18 @@ bool IsStreamingCliTool(const std::string& tool_id) {
   EnsureEnginesRegistered();
   auto* engine = EngineRegistry::Instance().Find(tool_id);
   return engine && engine->SupportsStreamingCli();
+}
+
+bool ToolSupportsInteractivePrompts(const std::string& tool_id) {
+  EnsureEnginesRegistered();
+  auto* engine = EngineRegistry::Instance().Find(tool_id);
+  return engine && engine->SupportsInteractivePrompts();
+}
+
+bool ToolSupportsRemoteApproval(const std::string& tool_id) {
+  EnsureEnginesRegistered();
+  auto* engine = EngineRegistry::Instance().Find(tool_id);
+  return engine && engine->SupportsRemoteApproval();
 }
 
 }  // namespace agent_pocket

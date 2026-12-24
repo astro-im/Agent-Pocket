@@ -142,14 +142,26 @@ std::string JsonEscape(const std::string& s) {
 std::string ShellQuote(const std::string& s) {
 #ifdef _WIN32
   std::string out = "\"";
+  size_t backslashes = 0;
   for (char c : s) {
-    if (c == '"') {
-      out += "\\\"";
+    if (c == '\\') {
+      ++backslashes;
+    } else if (c == '"') {
+      out.append(backslashes * 2 + 1, '\\');
+      out.push_back('"');
+      backslashes = 0;
     } else {
-      out += c;
+      if (backslashes > 0) {
+        out.append(backslashes, '\\');
+        backslashes = 0;
+      }
+      out.push_back(c);
     }
   }
-  out += "\"";
+  if (backslashes > 0) {
+    out.append(backslashes * 2, '\\');
+  }
+  out.push_back('"');
   return out;
 #else
   std::string out = "'";

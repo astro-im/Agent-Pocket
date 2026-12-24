@@ -221,9 +221,7 @@ class _SessionsTabState extends State<_SessionsTab> {
     final l = ctrl.l10n;
     final contextSessions = ctrl.sessionsForSelectedContext;
     final activeProject = ctrl.activeProjectFilterGroup;
-    final visibleTools = ctrl.tools
-        .where((t) => !t.isNotInstalled || contextSessions.any((s) => s.toolId == t.id))
-        .toList();
+    final visibleTools = ctrl.toolsForSelectedContext;
     final activeTool = (_selectedTool != 'all' && !visibleTools.any((t) => t.id == _selectedTool))
         ? 'all'
         : _selectedTool;
@@ -237,7 +235,7 @@ class _SessionsTabState extends State<_SessionsTab> {
 
     final totalNeedCount = contextSessions.where((s) => s.hasUnansweredQuestion).length;
     final totalRunningCount = contextSessions.where((s) => !s.hasUnansweredQuestion && s.running).length;
-    final readyToolsCount = ctrl.tools.where((t) => t.state == 'ready').length;
+    final readyToolsCount = visibleTools.where((t) => t.state == 'ready').length;
 
     return Column(
       children: [
@@ -328,13 +326,13 @@ class _SessionsTabState extends State<_SessionsTab> {
             onClear: () => ctrl.setProjectFilter(ProjectFilterGroup.allKey),
           ),
 
-        // Inline status/setup banner when the selected tool is not ready (not_running / needs_setup / not_installed)
+        // Inline status/setup banner when the selected tool is not ready (not_running / needs_setup)
         if (activeTool != 'all' &&
-            ctrl.tools.any((t) => t.id == activeTool && t.state != 'ready'))
+            visibleTools.any((t) => t.id == activeTool && t.state != 'ready'))
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
             child: _ToolSetupCard(
-              tool: ctrl.tools.firstWhere((t) => t.id == activeTool),
+              tool: visibleTools.firstWhere((t) => t.id == activeTool),
               p: p,
               launching: ctrl.isLaunchingTool(activeTool),
               onLaunch: () => ctrl.launchTool(activeTool),
