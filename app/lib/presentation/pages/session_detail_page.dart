@@ -158,6 +158,19 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
     );
   }
 
+  double _composerBottomInset(BuildContext context) {
+    if (widget.embedded) return 0;
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final safeBottom = MediaQuery.paddingOf(context).bottom;
+    if (keyboardOpen || safeBottom <= 0) return 0;
+    if (Theme.of(context).platform == TargetPlatform.iOS) {
+      return (safeBottom - 16).clamp(8.0, safeBottom);
+    }
+    return safeBottom <= 28
+        ? (safeBottom - 10).clamp(4.0, safeBottom)
+        : safeBottom;
+  }
+
   void _submitInput() {
     final t = _inputCtrl.text.trim();
     if (t.isEmpty) return;
@@ -389,7 +402,7 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                   // WeChat-style borderless composer (floating card on iPad)
                   Container(
                     padding: widget.embedded
-                        ? const EdgeInsets.fromLTRB(24, 6, 24, 14)
+                        ? const EdgeInsets.fromLTRB(24, 6, 24, 6)
                         : EdgeInsets.zero,
                     color: widget.embedded ? p.bg : Colors.transparent,
                     child: Center(
@@ -422,8 +435,10 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                           ),
                           child: SafeArea(
                             top: false,
-                            bottom: !widget.embedded,
-                            child: Column(
+                            bottom: false,
+                            child: Padding(
+                              padding: EdgeInsets.only(bottom: _composerBottomInset(context)),
+                              child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           if (_commandMode)
@@ -456,7 +471,7 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                               ),
                             ),
                           Padding(
-                            padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+                            padding: const EdgeInsets.fromLTRB(10, 6, 10, 4),
                             child: Row(
                               crossAxisAlignment: CrossAxisAlignment.center,
                               children: [
@@ -626,6 +641,7 @@ class _SessionDetailBodyState extends State<_SessionDetailBody> {
                   ),
                 ),
               ),
+            ),
             ),
                 ],
               ),

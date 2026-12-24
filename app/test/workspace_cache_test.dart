@@ -137,6 +137,15 @@ class _FakeRelaySdk implements ImRelaySdk {
   Future<void> deleteConversation(String conversationId) async {}
 
   @override
+  Stream<ContactPresenceEvent> get presenceEvents => const Stream<ContactPresenceEvent>.empty();
+
+  @override
+  Future<void> addFriend(String targetUserId) async {}
+
+  @override
+  Future<Map<String, bool>> batchCheckOnlineStatus(List<String> userIds) async => const {};
+
+  @override
   void dispose() {
     _incoming.close();
     _conn.close();

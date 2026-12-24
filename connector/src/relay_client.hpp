@@ -73,6 +73,9 @@ class RelayClient {
   // Cursor-based forward pull via im_sdk_message_pull_messages (no 200-seq truncation).
   bool PullAfterSeq(const std::string& peer_uid, int64_t last_conv_seq, int32_t limit = 200);
 
+  // Best-effort auto-add paired owner as IM contact so real-time SDK presence works.
+  void EnsureFriend(const std::string& target_uid);
+
   void Shutdown();
 
  private:

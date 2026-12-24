@@ -112,6 +112,7 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
 
           auto pending_a = DetectPendingToolApproval(tool, res.session_id);
           if (pending_a.found) {
+            RememberPendingApproval(tool, res.session_id, client_sid, pending_a.data_json);
             if (pending_a.data_json != last_approval_sig) {
               last_approval_sig = pending_a.data_json;
               emit("approval.request",
@@ -130,18 +131,48 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
             }
             continue;
           }
+          last_approval_sig.clear();
+          {
+            std::string prev_csid, prev_a;
+            if (ConsumeClearedApproval(tool, res.session_id, &prev_csid, &prev_a)) {
+              emit("approval.resolved",
+                   "{\"session_id\":\"" + JsonEscape(client_sid) +
+                       "\",\"tool\":\"" + JsonEscape(tool) +
+                       "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
+                       "\",\"approval_id\":\"" +
+                       JsonEscape(ExtractJsonStringField(prev_a, "approval_id")) +
+                       "\",\"decision\":\"handled_on_desktop\",\"running\":" +
+                       (still_running ? "true" : "false") + "}",
+                   true, false);
+            }
+          }
 
           auto pending_q = DetectPendingToolQuestion(tool, res.session_id);
-          if (pending_q.found && pending_q.data_json != last_question_sig) {
-            last_question_sig = pending_q.data_json;
-            emit("question.request",
-                 "{\"session_id\":\"" + JsonEscape(client_sid) +
-                     "\",\"tool\":\"" + JsonEscape(tool) +
-                     "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
-                     "\",\"can_reply_remotely\":" +
-                     (pending_q.can_reply_remotely ? "true" : "false") +
-                     ",\"data\":" + pending_q.data_json + "}",
-                 true, true);
+          if (pending_q.found) {
+            RememberPendingQuestion(tool, res.session_id, client_sid, pending_q.data_json);
+            if (pending_q.data_json != last_question_sig) {
+              last_question_sig = pending_q.data_json;
+              emit("question.request",
+                   "{\"session_id\":\"" + JsonEscape(client_sid) +
+                       "\",\"tool\":\"" + JsonEscape(tool) +
+                       "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
+                       "\",\"can_reply_remotely\":" +
+                       (pending_q.can_reply_remotely ? "true" : "false") +
+                       ",\"data\":" + pending_q.data_json + "}",
+                   true, true);
+            }
+          } else {
+            last_question_sig.clear();
+            std::string prev_csid, prev_q;
+            if (ConsumeClearedQuestion(tool, res.session_id, &prev_csid, &prev_q)) {
+              emit("question.resolved",
+                   "{\"session_id\":\"" + JsonEscape(client_sid) +
+                       "\",\"tool\":\"" + JsonEscape(tool) +
+                       "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
+                       "\",\"resolved_by\":\"desktop\",\"running\":" +
+                       (still_running ? "true" : "false") + "}",
+                   true, false);
+            }
           }
 
           auto msgs = ReadToolSession(tool, res.session_id, 6);
@@ -312,6 +343,7 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
 
           auto pending_a = DetectPendingToolApproval("antigravity", res.session_id);
           if (pending_a.found) {
+            RememberPendingApproval("antigravity", res.session_id, client_sid, pending_a.data_json);
             if (pending_a.data_json != last_approval_sig) {
               last_approval_sig = pending_a.data_json;
               emit("approval.request",
@@ -329,19 +361,47 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
             }
             continue;
           }
+          last_approval_sig.clear();
+          {
+            std::string prev_csid, prev_a;
+            if (ConsumeClearedApproval("antigravity", res.session_id, &prev_csid, &prev_a)) {
+              emit("approval.resolved",
+                   "{\"session_id\":\"" + JsonEscape(client_sid) +
+                       "\",\"tool\":\"antigravity\",\"runtime_session_id\":\"" +
+                       JsonEscape(res.session_id) + "\",\"approval_id\":\"" +
+                       JsonEscape(ExtractJsonStringField(prev_a, "approval_id")) +
+                       "\",\"decision\":\"handled_on_desktop\",\"running\":" +
+                       (still_running ? "true" : "false") + "}",
+                   true, false);
+            }
+          }
 
           auto pending_q = DetectPendingToolQuestion("antigravity", res.session_id);
-          if (pending_q.found && pending_q.data_json != last_question_sig) {
-            last_question_sig = pending_q.data_json;
-            emitted_new_question = true;
-            emit("question.request",
-                 "{\"session_id\":\"" + JsonEscape(client_sid) +
-                     "\",\"tool\":\"antigravity\",\"runtime_session_id\":\"" +
-                     JsonEscape(res.session_id) +
-                     "\",\"can_reply_remotely\":" +
-                     (pending_q.can_reply_remotely ? "true" : "false") +
-                     ",\"data\":" + pending_q.data_json + "}",
-                 true, true);
+          if (pending_q.found) {
+            RememberPendingQuestion("antigravity", res.session_id, client_sid, pending_q.data_json);
+            if (pending_q.data_json != last_question_sig) {
+              last_question_sig = pending_q.data_json;
+              emitted_new_question = true;
+              emit("question.request",
+                   "{\"session_id\":\"" + JsonEscape(client_sid) +
+                       "\",\"tool\":\"antigravity\",\"runtime_session_id\":\"" +
+                       JsonEscape(res.session_id) +
+                       "\",\"can_reply_remotely\":" +
+                       (pending_q.can_reply_remotely ? "true" : "false") +
+                       ",\"data\":" + pending_q.data_json + "}",
+                   true, true);
+            }
+          } else if (!emitted_new_question) {
+            std::string prev_csid, prev_q;
+            if (ConsumeClearedQuestion("antigravity", res.session_id, &prev_csid, &prev_q)) {
+              emit("question.resolved",
+                   "{\"session_id\":\"" + JsonEscape(client_sid) +
+                       "\",\"tool\":\"antigravity\",\"runtime_session_id\":\"" +
+                       JsonEscape(res.session_id) +
+                       "\",\"resolved_by\":\"desktop\",\"running\":" +
+                       (still_running ? "true" : "false") + "}",
+                   true, false);
+            }
           }
 
           auto msgs = ReadToolSession("antigravity", res.session_id, 10000);

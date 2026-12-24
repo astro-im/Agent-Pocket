@@ -42,11 +42,23 @@ class _ConnectPageState extends State<_ConnectPage> {
       }
       return;
     }
+    final parsed = PairingQrParser.tryParse(raw, allowEmbeddedInText: true);
+    final text = parsed?.formatted ?? raw.toUpperCase();
     setState(() {
-      _codeCtrl.text = raw.toUpperCase();
-      _codeCtrl.selection = TextSelection.collapsed(offset: _codeCtrl.text.length);
+      _codeCtrl.text = text;
+      _codeCtrl.selection = TextSelection.collapsed(offset: text.length);
     });
     HapticFeedback.selectionClick();
+  }
+
+  void _onQrScanned(String code) {
+    setState(() {
+      _codeCtrl.text = code;
+      _codeCtrl.selection = TextSelection.collapsed(offset: code.length);
+    });
+    if (widget.ctrl.pairState != PairState.connecting) {
+      widget.ctrl.pairWithCode(code);
+    }
   }
 
   Widget _buildPairStatusBanner(PocketController c, _PocketPalette p) {
@@ -412,7 +424,7 @@ class _ConnectPageState extends State<_ConnectPage> {
                                       const SizedBox(width: 10),
                                       Expanded(
                                         child: Text(
-                                          l.t('输入配对码完成连接', 'Enter Pairing Code'),
+                                          l.t('扫码或输入配对码连接', 'Scan QR or Enter Pairing Code'),
                                           style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: p.text),
                                         ),
                                       ),
@@ -430,13 +442,20 @@ class _ConnectPageState extends State<_ConnectPage> {
                                       children: [
                                         _StepRow(num: '1', text: l.t('复制左侧指令发给电脑上的 Agent', 'Copy the prompt on the left to your Agent'), p: p),
                                         const SizedBox(height: 8),
-                                        _StepRow(num: '2', text: l.t('等待它返回一次性设备配对码', 'Wait for the one-time device code'), p: p),
+                                        _StepRow(num: '2', text: l.t('等待电脑返回一次性配对码或二维码', 'Wait for the one-time pairing code or QR code'), p: p),
                                         const SizedBox(height: 8),
-                                        _StepRow(num: '3', text: l.t('粘贴到下方立即建立加密连接', 'Paste below to complete secure pairing'), p: p),
+                                        _StepRow(num: '3', text: l.t('扫码或粘贴配对码立即建立连接', 'Scan QR or paste code below to connect'), p: p),
                                       ],
                                     ),
                                   ),
-                                  const SizedBox(height: 18),
+                                  const SizedBox(height: 14),
+                                  _ScanQrPairButton(
+                                    ctrl: c,
+                                    p: p,
+                                    enabled: !c.busy,
+                                    onCodeScanned: _onQrScanned,
+                                  ),
+                                  const SizedBox(height: 14),
                                   Text(
                                     l.t('设备配对码', 'Device Pairing Code'),
                                     style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.text2),
@@ -444,6 +463,7 @@ class _ConnectPageState extends State<_ConnectPage> {
                                   const SizedBox(height: 8),
                                   TextField(
                                     controller: _codeCtrl,
+                                    enabled: !c.busy,
                                     textCapitalization: TextCapitalization.characters,
                                     onSubmitted: (_) {
                                       if (c.relayReady && !c.busy) {
@@ -471,7 +491,7 @@ class _ConnectPageState extends State<_ConnectPage> {
                                       suffixIcon: Padding(
                                         padding: const EdgeInsets.only(right: 6),
                                         child: TextButton(
-                                          onPressed: _pasteCode,
+                                          onPressed: c.busy ? null : _pasteCode,
                                           style: TextButton.styleFrom(
                                             foregroundColor: p.accent,
                                             padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -681,15 +701,18 @@ class _ConnectPageState extends State<_ConnectPage> {
                       ),
                       const SizedBox(height: 8),
                       Container(
+                        constraints: const BoxConstraints(maxHeight: 118),
                         padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
                           color: p.codeBg,
                           borderRadius: BorderRadius.circular(8),
                           border: Border.all(color: p.border),
                         ),
-                        child: SelectableText(
-                          _kInstallAgentPrompt,
-                          style: TextStyle(fontSize: 12.5, height: 1.45, color: p.text),
+                        child: SingleChildScrollView(
+                          child: SelectableText(
+                            _kInstallAgentPrompt,
+                            style: TextStyle(fontSize: 12.5, height: 1.45, color: p.text),
+                          ),
                         ),
                       ),
                       const SizedBox(height: 6),
@@ -700,11 +723,12 @@ class _ConnectPageState extends State<_ConnectPage> {
                           padding: const EdgeInsets.symmetric(vertical: 4),
                           child: Row(
                             children: [
-                              Text(
-                                l.t('或者在电脑终端运行单行命令', 'Or run a one-line command in terminal'),
-                                style: TextStyle(fontSize: 12, color: p.text3),
+                              Expanded(
+                                child: Text(
+                                  l.t('或者在电脑终端运行单行命令', 'Or run a one-line command in terminal'),
+                                  style: TextStyle(fontSize: 12, color: p.text3),
+                                ),
                               ),
-                              const Spacer(),
                               Icon(
                                 _showCliFallback ? Icons.expand_less_rounded : Icons.expand_more_rounded,
                                 size: 18,
@@ -747,25 +771,50 @@ class _ConnectPageState extends State<_ConnectPage> {
                     children: [
                       _StepRow(num: '1', text: l.t('复制上方指令发给电脑上的 Agent', 'Copy the prompt above to your desktop Agent'), p: p),
                       const SizedBox(height: 6),
-                      _StepRow(num: '2', text: l.t('等待它返回设备配对码', 'Wait for the device pairing code'), p: p),
+                      _StepRow(num: '2', text: l.t('等待它返回设备配对码或二维码', 'Wait for the device pairing code or QR code'), p: p),
                       const SizedBox(height: 6),
-                      _StepRow(num: '3', text: l.t('粘贴到下方完成连接', 'Paste below to finish pairing'), p: p),
+                      _StepRow(num: '3', text: l.t('扫码或粘贴到下方完成连接', 'Scan QR or paste below to finish pairing'), p: p),
                     ],
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
+                _ScanQrPairButton(
+                  ctrl: c,
+                  p: p,
+                  enabled: !c.busy,
+                  onCodeScanned: _onQrScanned,
+                ),
+                const SizedBox(height: 10),
 
                 // Pairing code input
                 TextField(
                   controller: _codeCtrl,
+                  enabled: !c.busy,
                   textCapitalization: TextCapitalization.characters,
+                  onSubmitted: (_) {
+                    if (c.relayReady && !c.busy) {
+                      c.pairWithCode(_codeCtrl.text);
+                    }
+                  },
                   style: TextStyle(color: p.text, fontFamily: 'Menlo', fontSize: 14.5),
                   decoration: InputDecoration(
-                    hintText: l.t('输入配对码，例如 WU2XSR4A-R4BG5N', 'Pairing code, e.g. WU2XSR4A-R4BG5N'),
+                    hintText: l.t('或手动输入配对码，如 WU2XSR4A-R4BG5N', 'Or enter code, e.g. WU2XSR4A-R4BG5N'),
                     hintStyle: TextStyle(color: p.text3, fontSize: 13),
                     filled: true,
                     fillColor: p.surface,
                     contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    suffixIcon: Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: TextButton(
+                        onPressed: c.busy ? null : _pasteCode,
+                        style: TextButton.styleFrom(
+                          foregroundColor: p.accent,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          minimumSize: const Size(0, 32),
+                        ),
+                        child: Text(l.t('粘贴', 'Paste'), style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                      ),
+                    ),
                     enabledBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
                       borderSide: BorderSide(color: p.border),

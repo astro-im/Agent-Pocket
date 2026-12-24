@@ -21,6 +21,25 @@ enum AppThemeMode {
   }
 }
 
+enum RelayConnStatus { online, connecting, reconnecting, offline }
+
+class RelayConnectionState {
+  final RelayConnStatus status;
+  final int reconnectAttempt;
+  final String detail;
+
+  const RelayConnectionState({
+    required this.status,
+    this.reconnectAttempt = 0,
+    this.detail = '',
+  });
+
+  bool get isOnline => status == RelayConnStatus.online;
+  bool get isConnecting =>
+      status == RelayConnStatus.connecting || status == RelayConnStatus.reconnecting;
+  bool get isOffline => status == RelayConnStatus.offline;
+}
+
 class PairedMachine {
   final String nodeUid;
   String hostName;
@@ -33,12 +52,13 @@ class PairedMachine {
   bool updateAvailable;
   bool updating;
   String updateStatus;
+  bool unauthorized;
 
   PairedMachine({
     required this.nodeUid,
     required this.hostName,
     this.conversationId = '',
-    this.online = true,
+    this.online = false,
     this.os = '',
     this.connectorVersion = '',
     this.connectorCommit = '',
@@ -46,18 +66,21 @@ class PairedMachine {
     this.updateAvailable = false,
     this.updating = false,
     this.updateStatus = '',
+    this.unauthorized = false,
   });
 
   Map<String, dynamic> toJson() => {
         'node_uid': nodeUid,
         'host_name': hostName,
         if (conversationId.isNotEmpty) 'conversation_id': conversationId,
+        if (unauthorized) 'unauthorized': true,
       };
 
   factory PairedMachine.fromJson(Map<String, dynamic> j) => PairedMachine(
         nodeUid: (j['node_uid'] ?? '').toString(),
         hostName: (j['host_name'] ?? j['node_uid'] ?? 'Mac').toString(),
         conversationId: (j['conversation_id'] ?? '').toString(),
+        unauthorized: j['unauthorized'] == true,
       );
 }
 

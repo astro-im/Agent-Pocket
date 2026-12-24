@@ -32,6 +32,8 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Used to scan the pairing QR code displayed on your computer so you can connect and bind it securely.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Used for push-to-talk voice input to transcribe your speech into text and send it to your desktop Agent.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

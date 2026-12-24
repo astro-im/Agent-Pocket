@@ -58,6 +58,7 @@ extension PocketAuthPairingExtension on PocketController {
       sdkInitialized = true;
       _connSub = _sdk.connectionSnapshots.listen(_onConnectionSnapshot);
       _sub = _sdk.customMessages.listen(_onIncomingCustom);
+      _presenceSub = _sdk.presenceEvents.listen(_onContactPresence);
 
       if (savedUid.isNotEmpty) {
         unawaited(_sdk.openUserDb(savedUid));
@@ -94,14 +95,26 @@ extension PocketAuthPairingExtension on PocketController {
   void _onConnectionSnapshot(ConnectionSnapshot snap) {
     final prevAvail = sdkAvailability;
     final prevReady = relayReady;
+    final prevAttempt = reconnectAttempt;
     sdkAvailability = snap.availability;
+    reconnectAttempt = snap.reconnectAttempt;
     if (snap.isOnline && phoneUid.isNotEmpty) {
       relayReady = true;
+      reconnectAttempt = 0;
       statusBanner = isPaired
           ? '已在线 · 已绑定 ${pairedHostName ?? pairedNodeUid}'
           : '已在线（$phoneUid）· 请连接电脑';
+      if (!prevReady) {
+        unawaited(refreshMachinePresence(ensureFriends: true));
+        if (isPaired) {
+          unawaited(syncVisibleMachines());
+        }
+      }
     } else if (snap.availability == SdkAvailability.reconnecting) {
-      statusBanner = '网络波动，SDK 正在自动重连…';
+      if (phoneUid.isNotEmpty) {
+        relayReady = false;
+        statusBanner = '网络波动，SDK 正在自动重连…';
+      }
     } else if (snap.availability == SdkAvailability.offline ||
         snap.availability == SdkAvailability.suspended) {
       if (phoneUid.isNotEmpty) {
@@ -109,9 +122,59 @@ extension PocketAuthPairingExtension on PocketController {
         statusBanner = '连接已断开，等待恢复…';
       }
     }
-    if (prevAvail != sdkAvailability || prevReady != relayReady) {
+    if (prevAvail != sdkAvailability ||
+        prevReady != relayReady ||
+        prevAttempt != reconnectAttempt) {
       _emitChange();
     }
+  }
+
+  void _onContactPresence(ContactPresenceEvent ev) {
+    if (ev.userId.isEmpty) return;
+    var changed = false;
+    for (final m in machines) {
+      if (m.nodeUid == ev.userId && m.online != ev.isOnline) {
+        m.online = ev.isOnline;
+        changed = true;
+      }
+    }
+    if (changed) _emitChange();
+  }
+
+  Future<void> refreshMachinePresence({bool ensureFriends = false}) async {
+    if (!relayReady || machines.isEmpty) return;
+    final uids = machines.map((m) => m.nodeUid).where((id) => id.isNotEmpty).toList();
+    if (uids.isEmpty) return;
+    if (ensureFriends) {
+      for (final uid in uids) {
+        try {
+          await _sdk.addFriend(uid);
+        } catch (_) {}
+      }
+    }
+    try {
+      var statuses = await _sdk.batchCheckOnlineStatus(uids);
+      if (!ensureFriends) {
+        final missing = uids.where((id) => !statuses.containsKey(id)).toList();
+        if (missing.isNotEmpty) {
+          for (final uid in missing) {
+            try {
+              await _sdk.addFriend(uid);
+            } catch (_) {}
+          }
+          statuses = await _sdk.batchCheckOnlineStatus(uids);
+        }
+      }
+      var changed = false;
+      for (final m in machines) {
+        final next = statuses[m.nodeUid];
+        if (next != null && m.online != next) {
+          m.online = next;
+          changed = true;
+        }
+      }
+      if (changed) _emitChange();
+    } catch (_) {}
   }
 
   /// Called when the app returns to foreground. Lets `im_net_sdk` verify or
@@ -280,6 +343,7 @@ extension PocketAuthPairingExtension on PocketController {
     }
 
     unawaited(syncMachinesFromConversations());
+    unawaited(refreshMachinePresence(ensureFriends: true));
 
     if (isPaired) {
       unawaited(syncNode(silent: true));
@@ -303,8 +367,9 @@ extension PocketAuthPairingExtension on PocketController {
       if (singleRows.isEmpty) return;
 
       var changed = false;
-      final addedUids = <String>[];
+      final probeUids = <String>[];
       for (final row in singleRows) {
+        if (row.targetId == _pendingPairUid) continue;
         final idx = machines.indexWhere((m) => m.nodeUid == row.targetId);
         if (idx >= 0) {
           if (row.conversationId.isNotEmpty &&
@@ -313,14 +378,10 @@ extension PocketAuthPairingExtension on PocketController {
             changed = true;
           }
         } else {
-          machines.add(PairedMachine(
-            nodeUid: row.targetId,
-            hostName: '电脑 ${row.targetId}',
-            conversationId: row.conversationId,
-            online: true,
-          ));
-          addedUids.add(row.targetId);
-          changed = true;
+          // Probe unknown 1:1 IM conversations via node.sync before adding to machines,
+          // preventing failed pair.hello conversations from hijacking paired state.
+          _probingConversations[row.targetId] = row.conversationId;
+          probeUids.add(row.targetId);
         }
       }
 
@@ -336,10 +397,22 @@ extension PocketAuthPairingExtension on PocketController {
         _emitChange();
       }
 
-      // Ask newly discovered computers (and other machines) for fresh metadata & sessions.
       final ts = DateTime.now().millisecondsSinceEpoch;
+      for (final uid in probeUids) {
+        unawaited(_sdk
+            .sendCustom(
+              toUid: uid,
+              envelope: {
+                'v': 1,
+                'kind': 'node.sync',
+                'id': 'probe_${uid}_$ts',
+              },
+              needPersist: false,
+            )
+            .catchError((_) {}));
+      }
       for (final m in machines) {
-        if (m.nodeUid == pairedNodeUid && addedUids.isEmpty) continue;
+        if (m.nodeUid == pairedNodeUid) continue;
         unawaited(_sdk
             .sendCustom(
               toUid: m.nodeUid,
@@ -348,6 +421,7 @@ extension PocketAuthPairingExtension on PocketController {
                 'kind': 'node.sync',
                 'id': 'sync_${m.nodeUid}_$ts',
               },
+              needPersist: false,
             )
             .catchError((_) {}));
       }
@@ -401,6 +475,13 @@ extension PocketAuthPairingExtension on PocketController {
   Future<void> signOut() async {
     await flushWorkspaceCache();
     _syncTimeoutTimer?.cancel();
+    _pairTimer?.cancel();
+    _pairTimer = null;
+    _pendingPairUid = null;
+    _pendingPairCode = null;
+    pairState = PairState.idle;
+    pairMessage = '';
+    lastPairedHostName = '';
     for (final t in _historyTimers.values) {
       t.cancel();
     }
@@ -430,10 +511,28 @@ extension PocketAuthPairingExtension on PocketController {
     pairedHostName = null;
     tools = [];
     projects = [];
+    _toolsByMachine.clear();
+    _projectsByMachine.clear();
+    _probingConversations.clear();
     sessions.clear();
     activeSession = null;
+    _pairTimer?.cancel();
+    _pairTimer = null;
+    _pendingPairUid = null;
+    _pendingPairCode = null;
+    pairState = PairState.idle;
+    pairMessage = '';
+    lastPairedHostName = '';
     authError = '';
     statusBanner = '已退出登录';
+    _emitChange();
+  }
+
+  void clearPairFeedback() {
+    if (pairState == PairState.connecting) return;
+    if (pairState == PairState.idle && pairMessage.isEmpty) return;
+    pairState = PairState.idle;
+    pairMessage = '';
     _emitChange();
   }
 
@@ -457,24 +556,30 @@ extension PocketAuthPairingExtension on PocketController {
       _pendingPairCode = null;
       busy = false;
       pairState = PairState.timeout;
-      pairMessage = '连接超时（电脑 $uid 未响应）。请确认电脑已启动 agent-pocket up，且配对码未过期后重试。';
+      pairMessage = '连接超时（电脑 $uid 未响应）。请确认电脑已运行 agent-pocket start（或 agent-pocket up），且配对码未过期后重试。';
       statusBanner = pairMessage;
       _emitChange();
     });
   }
 
   Future<void> pairWithCode(String rawInput) async {
-    final trimmed = rawInput.trim().toUpperCase();
-    final idx = trimmed.indexOf('-');
-    if (idx <= 0 || idx >= trimmed.length - 1) {
+    final parsed = PairingQrParser.tryParse(rawInput);
+    if (parsed == null) {
       pairState = PairState.failed;
       pairMessage = '配对码格式应为 {电脑ID}-{6位码}，例如 WU2XSR4A-R4BG5N';
       statusBanner = pairMessage;
       _emitChange();
       return;
     }
-    final uid = trimmed.substring(0, idx);
-    final code = trimmed.substring(idx + 1);
+    if (!relayReady) {
+      pairState = PairState.failed;
+      pairMessage = '中转通道尚未就绪，请检查网络连接后重试。';
+      statusBanner = pairMessage;
+      _emitChange();
+      return;
+    }
+    final uid = parsed.nodeUid;
+    final code = parsed.oneTimeCode;
     _pendingPairUid = uid;
     _pendingPairCode = code;
     busy = true;
@@ -577,10 +682,12 @@ extension PocketAuthPairingExtension on PocketController {
   Future<void> syncNode({bool silent = false}) async {
     if (!isPaired) return;
     if (!relayReady) {
-      syncing = false;
-      _syncTimeoutTimer?.cancel();
-      _emitChange();
-      return;
+      if (silent || !await _ensureRelayForManualSync()) {
+        syncing = false;
+        _syncTimeoutTimer?.cancel();
+        _emitChange();
+        return;
+      }
     }
     if (!silent) {
       syncing = true;
@@ -738,6 +845,72 @@ extension PocketAuthPairingExtension on PocketController {
             '已移除电脑「$removedName」并下发停机指令',
             'Removed "$removedName" and sent stop command',
           );
+    _emitChange();
+    if (switchedToNext) {
+      await syncNode();
+    }
+  }
+
+  /// Removes an unauthorized or stale computer entry locally (and cleans up its
+  /// IM 1:1 conversation) so the user can return to the pairing screen or re-pair.
+  Future<void> forgetUnauthorizedMachine([String? targetUid]) async {
+    final uid = targetUid ?? currentUnauthorizedMachineUid ?? pairedNodeUid;
+    if (uid == null || uid.isEmpty) return;
+    _probingConversations.remove(uid);
+    final targetMatch = machines.where((m) => m.nodeUid == uid);
+    final removedName = targetMatch.isNotEmpty
+        ? targetMatch.first.hostName
+        : (uid == pairedNodeUid ? (pairedHostName ?? uid) : uid);
+    final removedConvId = targetMatch.isNotEmpty ? targetMatch.first.conversationId : '';
+    if (removedConvId.isNotEmpty) {
+      try {
+        await _sdk.deleteConversation(removedConvId);
+      } catch (_) {}
+    }
+
+    final wasCurrent = pairedNodeUid == uid;
+    machines.removeWhere((m) => m.nodeUid == uid);
+    _toolsByMachine.remove(uid);
+    _projectsByMachine.remove(uid);
+    sessions.removeWhere((s) => s.machineUid == uid);
+    if (activeSession?.machineUid == uid) {
+      activeSession = null;
+    }
+    if (selectedMachineFilter == uid) {
+      selectedMachineFilter = 'all';
+      selectedProjectFilter = ProjectFilterGroup.allKey;
+    }
+
+    var switchedToNext = false;
+    if (machines.isEmpty) {
+      pairedNodeUid = null;
+      pairedHostName = null;
+      selectedMachineFilter = 'all';
+      selectedProjectFilter = ProjectFilterGroup.allKey;
+      tools = [];
+      projects = [];
+      sessions.clear();
+      activeSession = null;
+      lastSyncLabel = '等待同步';
+      clearPairFeedback();
+    } else if (wasCurrent) {
+      final next = machines.first;
+      pairedNodeUid = next.nodeUid;
+      pairedHostName = next.hostName;
+      tools = List<ToolBadge>.from(_toolsByMachine[next.nodeUid] ?? const []);
+      projects = List<ProjectItem>.from(_projectsByMachine[next.nodeUid] ?? const []);
+      lastSyncLabel = next.unauthorized ? '无权访问（需重新配对）' : '等待同步';
+      switchedToNext = true;
+    } else if (!isCurrentMachineUnauthorized && lastSyncLabel.contains('无权访问')) {
+      lastSyncLabel = '等待同步';
+    }
+
+    await _saveMachinesToPrefs();
+    _scheduleSaveWorkspaceCache(immediate: true);
+    statusBanner = l10n.t(
+      '已移除未授权电脑「$removedName」，请重新扫码或输入配对码连接',
+      'Removed unauthorized computer "$removedName". Scan QR or enter pairing code to connect.',
+    );
     _emitChange();
     if (switchedToNext) {
       await syncNode();

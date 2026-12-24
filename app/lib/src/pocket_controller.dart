@@ -11,11 +11,15 @@ import 'app_l10n.dart';
 import 'completion_feedback.dart';
 import 'env_config.dart';
 import 'im_sdk_ffi.dart';
+import '../domain/pairing_qr_parser.dart';
+
+export '../domain/pairing_qr_parser.dart';
 
 
 part '../domain/pocket_models.dart';
 part '../application/pocket_auth_pairing.dart';
 part '../application/pocket_session_actions.dart';
+part '../application/pocket_interaction_sync.dart';
 part '../application/pocket_incoming_handler.dart';
 
 class PocketController extends ChangeNotifier {
@@ -45,6 +49,8 @@ class PocketController extends ChangeNotifier {
   String _loadedCacheUid = '';
   StreamSubscription<CustomMessageEvent>? _sub;
   StreamSubscription<ConnectionSnapshot>? _connSub;
+  StreamSubscription<ContactPresenceEvent>? _presenceSub;
+  int reconnectAttempt = 0;
   final StreamController<PocketNotice> _noticeCtrl =
       StreamController<PocketNotice>.broadcast();
 
@@ -139,6 +145,52 @@ class PocketController extends ChangeNotifier {
   String authError = '';
 
   bool get isSignedIn => phoneUid.isNotEmpty;
+
+  RelayConnectionState get connectionState {
+    if (relayReady && sdkAvailability == SdkAvailability.online) {
+      return RelayConnectionState(
+        status: RelayConnStatus.online,
+        detail: statusBanner,
+      );
+    }
+    if (sdkAvailability == SdkAvailability.reconnecting) {
+      return RelayConnectionState(
+        status: RelayConnStatus.reconnecting,
+        reconnectAttempt: reconnectAttempt,
+        detail: reconnectAttempt > 1
+            ? '中转服务重连中（第 $reconnectAttempt 次）…'
+            : '中转服务正在自动重连…',
+      );
+    }
+    if (initializing || sdkAvailability == SdkAvailability.connecting) {
+      return RelayConnectionState(
+        status: RelayConnStatus.connecting,
+        detail: '正在连接中转服务…',
+      );
+    }
+    return RelayConnectionState(
+      status: RelayConnStatus.offline,
+      detail: '与中转服务已断开',
+    );
+  }
+
+  bool isMachineOnline(String nodeUid) {
+    if (!relayReady || nodeUid.isEmpty) return false;
+    for (final m in machines) {
+      if (m.nodeUid == nodeUid) return m.online;
+    }
+    return false;
+  }
+
+  int get onlineMachineCount =>
+      relayReady ? machines.where((m) => m.online).length : 0;
+
+  Future<void> reconnectRelay() async {
+    final ok = await _ensureRelayForManualSync();
+    if (!ok) return;
+    unawaited(refreshMachinePresence(ensureFriends: true));
+    await syncVisibleMachines();
+  }
 
   int get totalUnread => sessions.fold(0, (sum, s) => sum + s.unreadCount);
   bool get anyMachineUpdateAvailable => machines.any((m) => m.updateAvailable);
@@ -300,6 +352,8 @@ class PocketController extends ChangeNotifier {
   String selectedProjectFilter = ProjectFilterGroup.allKey; // 'all' or ProjectFilterGroup.key
   List<ToolBadge> tools = [];
   List<ProjectItem> projects = [];
+  final Map<String, List<ToolBadge>> _toolsByMachine = {};
+  final Map<String, List<ProjectItem>> _projectsByMachine = {};
   final List<PocketSession> sessions = [];
   PocketSession? activeSession;
 
@@ -443,15 +497,19 @@ class PocketController extends ChangeNotifier {
   Future<void> setMachineFilter(String value) async {
     selectedMachineFilter = value;
     selectedProjectFilter = ProjectFilterGroup.allKey;
-    if (value != 'all' && value != pairedNodeUid) {
-      await selectMachine(value);
+    if (value != 'all') {
+      if (value != pairedNodeUid) {
+        await selectMachine(value);
+        return;
+      }
+      _scheduleSaveWorkspaceCache();
+      notifyListeners();
+      await syncNode();
       return;
     }
     _scheduleSaveWorkspaceCache();
     notifyListeners();
-    if (value == 'all') {
-      await syncVisibleMachines();
-    }
+    await syncVisibleMachines();
   }
 
   void _armSyncTimeout() {
@@ -461,18 +519,45 @@ class PocketController extends ChangeNotifier {
       syncing = false;
       if (relayReady && isPaired) {
         lastSyncLabel = '电脑暂未响应';
+        if (selectedMachineFilter != 'all') {
+          for (final m in machines) {
+            if (m.nodeUid == pairedNodeUid) {
+              m.online = false;
+              break;
+            }
+          }
+        }
       }
       notifyListeners();
     });
   }
 
+  Future<bool> _ensureRelayForManualSync() async {
+    if (relayReady) return true;
+    if (!sdkInitialized || !isSignedIn) return false;
+    syncing = true;
+    _armSyncTimeout();
+    notifyListeners();
+    try {
+      final outcome = await _sdk.ensureConnection(reason: 1, timeoutMs: 8000);
+      if (outcome == EnsureConnectionOutcome.healthy ||
+          outcome == EnsureConnectionOutcome.recovered) {
+        relayReady = true;
+        sdkAvailability = SdkAvailability.online;
+        notifyListeners();
+        return true;
+      }
+    } catch (_) {}
+    syncing = false;
+    _syncTimeoutTimer?.cancel();
+    lastSyncLabel = '中转连接已断开';
+    statusBanner = '中转连接已断开，请检查网络后重试';
+    notifyListeners();
+    return false;
+  }
+
   Future<void> syncVisibleMachines() async {
-    if (!relayReady) {
-      syncing = false;
-      _syncTimeoutTimer?.cancel();
-      notifyListeners();
-      return;
-    }
+    if (!await _ensureRelayForManualSync()) return;
     if (selectedMachineFilter == 'all' && machines.length > 1) {
       syncing = true;
       _armSyncTimeout();
@@ -505,6 +590,31 @@ class PocketController extends ChangeNotifier {
       if (m.nodeUid == pairedNodeUid) return m;
     }
     return machines.first;
+  }
+
+  bool get isCurrentMachineUnauthorized {
+    if (selectedMachineFilter != 'all') {
+      return machines.any(
+        (m) => m.nodeUid == selectedMachineFilter && m.unauthorized,
+      );
+    }
+    final cur = activeMachine;
+    if (cur != null && cur.unauthorized) return true;
+    return machines.isNotEmpty && machines.every((m) => m.unauthorized);
+  }
+
+  String? get currentUnauthorizedMachineUid {
+    if (selectedMachineFilter != 'all') {
+      for (final m in machines) {
+        if (m.nodeUid == selectedMachineFilter && m.unauthorized) return m.nodeUid;
+      }
+    }
+    final cur = activeMachine;
+    if (cur != null && cur.unauthorized) return cur.nodeUid;
+    for (final m in machines) {
+      if (m.unauthorized) return m.nodeUid;
+    }
+    return pairedNodeUid;
   }
 
   String get _machinesPrefKey => 'paired_machines_$phoneUid';
@@ -712,8 +822,18 @@ class PocketController extends ChangeNotifier {
   Future<void> selectMachine(String nodeUid) async {
     final match = machines.where((m) => m.nodeUid == nodeUid);
     if (match.isEmpty) return;
+    final switched = pairedNodeUid != match.first.nodeUid;
     pairedNodeUid = match.first.nodeUid;
     pairedHostName = match.first.hostName;
+    if (selectedMachineFilter != 'all') {
+      selectedMachineFilter = pairedNodeUid!;
+    }
+    if (switched) {
+      selectedProjectFilter = ProjectFilterGroup.allKey;
+      tools = List<ToolBadge>.from(_toolsByMachine[pairedNodeUid!] ?? const []);
+      projects = List<ProjectItem>.from(_projectsByMachine[pairedNodeUid!] ?? const []);
+      lastSyncLabel = match.first.unauthorized ? '无权访问（需重新配对）' : '等待同步';
+    }
     await _saveMachinesToPrefs();
     _scheduleSaveWorkspaceCache();
     notifyListeners();
@@ -728,7 +848,10 @@ class PocketController extends ChangeNotifier {
   Timer? _pairTimer;
   PairState pairState = PairState.idle;
   String pairMessage = '';
+  int pairSuccessSeq = 0;
+  String lastPairedHostName = '';
   final Set<String> _seenMessageKeys = {};
+  final Map<String, String> _probingConversations = {};
 
   bool get isPaired => pairedNodeUid != null && pairedNodeUid!.isNotEmpty;
 
@@ -767,6 +890,7 @@ class PocketController extends ChangeNotifier {
     _loggingInTools.clear();
     _sub?.cancel();
     _connSub?.cancel();
+    _presenceSub?.cancel();
     _noticeCtrl.close();
     _sdk.dispose();
     super.dispose();

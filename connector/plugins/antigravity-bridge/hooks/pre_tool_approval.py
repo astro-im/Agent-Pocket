@@ -8,6 +8,7 @@ through immediately without interference.
 import json
 import os
 import re
+import signal
 import sys
 import time
 import uuid
@@ -273,32 +274,48 @@ def main() -> int:
     tmp_file.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp_file, pending_file)
 
+    def _cleanup_pending() -> None:
+        try:
+            if pending_file.exists():
+                pending_file.unlink()
+        except Exception:
+            pass
+
+    def _handle_term(signum, frame) -> None:
+        _cleanup_pending()
+        raise SystemExit(0)
+
+    for sig_name in ("SIGTERM", "SIGINT"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, _handle_term)
+            except Exception:
+                pass
+
     deadline = time.time() + timeout_sec
     decision = ""
     reason = ""
-    while time.time() < deadline:
-        if inbox_file.exists():
-            try:
-                ans = json.loads(inbox_file.read_text(encoding="utf-8"))
-                decision = str(ans.get("decision") or "").strip().lower()
-                reason = str(ans.get("reason") or "").strip()
-            except Exception:
-                decision = "deny"
-            try:
-                inbox_file.unlink()
-            except Exception:
-                pass
-            break
-        if not active_file.exists():
-            decision = "abort"
-            break
-        time.sleep(0.25)
-
     try:
-        if pending_file.exists():
-            pending_file.unlink()
-    except Exception:
-        pass
+        while time.time() < deadline:
+            if inbox_file.exists():
+                try:
+                    ans = json.loads(inbox_file.read_text(encoding="utf-8"))
+                    decision = str(ans.get("decision") or "").strip().lower()
+                    reason = str(ans.get("reason") or "").strip()
+                except Exception:
+                    decision = "deny"
+                try:
+                    inbox_file.unlink()
+                except Exception:
+                    pass
+                break
+            if not active_file.exists():
+                decision = "abort"
+                break
+            time.sleep(0.25)
+    finally:
+        _cleanup_pending()
 
     if decision == "allow_session":
         if info["risk"] != "high":

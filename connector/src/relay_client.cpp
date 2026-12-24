@@ -1,6 +1,7 @@
 #include "relay_client.hpp"
 
 #include "im_sdk/client.h"
+#include "im_sdk/contact.h"
 #include "im_sdk/message.h"
 #include "im_sdk/user.h"
 #include "shell_util.hpp"
@@ -375,12 +376,16 @@ bool RelayClient::ConnectAndAuthenticate(const std::string& state_dir,
     RestrictPermissions(ep_file, false);
   }
 
-  // 3. Open who_can_message=EVERYONE so phone can pair by uid without friend requests
+  // 3. Open who_can_message=EVERYONE and verification-free add-by-ID for paired friend presence
   {
     std::promise<OpOutcome> sprom;
     auto sfut = sprom.get_future();
     im_sdk_user_settings_patch_t patch{};
     patch.struct_size = sizeof(patch);
+    patch.has_allow_add_by_id = 1;
+    patch.allow_add_by_id = 1;
+    patch.has_friend_need_verify = 1;
+    patch.friend_need_verify = 0;
     patch.has_who_can_message = 1;
     patch.who_can_message = IM_WHO_CAN_MESSAGE_EVERYONE;
     uint64_t sid = im_sdk_user_update_settings(client_, &patch, 10000, &OnSyncSettingsCallback, &sprom);
@@ -432,6 +437,13 @@ bool RelayClient::PullAfterSeq(const std::string& peer_uid, int64_t last_conv_se
   uint64_t req_id = im_sdk_message_pull_messages(
       client_, &spec, 1, limit, 10000, &OnPullCallback, &on_custom_);
   return req_id != 0;
+}
+
+void RelayClient::EnsureFriend(const std::string& target_uid) {
+  if (!client_ || target_uid.empty()) return;
+  im_sdk_contact_add_contact(
+      client_, target_uid.c_str(), 0 /* kAddByUserId */, target_uid.c_str(),
+      "agent-pocket", 10000, &OnOperationCallback, nullptr);
 }
 
 void RelayClient::Shutdown() {

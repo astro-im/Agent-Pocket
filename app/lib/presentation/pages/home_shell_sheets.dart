@@ -101,7 +101,7 @@ extension _HomeShellSheets on _HomeShellState {
                           width: 7,
                           height: 7,
                           decoration: BoxDecoration(
-                            color: m.online ? p.success : p.text3,
+                            color: c.isMachineOnline(m.nodeUid) ? p.success : p.text3,
                             shape: BoxShape.circle,
                           ),
                         ),
@@ -331,7 +331,7 @@ extension _HomeShellSheets on _HomeShellState {
                                   width: 6,
                                   height: 6,
                                   decoration: BoxDecoration(
-                                    color: m.online ? p.success : p.text3,
+                                    color: c.isMachineOnline(m.nodeUid) ? p.success : p.text3,
                                     shape: BoxShape.circle,
                                   ),
                                 ),
@@ -373,7 +373,61 @@ extension _HomeShellSheets on _HomeShellState {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 12),
+                  if (!c.connectionState.isOnline || !c.isMachineOnline(selectedMachineUid)) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+                      decoration: BoxDecoration(
+                        color: !c.connectionState.isOnline
+                            ? p.danger.withValues(alpha: p.isDark ? 0.16 : 0.09)
+                            : p.warningSoft,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: (!c.connectionState.isOnline ? p.danger : p.warning)
+                              .withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            !c.connectionState.isOnline
+                                ? Icons.cloud_off_rounded
+                                : Icons.computer_rounded,
+                            size: 15,
+                            color: !c.connectionState.isOnline ? p.danger : p.warning,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              !c.connectionState.isOnline
+                                  ? c.l10n.t('中转服务未连接，请先重连后再创建会话', 'Relay disconnected. Reconnect before starting a session.')
+                                  : c.l10n.t('所选电脑当前离线，请确认电脑已运行 agent-pocket start', 'Selected computer is offline. Ensure agent-pocket start is running.'),
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: !c.connectionState.isOnline ? p.danger : p.warning,
+                              ),
+                            ),
+                          ),
+                          if (!c.connectionState.isOnline)
+                            GestureDetector(
+                              onTap: c.reconnectRelay,
+                              child: Padding(
+                                padding: const EdgeInsets.only(left: 8),
+                                child: Text(
+                                  c.l10n.t('重连', 'Retry'),
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: p.danger,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
 
                   // 2. 选择工具
                   Text(c.l10n.t('2. 选择工具', '2. Select Tool'), style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: p.text2)),
@@ -442,13 +496,15 @@ extension _HomeShellSheets on _HomeShellState {
                                 toolId: id,
                                 size: 20,
                                 p: p,
-                                status: ready
-                                    ? _ToolStatusKind.ready
-                                    : (notRunning
-                                        ? _ToolStatusKind.notRunning
-                                        : _ToolStatusKind.needsSetup),
-                                showStatusDot: true,
-                                dimmed: !ready,
+                                status: (!c.connectionState.isOnline || !c.isMachineOnline(selectedMachineUid))
+                                    ? _ToolStatusKind.notRunning
+                                    : (ready
+                                        ? _ToolStatusKind.ready
+                                        : (notRunning
+                                            ? _ToolStatusKind.notRunning
+                                            : _ToolStatusKind.needsSetup)),
+                                showStatusDot: c.connectionState.isOnline && c.isMachineOnline(selectedMachineUid),
+                                dimmed: !ready || !c.connectionState.isOnline || !c.isMachineOnline(selectedMachineUid),
                               ),
                               const SizedBox(width: 7),
                               Text(
@@ -640,7 +696,9 @@ extension _HomeShellSheets on _HomeShellState {
                         SizedBox(
                           height: 44,
                           child: OutlinedButton.icon(
-                            onPressed: () async {
+                            onPressed: (!c.connectionState.isOnline || !c.isMachineOnline(selectedMachineUid))
+                                ? null
+                                : () async {
                               final pickedPath = await _showRemoteDirectoryPicker(
                                 ctx,
                                 ctrl: c,
@@ -703,7 +761,9 @@ extension _HomeShellSheets on _HomeShellState {
                   const SizedBox(height: 16),
                   _BrandPrimaryButton(
                     p: p,
-                    onPressed: () async {
+                    onPressed: (!c.connectionState.isOnline || !c.isMachineOnline(selectedMachineUid))
+                        ? null
+                        : () async {
                       if (promptCtrl.text.trim().isEmpty) return;
                       Navigator.pop(ctx);
                       final sess = await c.createSession(
@@ -722,7 +782,13 @@ extension _HomeShellSheets on _HomeShellState {
                         );
                       }
                     },
-                    child: Text(c.l10n.t('开始会话', 'Start Session')),
+                    child: Text(
+                      !c.connectionState.isOnline
+                          ? c.l10n.t('中转服务未连接', 'Relay Disconnected')
+                          : (!c.isMachineOnline(selectedMachineUid)
+                              ? c.l10n.t('所选电脑离线', 'Computer Offline')
+                              : c.l10n.t('开始会话', 'Start Session')),
+                    ),
                   ),
                 ],
               ),

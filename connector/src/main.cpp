@@ -1,5 +1,8 @@
 #include "dispatcher.hpp"
+#include "infrastructure/os/daemon_manager.hpp"
 #include "infrastructure/os/engine_helpers.hpp"
+#include "infrastructure/qr/pairing_qr.hpp"
+#include "infrastructure/qr/qr_encoder.hpp"
 #include "relay_client.hpp"
 #include "shell_util.hpp"
 #include "tools.hpp"
@@ -16,6 +19,7 @@
 #include <fstream>
 #include <iostream>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -25,7 +29,7 @@ namespace fs = std::filesystem;
 using namespace agent_pocket;
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.2"
+#define AGENT_POCKET_VERSION "0.3.3"
 #endif
 #ifndef AGENT_POCKET_DEFAULT_APP_ID
 #define AGENT_POCKET_DEFAULT_APP_ID ""
@@ -68,11 +72,18 @@ std::unordered_map<std::string, std::string> LoadDotEnv(const std::string& path)
 
 void PrintUsage() {
   std::cout
-      << "Agent-Pocket Connector (C++ · im_net_sdk " << RelayClient::SdkVersion() << ")\n\n"
+      << "Agent-Pocket Connector v" << AGENT_POCKET_VERSION << " (C++ · im_net_sdk " << RelayClient::SdkVersion() << ")\n\n"
       << "用法:\n"
-      << "  agent-pocket setup [--force]                         桌面端一次性安装引导（初始化目录、体检本机工具、生成自启配置与配对码）\n"
+      << "  agent-pocket start [--autostart|--no-autostart]      后台启动常驻连接器（输出有效配对码/二维码后立即返回终端）\n"
+      << "  agent-pocket stop [--disable-autostart]              停止后台运行的连接器\n"
+      << "  agent-pocket restart                                 重启后台运行的连接器（换绑 unpair 后推荐执行）\n"
+      << "  agent-pocket logs [-f] [-n 50]                       查看或实时跟踪后台运行日志\n"
+      << "  agent-pocket status                                  查看后台运行状态、绑定信息、SDK 版本与工具就绪摘要\n"
+      << "  agent-pocket up [-d|--daemon] [--app-id ID --secret S --nav URL]\n"
+      << "                                                       启动连接器（默认前台运行；加 -d/--daemon 转入后台常驻）\n"
+      << "  agent-pocket qr [--open]                             显示当前有效配对二维码与配对码（--open 在浏览器打开高清二维码）\n"
+      << "  agent-pocket setup [--force]                         桌面端一次性安装引导（初始化目录、体检本机工具与配对码）\n"
       << "  agent-pocket doctor                                  体检本机 AI 工具并给出 1 步补齐引导\n"
-      << "  agent-pocket up [--app-id ID --secret S --nav URL]   启动本机引导、生成配对码并初始化 IM 中转\n"
       << "  agent-pocket sessions [--tool all|antigravity|codex|dsh|cursor|workbuddy|qwen] [--limit 5]\n"
       << "                                                       读取本地会话列表\n"
       << "  agent-pocket read --tool T --session ID [--limit 6]  读取指定会话的最近消息正文\n"
@@ -82,9 +93,8 @@ void PrintUsage() {
       << "  agent-pocket selftest                                离线自测配对/防爆破/鉴权/去重/cli.exec/pair.revoke 闭环\n"
       << "  agent-pocket mock-phone --code UID-CODE [--tool dsh] [--cwd PATH] [--prompt P]\n"
       << "                                                       模拟手机端经真实 Astro IM 中转完成配对与远程派活\n"
-      << "  agent-pocket unpair                                  清空本机主人绑定（重置后运行 up 生成新配对码）\n"
-      << "  agent-pocket uninstall                               移除开机自启、桥接插件并卸载本机连接器\n"
-      << "  agent-pocket status                                  查看 SDK 版本与本机就绪摘要\n";
+      << "  agent-pocket unpair                                  清空本机主人绑定（重置后运行 restart 或 start 生成新配对码）\n"
+      << "  agent-pocket uninstall                               移除开机自启、桥接插件并卸载本机连接器\n";
 }
 
 int PrintDoctorReport(const std::vector<ToolCheckResult>& results) {
@@ -121,80 +131,29 @@ std::string ArgValue(int argc, char** argv, const std::string& flag, const std::
   return def;
 }
 
-void RemoveAutoStartRegistration() {
-  std::error_code ec;
-#ifdef __APPLE__
-  std::string plist = HomeDir() + "/Library/LaunchAgents/com.agentpocket.connector.plist";
-  if (PathExists(plist)) {
-    RunCommand("launchctl bootout \"gui/$(id -u)\" " + ShellQuote(plist) + " >/dev/null 2>&1 || "
-               "launchctl unload " + ShellQuote(plist) + " >/dev/null 2>&1 || true", "", 3000);
-    fs::remove(plist, ec);
+bool HasFlag(int argc, char** argv, const std::string& flag) {
+  for (int i = 2; i < argc; ++i) {
+    if (flag == argv[i]) return true;
   }
-#elif defined(_WIN32)
-  std::string appdata = GetEnvString("APPDATA");
-  if (!appdata.empty()) {
-    fs::remove(appdata + "\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\Agent-Pocket.vbs", ec);
-  }
-#else
-  std::string svc = HomeDir() + "/.config/systemd/user/agent-pocket.service";
-  if (PathExists(svc)) {
-    RunCommand("systemctl --user disable --now agent-pocket.service >/dev/null 2>&1 || true", "", 3000);
-    fs::remove(svc, ec);
-  }
-#endif
+  return false;
 }
 
-void ScheduleSelfUninstall(const std::string& state_dir) {
-  std::error_code ec;
-  RemoveAutoStartRegistration();
-
-  // Remove bundled bridge plugins (never touches user projects or IDE data)
-  std::string agy_plugin = HomeDir() + "/.gemini/config/plugins/agent-pocket-bridge";
-  if (PathExists(agy_plugin)) {
-    fs::remove_all(agy_plugin, ec);
+std::vector<std::string> CollectRelayOverrideArgs(int argc, char** argv) {
+  std::vector<std::string> out;
+  for (const char* k : {"--app-id", "--secret", "--nav"}) {
+    std::string v = ArgValue(argc, argv, k);
+    if (!v.empty()) {
+      out.push_back(k);
+      out.push_back(v);
+    }
   }
-#ifdef __APPLE__
-  std::string dsh_bin = "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh";
-  if (IsExecutable(dsh_bin)) {
-    RunCommand(ShellQuote(dsh_bin) + " plugin --profile desktop remove @agent-pocket/dsh-bridge >/dev/null 2>&1 || true",
-               "", 4000);
-  }
-#elif defined(_WIN32)
-  RunCommand("dsh plugin --profile desktop remove @agent-pocket/dsh-bridge >nul 2>&1", "", 4000);
-#else
-  RunCommand("command -v dsh >/dev/null 2>&1 && dsh plugin --profile desktop remove @agent-pocket/dsh-bridge >/dev/null 2>&1 || true",
-             "", 4000);
-#endif
-
-  // Spawn a detached cleanup command after this process exits so locked binaries/files can be removed cleanly
-#ifdef _WIN32
-  std::string local_app = GetEnvString("LOCALAPPDATA");
-  std::string install_root = local_app.empty() ? "" : (local_app + "\\AgentPocket");
-  std::string cleanup = "timeout /t 2 /nobreak >nul";
-  if (!install_root.empty()) {
-    cleanup += " & rmdir /s /q " + ShellQuote(install_root);
-  }
-  if (!state_dir.empty()) {
-    cleanup += " & rmdir /s /q " + ShellQuote(state_dir);
-  }
-  std::string detached = "start \"\" /b cmd /c \"" + cleanup + "\"";
-  std::system(detached.c_str());
-#else
-  std::string install_dir = HomeDir() + "/.local/bin";
-  std::string cleanup =
-      "sleep 2; rm -rf " +
-      ShellQuote(install_dir + "/agent-pocket") + " " +
-      ShellQuote(install_dir + "/libim_net_sdk.dylib") + " " +
-      ShellQuote(install_dir + "/libim_net_sdk.so") + " " +
-      ShellQuote(state_dir);
-  std::string detached = "nohup /bin/sh -c " + ShellQuote(cleanup) + " >/dev/null 2>&1 &";
-  std::system(detached.c_str());
-#endif
+  return out;
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
+  EnableUtf8Console();
   // connector.log is a redirected file: force line buffering so logs are visible in real time.
   std::setvbuf(stdout, nullptr, _IOLBF, 0);
   if (argc < 2) {
@@ -209,27 +168,123 @@ int main(int argc, char** argv) {
   }
 
   if (cmd == "unpair") {
-    std::string owner_path = HomeDir() + "/.agent-pocket/owner.json";
+    std::string state_dir = HomeDir() + "/.agent-pocket";
+    std::string owner_path = state_dir + "/owner.json";
+    RemovePairingQrFiles(state_dir);
     std::error_code ec;
+    auto st = QueryDaemonStatus(state_dir);
     if (fs::exists(owner_path, ec)) {
       fs::remove(owner_path, ec);
-      std::cout << "✓ 已清空本机主人绑定（" << owner_path << "）。重新运行 `agent-pocket up` 即可生成新配对码。\n";
+      std::cout << "✓ 已清空本机主人绑定（" << owner_path << "）。"
+                << (st.running
+                        ? "请执行 `agent-pocket restart` 重启后台服务以生成新配对码。\n"
+                        : "请执行 `agent-pocket start`（后台）或 `agent-pocket up`（前台）生成新配对码。\n");
     } else {
-      std::cout << "当前本机尚未绑定任何手机账号。\n";
+      std::cout << "当前本机尚未绑定任何手机账号。"
+                << (st.running ? "可运行 `agent-pocket qr` 查看当前配对码。\n"
+                               : "可运行 `agent-pocket start` 后台启动并生成配对码。\n");
+    }
+    return 0;
+  }
+
+  if (cmd == "start" || cmd == "daemon" || cmd == "restart") {
+    DaemonStartOptions opts;
+    opts.state_dir = HomeDir() + "/.agent-pocket";
+    opts.self_exe = ResolveSelfExecutablePath(argv[0]);
+    opts.extra_up_args = CollectRelayOverrideArgs(argc, argv);
+    opts.enable_autostart = !HasFlag(argc, argv, "--no-autostart");
+    opts.force_autostart = HasFlag(argc, argv, "--autostart");
+    opts.restart_if_running = (cmd == "restart");
+    return StartConnectorDaemon(opts);
+  }
+
+  if (cmd == "stop") {
+    std::string state_dir = HomeDir() + "/.agent-pocket";
+    return StopConnectorDaemon(state_dir, /*quiet=*/false, HasFlag(argc, argv, "--disable-autostart"));
+  }
+
+  if (cmd == "logs" || cmd == "log") {
+    int lines = 50;
+    std::string n_raw = ArgValue(argc, argv, "-n", ArgValue(argc, argv, "--lines", "50"));
+    try {
+      lines = std::stoi(n_raw);
+    } catch (...) {
+      lines = 50;
+    }
+    bool follow = HasFlag(argc, argv, "-f") || HasFlag(argc, argv, "--follow");
+    if (follow) {
+      ::signal(SIGINT, OnSignal);
+      ::signal(SIGTERM, OnSignal);
+    }
+    return PrintConnectorLogs(HomeDir() + "/.agent-pocket", lines, follow, g_stop_requested);
+  }
+
+  if (cmd == "qr" || cmd == "pair") {
+    bool open_browser = HasFlag(argc, argv, "--open");
+    std::string state_dir = HomeDir() + "/.agent-pocket";
+    std::string owner_path = state_dir + "/owner.json";
+    if (PathExists(owner_path)) {
+      std::ifstream in(owner_path);
+      std::ostringstream ss;
+      ss << in.rdbuf();
+      std::string owner_uid = ExtractJsonStringField(ss.str(), "owner_user_id");
+      if (!owner_uid.empty()) {
+        std::cout << "✓ 本机已绑定主人账号: " << owner_uid
+                  << "（如需绑定新账号，请执行 `agent-pocket unpair && agent-pocket restart`）。\n";
+        return 0;
+      }
+    }
+    PairingCode active_pair;
+    if (!TryLoadActivePairingCode(state_dir, &active_pair)) {
+      std::cerr << "当前没有有效配对码，请先运行 `agent-pocket start`（后台）或 `agent-pocket up`（前台）启动连接器。\n";
+      return 1;
+    }
+    std::cout << "\n  语兜 Agent-Pocket · 手机扫码或输入配对码连接\n"
+              << "    配对码    " << active_pair.Formatted() << "  （10 分钟内有效）\n\n"
+              << RenderPairingQrTerminal(active_pair, "    ") << "\n"
+              << "    高清卡片  " << (state_dir + "/pair-qr.html") << "\n\n";
+    if (open_browser) {
+      OpenLocalFileInBrowser(state_dir + "/pair-qr.html");
     }
     return 0;
   }
 
   if (cmd == "uninstall") {
     std::string state_dir = ArgValue(argc, argv, "--state-dir", HomeDir() + "/.agent-pocket");
+    StopConnectorDaemon(state_dir, /*quiet=*/true, /*disable_autostart=*/true);
     ScheduleSelfUninstall(state_dir);
     std::cout << "✓ 已移除开机自启与桥接插件，正在后台清理连接器程序与配置目录（" << state_dir << "）。\n";
     return 0;
   }
 
   if (cmd == "status") {
-    std::cout << "Agent-Pocket Connector v0.1.0\n";
+    std::string state_dir = HomeDir() + "/.agent-pocket";
+    auto dst = QueryDaemonStatus(state_dir);
+    std::cout << "Agent-Pocket Connector v" << AGENT_POCKET_VERSION << "\n";
     std::cout << "  im_net_sdk: " << RelayClient::SdkVersion() << "\n";
+    if (dst.running) {
+      std::cout << "  后台进程:   ✓ 运行中 (PID " << dst.pid << " · " << dst.manager << ")\n";
+    } else {
+      std::cout << "  后台进程:   ○ 未运行（可执行 `agent-pocket start` 后台启动）\n";
+    }
+    std::string owner_path = state_dir + "/owner.json";
+    if (PathExists(owner_path)) {
+      std::ifstream in(owner_path);
+      std::ostringstream ss;
+      ss << in.rdbuf();
+      std::string owner_uid = ExtractJsonStringField(ss.str(), "owner_user_id");
+      if (!owner_uid.empty()) {
+        std::cout << "  主人绑定:   ✓ 已绑定 " << owner_uid << "\n";
+      }
+    } else {
+      PairingCode active_pair;
+      if (TryLoadActivePairingCode(state_dir, &active_pair)) {
+        std::cout << "  待配对码:   " << active_pair.Formatted() << "（可执行 `agent-pocket qr` 扫码）\n";
+      } else {
+        std::cout << "  主人绑定:   ○ 尚未配对\n";
+      }
+    }
+    std::cout << "  运行日志:   " << dst.log_path << "\n";
     auto results = RunFourToolDoctor();
     int ready = PrintDoctorReport(results);
     std::cout << "\n  摘要: " << ready << "/" << results.size() << " 款工具已就绪\n";
@@ -280,38 +335,9 @@ int main(int argc, char** argv) {
       }
     }
 
-#ifdef __APPLE__
-    // Write launchd plist template for macOS background daemon
-    std::string plist_path = data_dir + "/com.agentpocket.connector.plist";
-    {
-      std::ofstream plist(plist_path);
-      plist << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-            << "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
-               "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
-            << "<plist version=\"1.0\"><dict>\n"
-            << "  <key>Label</key><string>com.agentpocket.connector</string>\n"
-            << "  <key>ProgramArguments</key><array>\n"
-            << "    <string>" << HomeDir() << "/.local/bin/agent-pocket</string>\n"
-            << "    <string>up</string>\n"
-            << "  </array>\n"
-            << "  <key>RunAtLoad</key><true/>\n"
-            << "  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n"
-            << "  <key>ThrottleInterval</key><integer>5</integer>\n"
-            << "  <key>StandardOutPath</key><string>" << data_dir << "/connector.log</string>\n"
-            << "  <key>StandardErrorPath</key><string>" << data_dir << "/connector.log</string>\n"
-            << "</dict></plist>\n";
-    }
-    std::cout << "\n  [步骤 3/4] 后台常驻与开机自启模板\n";
-    std::cout << "    ✓ 已生成 macOS launchd 配置: " << plist_path << "\n";
-    std::cout << "      启用自启命令: cp " << plist_path
-              << " ~/Library/LaunchAgents/ && launchctl load ~/Library/LaunchAgents/com.agentpocket.connector.plist\n";
-#elif defined(_WIN32)
-    std::cout << "\n  [步骤 3/4] 后台常驻提示（Windows）\n";
-    std::cout << "    ✓ 后台启动命令: Start-Process -WindowStyle Hidden agent-pocket up\n";
-#else
-    std::cout << "\n  [步骤 3/4] 后台常驻提示\n";
-    std::cout << "    ✓ 后台启动命令: nohup agent-pocket up > ~/.agent-pocket/connector.log 2>&1 &\n";
-#endif
+    std::cout << "\n  [步骤 3/4] 后台常驻启动命令\n";
+    std::cout << "    ✓ 后台启动: agent-pocket start   （等价于 agent-pocket up -d）\n";
+    std::cout << "    ✓ 状态/停止: agent-pocket status  |  agent-pocket stop\n";
 
     auto pair = RelayClient::GeneratePairingCode();
     if (!already_done || force) {
@@ -326,9 +352,9 @@ int main(int argc, char** argv) {
 
     std::cout << "\n  [步骤 4/4] 手机连接配对（已就绪 " << ready << "/" << results.size()
               << " 款工具，其余补齐后自动热生效）\n";
-    std::cout << "    配对码  " << pair.Formatted() << "   （10 分钟有效，错 3 次自动换新）\n";
-    std::cout << "    配对页  pocket.astro/pair\n";
-    std::cout << "\n  ✓ 首次安装引导完成！后续日常运行只需执行: agent-pocket up\n\n";
+    std::cout << "    配对码  " << pair.Formatted() << "   （10 分钟有效，错 3 次自动换新）\n\n"
+              << RenderPairingQrTerminal(pair, "    ") << "\n";
+    std::cout << "  ✓ 首次安装引导完成！后续后台常驻运行只需执行: agent-pocket start\n\n";
     return 0;
   }
 
@@ -343,10 +369,16 @@ int main(int argc, char** argv) {
   }
 
   if (cmd == "up") {
-    bool run_once = false;
-    for (int i = 2; i < argc; ++i) {
-      if (std::string("--once") == argv[i]) run_once = true;
+    if (HasFlag(argc, argv, "-d") || HasFlag(argc, argv, "--daemon")) {
+      DaemonStartOptions opts;
+      opts.state_dir = HomeDir() + "/.agent-pocket";
+      opts.self_exe = ResolveSelfExecutablePath(argv[0]);
+      opts.extra_up_args = CollectRelayOverrideArgs(argc, argv);
+      opts.enable_autostart = !HasFlag(argc, argv, "--no-autostart");
+      opts.force_autostart = HasFlag(argc, argv, "--autostart");
+      return StartConnectorDaemon(opts);
     }
+    bool run_once = HasFlag(argc, argv, "--once");
 
     std::cout << "\n  Agent-Pocket Connector v" << AGENT_POCKET_VERSION
               << " (C++ · im_net_sdk " << RelayClient::SdkVersion() << ")\n";
@@ -381,9 +413,9 @@ int main(int argc, char** argv) {
       std::cout << "\n  [2/2] 连接手机（已就绪 " << ready
                 << " 款工具可立即使用，其余补齐后自动热生效）\n";
       std::cout << "    配对码  " << pair.Formatted()
-                << "     10 分钟后失效（错 3 次或超时自动换新码）\n";
-      std::cout << "    配对页  pocket.astro/pair（非 TTY / Agent 窗口直接复制上面配对码粘贴）\n";
-      std::cout << "\n  [提示] 尚未配置 ~/.agent-pocket/.env（AGENT_POCKET_APP_ID / CLIENT_SECRET / NAV_URL），当前仅完成本机自检。\n\n";
+                << "     10 分钟后失效（错 3 次或超时自动换新码）\n\n"
+                << RenderPairingQrTerminal(pair, "    ") << "\n";
+      std::cout << "  [提示] 尚未配置 ~/.agent-pocket/.env（AGENT_POCKET_APP_ID / CLIENT_SECRET / NAV_URL），当前仅完成本机自检。\n\n";
       return 0;
     }
 
@@ -478,10 +510,14 @@ int main(int argc, char** argv) {
     std::cout << "  ✓ 已接入 Astro IM 中转通道！本机端点 ID: " << endpoint_uid << "\n";
     if (dispatcher.IsPaired()) {
       std::cout << "  ✓ 已绑定主人账号: " << dispatcher.OwnerUserId() << "（自动恢复监听中）\n";
+      relay.EnsureFriend(dispatcher.OwnerUserId());
     } else {
-      std::cout << "    配对码  " << pair.Formatted()
-                << "     10 分钟后失效（错 3 次或超时自动换新码）\n";
-      std::cout << "    配对页  pocket.astro/pair（手机扫码或粘贴配对码即可认领）\n";
+      std::cout << "    配对码    " << pair.Formatted()
+                << "     10 分钟后失效（错 3 次或超时自动换新码）\n"
+                << "    扫码配对  打开语兜 App 点击「扫码连接」对准下方二维码：\n\n"
+                << RenderPairingQrTerminal(pair, "    ") << "\n"
+                << "    高清卡片  " << (state_dir + "/pair-qr.html")
+                << "（也可运行 `agent-pocket qr --open` 打开）\n" << std::flush;
     }
 
     if (run_once) {
@@ -495,6 +531,7 @@ int main(int argc, char** argv) {
 
     ::signal(SIGINT, OnSignal);
     ::signal(SIGTERM, OnSignal);
+    WriteDaemonPidFile(state_dir);
     std::cout << "  ✓ 后台中转监听运行中（含电脑端新消息监控 · 按 Ctrl+C 退出）...\n" << std::flush;
     std::thread watcher_thread([&]() {
       int ticks = 0;
@@ -514,6 +551,7 @@ int main(int argc, char** argv) {
     inbound_cv.notify_all();
     if (inbound_worker.joinable()) inbound_worker.join();
     relay.Shutdown();
+    RemoveDaemonPidFileIfSelf(state_dir);
     // Return non-zero (EX_TEMPFAIL=75) on update restart so launchd (SuccessfulExit=false)
     // and systemd (Restart=on-failure) automatically relaunch the updated binary.
     return g_restart_requested.load() ? 75 : 0;
@@ -733,7 +771,16 @@ int main(int argc, char** argv) {
       return 1;
     };
 
-    // 1. 3 wrong pairing attempts must rotate the code
+    // 0. QR encoding & pairing artifact files lifecycle
+    auto qr_mat = EncodeQrCode(BuildPairingQrUri(initial_pair));
+    if (qr_mat.size != 25 || !qr_mat.At(0, 0) || qr_mat.At(1, 1) || !qr_mat.At(2, 2)) {
+      return fail("QR Version-2 matrix encoding");
+    }
+    if (!PathExists(tmp_dir + "/pairing.json") || !PathExists(tmp_dir + "/pair-qr.html")) {
+      return fail("pairing QR files generated on startup");
+    }
+
+    // 1. 3 wrong pairing attempts must rotate the code & refresh pairing.json
     for (int i = 0; i < 3; ++i) {
       d.HandleIncoming({"m" + std::to_string(i), "phone_1", "pc_1",
                         "{\"v\":1,\"kind\":\"pair.hello\",\"id\":\"bad_" + std::to_string(i) +
@@ -741,8 +788,13 @@ int main(int argc, char** argv) {
                         "", i + 1, true});
     }
     if (d.ActivePairingCode().one_time_code == orig_code) return fail("3-strike code rotation");
+    PairingCode loaded_rotated;
+    if (!TryLoadActivePairingCode(tmp_dir, &loaded_rotated) ||
+        loaded_rotated.one_time_code != d.ActivePairingCode().one_time_code) {
+      return fail("pairing.json updated on rotation");
+    }
 
-    // 2. Valid pair.hello + pair.confirm locks owner_user_id
+    // 2. Valid pair.hello + pair.confirm locks owner_user_id & cleans up pairing QR files
     std::string valid_code = d.ActivePairingCode().one_time_code;
     if (!d.HandleIncoming({"m10", "phone_owner", "pc_1",
                            "{\"v\":1,\"kind\":\"pair.hello\",\"id\":\"h1\",\"code\":\"" + valid_code + "\"}",
@@ -756,6 +808,9 @@ int main(int argc, char** argv) {
       return fail("pair.confirm");
     }
     if (!d.IsPaired() || d.OwnerUserId() != "phone_owner") return fail("owner lock");
+    if (PathExists(tmp_dir + "/pairing.json") || PathExists(tmp_dir + "/pair-qr.html")) {
+      return fail("pairing QR files removed after pair.confirm");
+    }
 
     // 2b. Self-echoed outgoing messages must be ignored without replying
     size_t sent_before_echo = sent.size();

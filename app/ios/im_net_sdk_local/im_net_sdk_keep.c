@@ -44,6 +44,9 @@ extern int im_sdk_message_decode_custom(const uint8_t*, uint32_t, char**, char**
 extern uint64_t im_sdk_conversation_refresh_conversations(void*, void*, void*, void*);
 extern uint64_t im_sdk_conversation_delete_conversation(void*, const char*, int64_t, void*, void*);
 extern uint64_t im_sdk_conversation_mark_conversation_read(void*, const char*, void*, void*);
+extern uint64_t im_sdk_contact_add_contact(void*, const char*, int32_t, const char*, const char*, int64_t, void*, void*);
+extern uint64_t im_sdk_contact_batch_check_online_status(void*, const char* const*, uint32_t, int64_t, void*, void*);
+extern int im_sdk_contact_listen_presence(void*, void*, void*, void**);
 
 typedef struct ap_custom_event_t {
   uint32_t struct_size;
@@ -92,9 +95,16 @@ typedef struct ap_connection_snapshot_t {
   char user_id[32];
 } ap_connection_snapshot_t;
 
+typedef struct ap_contact_presence_t {
+  uint32_t struct_size;
+  const char* user_id;
+  int is_online;
+} ap_contact_presence_t;
+
 typedef void (*ap_dart_custom_cb_t)(ap_custom_event_t* heap_ev, void* user_data);
 typedef void (*ap_dart_conv_row_cb_t)(ap_conv_state_t* heap_row, void* user_data);
 typedef void (*ap_dart_conn_watch_cb_t)(ap_connection_snapshot_t* heap_snap, void* user_data);
+typedef void (*ap_dart_presence_cb_t)(ap_contact_presence_t* heap_ev, void* user_data);
 typedef void (*ap_dart_op_cb_t)(uint64_t req_id, int32_t code, const char* msg,
                                 const uint8_t* payload, uint32_t payload_len, void* user_data);
 typedef void (*ap_dart_session_cb_t)(uint64_t op_id, int32_t code, const char* msg,
@@ -131,8 +141,10 @@ static int g_callbacks_enabled = 0;
 static void* g_active_client = NULL;
 static void* g_custom_listen = NULL;
 static void* g_conn_watch_listen = NULL;
+static void* g_presence_listen = NULL;
 static ap_dart_custom_cb_t g_dart_custom_cb = NULL;
 static ap_dart_conn_watch_cb_t g_dart_conn_watch_cb = NULL;
+static ap_dart_presence_cb_t g_dart_presence_cb = NULL;
 static ap_cb_slot_t g_cb_slots[AP_MAX_CB_SLOTS];
 static ap_conv_slot_t g_conv_slots[AP_MAX_CONV_SLOTS];
 
@@ -167,6 +179,7 @@ void agent_pocket_release_client(void* target_client) {
   void* old_client = NULL;
   void* old_custom = NULL;
   void* old_watch = NULL;
+  void* old_presence = NULL;
 
   pthread_mutex_lock(&g_ap_mu);
   if (!g_active_client || (target_client && target_client != g_active_client)) {
@@ -177,6 +190,7 @@ void agent_pocket_release_client(void* target_client) {
   g_client_gen++;
   g_dart_custom_cb = NULL;
   g_dart_conn_watch_cb = NULL;
+  g_dart_presence_cb = NULL;
   for (int i = 0; i < AP_MAX_CB_SLOTS; ++i) {
     g_cb_slots[i].token = 0;
     g_cb_slots[i].dart_cb = NULL;
@@ -189,11 +203,14 @@ void agent_pocket_release_client(void* target_client) {
   old_client = g_active_client;
   old_custom = g_custom_listen;
   old_watch = g_conn_watch_listen;
+  old_presence = g_presence_listen;
   g_active_client = NULL;
   g_custom_listen = NULL;
   g_conn_watch_listen = NULL;
+  g_presence_listen = NULL;
   pthread_mutex_unlock(&g_ap_mu);
 
+  if (old_presence) im_sdk_client_unlisten(old_client, old_presence);
   if (old_watch) im_sdk_client_unlisten(old_client, old_watch);
   if (old_custom) im_sdk_client_unlisten(old_client, old_custom);
   im_sdk_client_shutdown(old_client);
@@ -505,6 +522,47 @@ void agent_pocket_free_conn_snapshot(ap_connection_snapshot_t* heap_snap) {
   free(heap_snap);
 }
 
+static void ap_presence_trampoline(const ap_contact_presence_t* stack_ev, void* user_data) {
+  if (!stack_ev) return;
+  uint32_t ev_gen = (uint32_t)(uintptr_t)user_data;
+  pthread_mutex_lock(&g_ap_mu);
+  int delivered = 0;
+  if (g_callbacks_enabled && ev_gen == g_client_gen && g_dart_presence_cb) {
+    ap_contact_presence_t* heap_ev = (ap_contact_presence_t*)malloc(sizeof(ap_contact_presence_t));
+    if (heap_ev) {
+      memcpy(heap_ev, stack_ev, sizeof(ap_contact_presence_t));
+      g_dart_presence_cb(heap_ev, NULL);
+      delivered = 1;
+    }
+  }
+  pthread_mutex_unlock(&g_ap_mu);
+  if (!delivered && stack_ev->user_id) {
+    im_sdk_client_free_callback_buffer(stack_ev->user_id);
+  }
+}
+
+int agent_pocket_listen_presence(void* client, ap_dart_presence_cb_t dart_cb, void** out) {
+  pthread_mutex_lock(&g_ap_mu);
+  uint32_t gen = g_client_gen;
+  g_dart_presence_cb = dart_cb;
+  pthread_mutex_unlock(&g_ap_mu);
+
+  void* handle = NULL;
+  int rc = im_sdk_contact_listen_presence(
+      client, (void*)&ap_presence_trampoline, (void*)(uintptr_t)gen, &handle);
+  if (rc == 0) {
+    pthread_mutex_lock(&g_ap_mu);
+    if (gen == g_client_gen) g_presence_listen = handle;
+    pthread_mutex_unlock(&g_ap_mu);
+    if (out) *out = handle;
+  }
+  return rc;
+}
+
+void agent_pocket_free_presence_event(ap_contact_presence_t* heap_ev) {
+  free(heap_ev);
+}
+
 __attribute__((used)) void* agent_pocket_keep_im_sdk_symbols(void) {
   static void* const syms[] = {
       (void*)&im_sdk_client_version,
@@ -547,6 +605,9 @@ __attribute__((used)) void* agent_pocket_keep_im_sdk_symbols(void) {
       (void*)&im_sdk_conversation_refresh_conversations,
       (void*)&im_sdk_conversation_delete_conversation,
       (void*)&im_sdk_conversation_mark_conversation_read,
+      (void*)&im_sdk_contact_add_contact,
+      (void*)&im_sdk_contact_batch_check_online_status,
+      (void*)&im_sdk_contact_listen_presence,
       (void*)&agent_pocket_create_client,
       (void*)&agent_pocket_release_client,
       (void*)&agent_pocket_cancel_id,
@@ -563,6 +624,8 @@ __attribute__((used)) void* agent_pocket_keep_im_sdk_symbols(void) {
       (void*)&agent_pocket_free_conv_state,
       (void*)&agent_pocket_watch_connection,
       (void*)&agent_pocket_free_conn_snapshot,
+      (void*)&agent_pocket_listen_presence,
+      (void*)&agent_pocket_free_presence_event,
   };
   return (void*)syms;
 }

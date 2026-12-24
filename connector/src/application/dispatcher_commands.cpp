@@ -118,15 +118,18 @@ bool ConnectorDispatcher::HandleSessionCommand(const std::string& kind,
     auto msgs = ReadToolSession(tool, sid, 30);
     PendingInteraction pending_a;
     PendingInteraction pending_q;
+    bool running = false;
     if (!sid.empty()) {
       pending_a = DetectPendingToolApproval(tool, sid);
       pending_q = DetectPendingToolQuestion(tool, sid);
+      running = !pending_a.found && !pending_q.found && IsToolSessionRunning(tool, sid);
     }
     std::ostringstream os;
     os << "{\"session_id\":\"" << JsonEscape(client_sid)
        << "\",\"tool\":\"" << JsonEscape(tool)
        << "\",\"runtime_session_id\":\"" << JsonEscape(sid)
-       << "\",\"has_pending_approval\":" << (pending_a.found ? "true" : "false")
+       << "\",\"running\":" << (running ? "true" : "false")
+       << ",\"has_pending_approval\":" << (pending_a.found ? "true" : "false")
        << ",\"has_pending_question\":" << (pending_q.found ? "true" : "false")
        << ",\"messages\":[";
     for (size_t i = 0; i < msgs.size(); ++i) {
@@ -139,6 +142,7 @@ bool ConnectorDispatcher::HandleSessionCommand(const std::string& kind,
 
     if (!sid.empty()) {
       if (pending_a.found) {
+        RememberPendingApproval(tool, sid, client_sid, pending_a.data_json);
         SendReply(owner_user_id_, "approval.request",
                   "{\"session_id\":\"" + JsonEscape(client_sid) +
                       "\",\"tool\":\"" + JsonEscape(tool) +
@@ -147,9 +151,23 @@ bool ConnectorDispatcher::HandleSessionCommand(const std::string& kind,
                       (pending_a.can_reply_remotely ? "true" : "false") +
                       ",\"data\":" + pending_a.data_json + "}",
                   true, true);
+      } else {
+        std::string prev_csid, prev_a;
+        if (ConsumeClearedApproval(tool, sid, &prev_csid, &prev_a)) {
+          std::string apr_id = ExtractJsonStringField(prev_a, "approval_id");
+          SendReply(owner_user_id_, "approval.resolved",
+                    "{\"session_id\":\"" + JsonEscape(client_sid.empty() ? prev_csid : client_sid) +
+                        "\",\"tool\":\"" + JsonEscape(tool) +
+                        "\",\"runtime_session_id\":\"" + JsonEscape(sid) +
+                        "\",\"approval_id\":\"" + JsonEscape(apr_id) +
+                        "\",\"decision\":\"handled_on_desktop\",\"running\":" +
+                        (running ? "true" : "false") + "}",
+                    true, false);
+        }
       }
 
       if (pending_q.found) {
+        RememberPendingQuestion(tool, sid, client_sid, pending_q.data_json);
         SendReply(owner_user_id_, "question.request",
                   "{\"session_id\":\"" + JsonEscape(client_sid) +
                       "\",\"tool\":\"" + JsonEscape(tool) +
@@ -158,6 +176,17 @@ bool ConnectorDispatcher::HandleSessionCommand(const std::string& kind,
                       (pending_q.can_reply_remotely ? "true" : "false") +
                       ",\"data\":" + pending_q.data_json + "}",
                   true, true);
+      } else {
+        std::string prev_csid, prev_q;
+        if (ConsumeClearedQuestion(tool, sid, &prev_csid, &prev_q)) {
+          SendReply(owner_user_id_, "question.resolved",
+                    "{\"session_id\":\"" + JsonEscape(client_sid.empty() ? prev_csid : client_sid) +
+                        "\",\"tool\":\"" + JsonEscape(tool) +
+                        "\",\"runtime_session_id\":\"" + JsonEscape(sid) +
+                        "\",\"resolved_by\":\"desktop\",\"running\":" +
+                        (running ? "true" : "false") + "}",
+                    true, false);
+        }
       }
     }
     return true;
@@ -196,6 +225,9 @@ bool ConnectorDispatcher::HandleSessionCommand(const std::string& kind,
     if (tool.empty()) tool = "antigravity";
 
     auto res = SubmitToolApprovalDecision(tool, sid, approval_id, decision, reason);
+    if (res.ok) {
+      ConsumeClearedApproval(tool, sid, nullptr, nullptr);
+    }
     SendReply(owner_user_id_, "approval.ack",
               "{\"session_id\":\"" + JsonEscape(client_sid) +
                   "\",\"tool\":\"" + JsonEscape(tool) +

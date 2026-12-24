@@ -135,6 +135,9 @@ std::string BuildGitDiffJson(const std::string& cwd);
 // Returns true if an Antigravity conversation is currently in RUN_STATE_RUNNING.
 bool IsAntigravityConversationRunning(const std::string& session_id);
 
+// Returns true if a session for tool_id is currently actively running.
+bool IsToolSessionRunning(const std::string& tool_id, const std::string& session_id);
+
 // Returns true if the desktop application process for tool_id is currently running.
 bool IsDesktopAppRunning(const std::string& tool_id);
 

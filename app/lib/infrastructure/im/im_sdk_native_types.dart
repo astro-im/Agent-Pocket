@@ -150,6 +150,19 @@ typedef _ConnWatchCbNative = Void Function(
   Pointer<Void> userData,
 );
 
+final class ImSdkContactPresenceEvent extends Struct {
+  @Uint32()
+  external int structSize;
+  external Pointer<Utf8> userId;
+  @Int32()
+  external int isOnline;
+}
+
+typedef _PresenceCbNative = Void Function(
+  Pointer<ImSdkContactPresenceEvent> ev,
+  Pointer<Void> userData,
+);
+
 typedef _EnsureConnCbNative = Void Function(
   Uint64 opId,
   Int32 outcome,

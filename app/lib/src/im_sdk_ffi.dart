@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
@@ -14,6 +15,7 @@ part '../infrastructure/im/im_sdk_native_types.dart';
 part '../infrastructure/im/im_sdk_bindings.dart';
 part '../infrastructure/im/im_sdk_auth_ops.dart';
 part '../infrastructure/im/im_sdk_messaging_ops.dart';
+part '../infrastructure/im/im_sdk_presence_ops.dart';
 
 abstract class _ImSdkBase {
   final _ImSdkBindings _b = _ImSdkBindings();
@@ -90,18 +92,23 @@ abstract class _ImSdkBase {
 }
 
 class ImSdkFfi extends _ImSdkBase
-    with _ImSdkAuthOps, _ImSdkMessagingOps
+    with _ImSdkAuthOps, _ImSdkMessagingOps, _ImSdkPresenceOps
     implements ImRelaySdk {
   NativeCallable<_CustomMsgCbNative>? _customCallable;
   NativeCallable<_ConnWatchCbNative>? _connWatchCallable;
+  NativeCallable<_PresenceCbNative>? _presenceCallable;
   final _customController = StreamController<CustomMessageEvent>.broadcast();
   final _connController = StreamController<ConnectionSnapshot>.broadcast();
+  final _presenceController = StreamController<ContactPresenceEvent>.broadcast();
 
   @override
   Stream<CustomMessageEvent> get customMessages => _customController.stream;
 
   @override
   Stream<ConnectionSnapshot> get connectionSnapshots => _connController.stream;
+
+  @override
+  Stream<ContactPresenceEvent> get presenceEvents => _presenceController.stream;
 
   @override
   String sdkVersion() {
@@ -239,6 +246,28 @@ class ImSdkFfi extends _ImSdkBase
     } finally {
       calloc.free(outListen);
     }
+
+    _presenceCallable?.close();
+    _presenceCallable = NativeCallable<_PresenceCbNative>.listener(
+      (Pointer<ImSdkContactPresenceEvent> evPtr, Pointer<Void> _) {
+        if (evPtr == nullptr) return;
+        try {
+          final uid = _takeStr(evPtr.ref.userId);
+          final online = evPtr.ref.isOnline != 0;
+          if (uid.isNotEmpty && !_presenceController.isClosed) {
+            _presenceController.add(ContactPresenceEvent(userId: uid, isOnline: online));
+          }
+        } finally {
+          _b.freePresenceEvent(evPtr);
+        }
+      },
+    );
+    final outPresence = calloc<Pointer<Void>>();
+    try {
+      _b.listenPresence(_client, _presenceCallable!.nativeFunction, outPresence);
+    } finally {
+      calloc.free(outPresence);
+    }
   }
 
   @override
@@ -354,7 +383,10 @@ class ImSdkFfi extends _ImSdkBase
     _connWatchCallable = null;
     _customCallable?.close();
     _customCallable = null;
+    _presenceCallable?.close();
+    _presenceCallable = null;
     _connController.close();
     _customController.close();
+    _presenceController.close();
   }
 }

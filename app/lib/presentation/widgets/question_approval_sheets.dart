@@ -68,16 +68,24 @@ class _QuestionBubbleCardState extends State<_QuestionBubbleCard> {
                 children: [
                   Row(
                     children: [
-                      Icon(Icons.help_outline_rounded, size: 16, color: p.warning),
+                      Icon(
+                        unanswered ? Icons.help_outline_rounded : Icons.check_circle_rounded,
+                        size: 16,
+                        color: unanswered ? p.warning : p.success,
+                      ),
                       const SizedBox(width: 6),
                       Text(
-                        readOnlyDesktopPrompt
-                            ? '等待电脑端窗口选择'
-                            : (isMulti ? '等待你的选择（可多选）' : '等待你的选择'),
+                        unanswered
+                            ? (readOnlyDesktopPrompt
+                                ? '等待电脑端窗口选择'
+                                : (isMulti ? '等待你的选择（可多选）' : '等待你的选择'))
+                            : ((m.selectedOption == '已在电脑端处理' || readOnlyDesktopPrompt)
+                                ? '已在电脑端处理'
+                                : '已提交选择'),
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
-                          color: p.warning,
+                          color: unanswered ? p.warning : p.success,
                         ),
                       ),
                     ],
@@ -245,7 +253,9 @@ class _QuestionBubbleCardState extends State<_QuestionBubbleCard> {
                       ),
                     ),
                   ],
-                  if (!unanswered && m.selectedOption != null) ...[
+                  if (!unanswered &&
+                      m.selectedOption != null &&
+                      m.selectedOption != '已在电脑端处理') ...[
                     Builder(builder: (_) {
                       final extraParts = m.selectedOptions.isNotEmpty
                           ? m.selectedOptions
@@ -258,7 +268,7 @@ class _QuestionBubbleCardState extends State<_QuestionBubbleCard> {
                       return Padding(
                         padding: const EdgeInsets.only(top: 4),
                         child: Text(
-                          '你的回复：${extraParts.join('；')}',
+                          '已选回复：${extraParts.join('；')}',
                           style: TextStyle(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w500,
@@ -268,7 +278,7 @@ class _QuestionBubbleCardState extends State<_QuestionBubbleCard> {
                       );
                     }),
                   ],
-                  if (readOnlyDesktopPrompt)
+                  if (unanswered && readOnlyDesktopPrompt)
                     Padding(
                       padding: const EdgeInsets.only(top: 4),
                       child: Text(
@@ -347,11 +357,22 @@ class _ApprovalDecisionSheet extends StatefulWidget {
 class _ApprovalDecisionSheetState extends State<_ApprovalDecisionSheet> {
   bool _showDetail = false;
   bool _highRiskConfirmed = false;
+  bool _submittingLocal = false;
   Timer? _countdownTimer;
+
+  void _onControllerChanged() {
+    if (!mounted || _submittingLocal) return;
+    if (widget.entry.approvalDecision != null) {
+      Navigator.of(context).maybePop();
+    } else {
+      setState(() {});
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    widget.ctrl.addListener(_onControllerChanged);
     if (widget.entry.approvalExpiresAtMs > 0) {
       _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
         if (mounted) setState(() {});
@@ -361,6 +382,7 @@ class _ApprovalDecisionSheetState extends State<_ApprovalDecisionSheet> {
 
   @override
   void dispose() {
+    widget.ctrl.removeListener(_onControllerChanged);
     _countdownTimer?.cancel();
     super.dispose();
   }
@@ -377,6 +399,7 @@ class _ApprovalDecisionSheetState extends State<_ApprovalDecisionSheet> {
   }
 
   Future<void> _decide(String decision) async {
+    _submittingLocal = true;
     await widget.ctrl.submitApprovalDecision(widget.entry, decision);
     if (mounted) Navigator.of(context).pop();
   }

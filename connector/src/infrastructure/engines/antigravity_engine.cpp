@@ -427,16 +427,32 @@ std::vector<SessionMessage> AntigravityEngine::ReadSession(const std::string& se
   if (!PathExists(path)) path = FindSessionFileByPrefix(brain_root, session_id, "transcript.jsonl");
   std::ifstream in(path);
   std::string line;
+  bool awaiting_ask_answer = false;
   while (std::getline(in, line)) {
     if (line.find("\"type\":\"USER_INPUT\"") != std::string::npos) {
+      awaiting_ask_answer = false;
       push_trimmed("user", ExtractTagInner(ExtractJsonStringField(line, "content"), "USER_REQUEST"));
     } else if (line.find("\"type\":\"SYSTEM_MESSAGE\"") != std::string::npos) {
       std::string inner = ExtractTagInner(ExtractJsonStringField(line, "content"), "SYSTEM_MESSAGE");
       const std::string marker = "用户在手机端继续追问（请直接在当前会话回复并执行）：";
       size_t pos = inner.find(marker);
-      if (pos != std::string::npos) push_trimmed("user", inner.substr(pos + marker.size()));
+      if (pos != std::string::npos) {
+        awaiting_ask_answer = false;
+        push_trimmed("user", inner.substr(pos + marker.size()));
+      }
     } else if (line.find("\"type\":\"PLANNER_RESPONSE\"") != std::string::npos) {
+      awaiting_ask_answer = (line.find("\"name\":\"ask_question\"") != std::string::npos ||
+                             line.find("\"name\": \"ask_question\"") != std::string::npos);
       push_trimmed("assistant", ExtractJsonStringField(line, "content"));
+    } else if (awaiting_ask_answer && line.find("\"type\":\"GENERIC\"") != std::string::npos) {
+      std::string content = ExtractJsonStringField(line, "content");
+      size_t a1_pos = content.find("\nA1:");
+      if (a1_pos == std::string::npos && content.rfind("A1:", 0) == 0) a1_pos = 0;
+      if (a1_pos != std::string::npos) {
+        std::string ans = Trim(a1_pos == 0 ? content : content.substr(a1_pos + 1));
+        if (!ans.empty()) push_trimmed("user", ans);
+        awaiting_ask_answer = false;
+      }
     }
   }
   if (static_cast<int>(msgs.size()) > max_messages) {
@@ -691,20 +707,46 @@ PendingInteraction AntigravityEngine::DetectPendingQuestion(const std::string& s
   std::string tr_path = HomeDir() + "/.gemini/antigravity/brain/" + session_id +
                         "/.system_generated/logs/transcript.jsonl";
   if (!PathExists(tr_path)) return out;
+  // A native Antigravity ask_question prompt keeps the conversation in RUN_STATE_RUNNING while
+  // waiting for user input. If ConversationService is reachable and reports idle, any trailing
+  // ask_question in the transcript was already cancelled or terminated on desktop.
+  auto ep = ResolveEndpoint();
+  if (!ep.ls_addr.empty() && !ep.csrf.empty()) {
+    auto st = RunCommand(
+        RpcCurl(ep, "GetConversation",
+                "{\"conversationId\":\"" + JsonEscape(session_id) + "\"}", 2),
+        "", 3000);
+    if (st.exit_code == 0 && st.stdout_text.find("\"runState\"") != std::string::npos &&
+        st.stdout_text.find("RUN_STATE_RUNNING") == std::string::npos) {
+      return out;
+    }
+  }
   const char* py_q = R"PY(
-import json, sys
+import json, re, sys
 lines = [l.strip() for l in open(sys.argv[1], encoding="utf-8", errors="ignore") if l.strip()]
 tail_records = []
-for raw in reversed(lines[-20:]):
+for raw in reversed(lines[-24:]):
     try: d = json.loads(raw)
     except Exception: continue
     t = d.get("type") or ""
     if t == "USER_INPUT": break
     if t == "PLANNER_RESPONSE":
-        for tc in d.get("tool_calls") or []:
+        tcs = d.get("tool_calls") or []
+        for tc in tcs:
             if tc.get("name") == "ask_question":
-                answered = any(
-                    (r.get("type") == "GENERIC" and "User answered" in str(r.get("content") or ""))
+                done_generics = [
+                    r for r in tail_records
+                    if r.get("type") == "GENERIC" and r.get("status") == "DONE"
+                ]
+                answered = (len(done_generics) >= max(1, len(tcs))) or any(
+                    (
+                        r.get("type") == "GENERIC"
+                        and (
+                            bool(re.search(r"(^|\n)A\d+:\s", str(r.get("content") or "")))
+                            or "User answered" in str(r.get("content") or "")
+                            or "用户在手机端" in str(r.get("content") or "")
+                        )
+                    )
                     or (r.get("type") == "SYSTEM_MESSAGE" and "用户在手机端" in str(r.get("content") or ""))
                     for r in tail_records
                 )

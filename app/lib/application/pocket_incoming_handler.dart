@@ -63,21 +63,33 @@ extension PocketIncomingHandlerExtension on PocketController {
         : <String, dynamic>{};
 
     if (kind == 'pair.meta' && ev.senderUserId == _pendingPairUid) {
-      pairedHostName = (payload['host'] ?? ev.senderUserId).toString();
-      pairMessage = '校验通过（$pairedHostName），正在确认绑定…';
+      final pendingHost = (payload['host'] ?? ev.senderUserId).toString();
+      pairMessage = '校验通过（$pendingHost），正在确认绑定…';
       statusBanner = pairMessage;
       _armPairTimeout(_pendingPairUid!, seconds: 12);
       _emitChange();
-      await _sdk.sendCustom(
-        toUid: _pendingPairUid!,
-        envelope: {
-          'v': 1,
-          'kind': 'pair.confirm',
-          'id': 'confirm_${DateTime.now().millisecondsSinceEpoch}',
-          'code': _pendingPairCode ?? '',
-          'owner_pub': 'ed25519_flutter_sim',
-        },
-      );
+      try {
+        await _sdk.sendCustom(
+          toUid: _pendingPairUid!,
+          envelope: {
+            'v': 1,
+            'kind': 'pair.confirm',
+            'id': 'confirm_${DateTime.now().millisecondsSinceEpoch}',
+            'code': _pendingPairCode ?? '',
+            'owner_pub': 'ed25519_flutter_sim',
+          },
+        );
+      } catch (e) {
+        _pairTimer?.cancel();
+        _pairTimer = null;
+        _pendingPairUid = null;
+        _pendingPairCode = null;
+        busy = false;
+        pairState = PairState.failed;
+        pairMessage = '配对确认发送失败: $e';
+        statusBanner = pairMessage;
+        _emitChange();
+      }
       return;
     }
 
@@ -88,11 +100,13 @@ extension PocketIncomingHandlerExtension on PocketController {
       _pendingPairCode = null;
       pairState = PairState.idle;
       pairMessage = '';
+      _probingConversations.remove(ev.senderUserId);
       final host = (payload['host'] ?? ev.senderUserId).toString();
       final existing = machines.where((m) => m.nodeUid == ev.senderUserId);
       if (existing.isNotEmpty) {
         existing.first.hostName = host;
         existing.first.online = true;
+        existing.first.unauthorized = false;
         if (ev.conversationId.isNotEmpty) {
           existing.first.conversationId = ev.conversationId;
         }
@@ -105,10 +119,13 @@ extension PocketIncomingHandlerExtension on PocketController {
         ));
       }
       _applyMachineMeta(ev.senderUserId, payload);
+      unawaited(_sdk.addFriend(ev.senderUserId));
       pairedNodeUid = ev.senderUserId;
       pairedHostName = host;
-      _parseTools(payload['tools']);
-      _parseProjects(payload['projects']);
+      lastPairedHostName = host;
+      pairSuccessSeq++;
+      _parseTools(payload['tools'], machineUid: ev.senderUserId);
+      _parseProjects(payload['projects'], machineUid: ev.senderUserId);
       _mergeRemoteSessions(payload['sessions'], ev.senderUserId, host, true);
       await _saveMachinesToPrefs();
       busy = false;
@@ -121,21 +138,51 @@ extension PocketIncomingHandlerExtension on PocketController {
       return;
     }
 
-    if (kind == 'node.sync' && _isPairedMachineUid(ev.senderUserId)) {
+    if (kind == 'node.sync' &&
+        (_isPairedMachineUid(ev.senderUserId) ||
+            _probingConversations.containsKey(ev.senderUserId))) {
+      final probedConvId = _probingConversations.remove(ev.senderUserId);
       final host = (payload['host'] ?? pairedHostName ?? ev.senderUserId).toString();
+      var newlyDiscovered = false;
+      if (!_isPairedMachineUid(ev.senderUserId)) {
+        machines.add(PairedMachine(
+          nodeUid: ev.senderUserId,
+          hostName: host,
+          conversationId: ev.conversationId.isNotEmpty
+              ? ev.conversationId
+              : (probedConvId ?? ''),
+          online: true,
+        ));
+        newlyDiscovered = true;
+        if (pairedNodeUid == null || pairedNodeUid!.isEmpty) {
+          pairedNodeUid = ev.senderUserId;
+          pairedHostName = host;
+        }
+        unawaited(_sdk.addFriend(ev.senderUserId));
+      }
+      for (final m in machines) {
+        if (m.nodeUid == ev.senderUserId && m.unauthorized) {
+          m.unauthorized = false;
+        }
+      }
       _applyMachineMeta(ev.senderUserId, payload);
+      _parseTools(payload['tools'], machineUid: ev.senderUserId);
+      _parseProjects(payload['projects'], machineUid: ev.senderUserId);
       if (ev.senderUserId == pairedNodeUid) {
         pairedHostName = host;
-        _parseTools(payload['tools']);
-        _parseProjects(payload['projects']);
       }
       _mergeRemoteSessions(payload['sessions'], ev.senderUserId, host, true);
       unawaited(_saveMachinesToPrefs());
+      if (newlyDiscovered) {
+        unawaited(refreshMachinePresence(ensureFriends: true));
+      }
       _scheduleSaveWorkspaceCache();
-      syncing = false;
-      _syncTimeoutTimer?.cancel();
-      lastSyncLabel = '刚同步';
-      statusBanner = '已在线 · $host';
+      if (selectedMachineFilter == 'all' || ev.senderUserId == pairedNodeUid) {
+        syncing = false;
+        _syncTimeoutTimer?.cancel();
+        lastSyncLabel = '刚同步';
+        statusBanner = '已在线 · $host';
+      }
       _emitChange();
       return;
     }
@@ -194,6 +241,9 @@ extension PocketIncomingHandlerExtension on PocketController {
               ..addAll(parsed)
               ..addAll(preservedPending);
             target.needsAttention = preservedPending.isNotEmpty;
+            if (payload.containsKey('running') && preservedPending.isEmpty) {
+              target.running = payload['running'] == true;
+            }
             _scheduleSaveWorkspaceCache();
           }
         }
@@ -225,6 +275,7 @@ extension PocketIncomingHandlerExtension on PocketController {
       final sid = (payload['runtime_session_id'] ?? '').toString();
       if (target != null && md.isNotEmpty) {
         if (sid.isNotEmpty) target.runtimeSessionId = sid;
+        _markPendingApprovalsResolved(target);
         ChatEntry? streamingEntry;
         for (int i = target.messages.length - 1; i >= 0; --i) {
           if (target.messages[i].streaming) {
@@ -254,6 +305,7 @@ extension PocketIncomingHandlerExtension on PocketController {
       if (target != null) {
         if (sid.isNotEmpty) target.runtimeSessionId = sid;
         target.running = false;
+        _markPendingApprovalsResolved(target);
         ChatEntry? streamingEntry;
         for (int i = target.messages.length - 1; i >= 0; --i) {
           if (target.messages[i].streaming) {
@@ -316,7 +368,9 @@ extension PocketIncomingHandlerExtension on PocketController {
           );
           sessions.insert(0, target);
         }
-        target.running = false;
+        _markPendingApprovalsResolved(target);
+        _markPendingQuestionsResolved(target);
+        target.running = payload['running'] == true;
         if (md.isNotEmpty && target.messages.isNotEmpty) {
           ChatEntry? lastAssistant;
           for (int i = target.messages.length - 1; i >= 0; --i) {
@@ -332,175 +386,14 @@ extension PocketIncomingHandlerExtension on PocketController {
         _notifyNewReply(target, md.isEmpty ? '电脑端会话有新进展' : md);
         _scheduleSaveWorkspaceCache();
         _emitChange();
-        if (activeSession == target && !target.running) {
+        if (activeSession == target && !target.messages.any((m) => m.streaming)) {
           unawaited(_requestSessionHistory(target, showLoading: false));
         }
       }
       return;
     }
 
-    if (kind == 'approval.request' && _isPairedMachineUid(ev.senderUserId)) {
-      var target = _findSessionExact(payload, senderUid: ev.senderUserId) ??
-          _findSession(payload, senderUid: ev.senderUserId);
-      if (target == null) {
-        final tool = (payload['tool'] ?? 'antigravity').toString();
-        final rsid = (payload['runtime_session_id'] ?? '').toString();
-        if (rsid.isNotEmpty) {
-          target = PocketSession(
-            localId: 'r_${tool}_$rsid',
-            runtimeSessionId: rsid,
-            machineUid: ev.senderUserId,
-            machineName: _machineNameForUid(ev.senderUserId),
-            toolId: tool,
-            projectName: (payload['project_name'] ?? tool).toString(),
-            cwd: (payload['project_path'] ?? '').toString(),
-            title: (payload['title'] ?? rsid).toString(),
-            updatedAt: '刚刚',
-          );
-          sessions.insert(0, target);
-        }
-      }
-      final canReply = payload['can_reply_remotely'] != false;
-      final dataObj = payload['data'];
-      if (target != null && dataObj is Map<String, dynamic>) {
-        final approvalId = (dataObj['approval_id'] ?? '').toString().trim();
-        if (approvalId.isNotEmpty) {
-          target.running = false;
-          target.loadingHistory = false;
-          target.needsAttention = true;
-          final dup = target.messages.any(
-            (m) => m.kind == MessageKind.approval && m.approvalId == approvalId,
-          );
-          if (!dup) {
-            final actionTitle =
-                (dataObj['action_title'] ?? '敏感操作授权').toString().trim();
-            final command = (dataObj['command'] ?? '').toString().trim();
-            final risk = (dataObj['risk'] ?? 'medium').toString().toLowerCase();
-            final entry = ChatEntry(
-              kind: MessageKind.approval,
-              text: actionTitle,
-              canReplyRemotely: canReply,
-              approvalId: approvalId,
-              approvalActionType: (dataObj['action_type'] ?? 'tool_call').toString(),
-              approvalActionTitle: actionTitle,
-              approvalCommand: command,
-              approvalCwd: (dataObj['cwd'] ?? target.cwd).toString(),
-              approvalRisk: risk,
-              approvalReason: (dataObj['reason'] ?? '').toString(),
-              approvalImpact: (dataObj['impact'] ?? '').toString(),
-              approvalDetail: (dataObj['detail'] ?? '').toString(),
-              approvalExpiresAtMs: (dataObj['expires_at_ms'] as num?)?.toInt() ?? 0,
-            );
-            target.messages.add(entry);
-            _notifyNewReply(
-              target,
-              command.isNotEmpty ? '$actionTitle：$command' : actionTitle,
-              isApproval: true,
-            );
-          }
-          _scheduleSaveWorkspaceCache(immediate: true);
-          _emitChange();
-        }
-      }
-      return;
-    }
-
-    if (kind == 'approval.ack' && _isPairedMachineUid(ev.senderUserId)) {
-      final target = _findSessionExact(payload, senderUid: ev.senderUserId) ??
-          _findSession(payload, senderUid: ev.senderUserId);
-      final approvalId = (payload['approval_id'] ?? '').toString();
-      final decision = (payload['decision'] ?? '').toString();
-      if (target != null && approvalId.isNotEmpty) {
-        for (final m in target.messages) {
-          if (m.kind == MessageKind.approval && m.approvalId == approvalId) {
-            m.approvalDecision ??= decision;
-          }
-        }
-        _scheduleSaveWorkspaceCache(immediate: true);
-        _emitChange();
-      }
-      return;
-    }
-
-    if (kind == 'question.request' && _isPairedMachineUid(ev.senderUserId)) {
-      var target = _findSessionExact(payload, senderUid: ev.senderUserId) ??
-          _findSession(payload, senderUid: ev.senderUserId);
-      if (target == null) {
-        final tool = (payload['tool'] ?? 'antigravity').toString();
-        final rsid = (payload['runtime_session_id'] ?? '').toString();
-        if (rsid.isNotEmpty) {
-          target = PocketSession(
-            localId: 'r_${tool}_$rsid',
-            runtimeSessionId: rsid,
-            machineUid: ev.senderUserId,
-            machineName: _machineNameForUid(ev.senderUserId),
-            toolId: tool,
-            projectName: (payload['project_name'] ?? tool).toString(),
-            cwd: (payload['project_path'] ?? '').toString(),
-            title: (payload['title'] ?? rsid).toString(),
-            updatedAt: '刚刚',
-          );
-          sessions.insert(0, target);
-        }
-      }
-      final canReply = payload['can_reply_remotely'] != false;
-      final dataObj = payload['data'];
-      if (target != null && dataObj is Map<String, dynamic>) {
-        target.running = false;
-        target.loadingHistory = false;
-        target.needsAttention = true;
-        final qs = dataObj['questions'];
-        if (qs is List && qs.isNotEmpty) {
-          String firstQ = '';
-          bool addedAny = false;
-          for (final item in qs) {
-            if (item is Map<String, dynamic>) {
-              final qText =
-                  (item['question'] ?? item['title'] ?? item['header'] ?? '请选择一项').toString();
-              if (firstQ.isEmpty) firstQ = qText;
-              final opts = <String>[];
-              if (item['options'] is List) {
-                for (final o in (item['options'] as List)) {
-                  if (o is Map) {
-                    final label = (o['label'] ?? o['title'] ?? o['value'] ?? '').toString().trim();
-                    final desc = (o['description'] ?? '').toString().trim();
-                    if (label.isNotEmpty) {
-                      opts.add(desc.isNotEmpty ? '$label — $desc' : label);
-                    }
-                  } else {
-                    final s = o.toString().trim();
-                    if (s.isNotEmpty) opts.add(s);
-                  }
-                }
-              }
-              final isMulti = item['is_multi_select'] == true || item['multi_select'] == true;
-              final allowCustom = item['allow_custom'] != false;
-              final dup = target.messages.any(
-                (m) =>
-                    m.kind == MessageKind.question &&
-                    m.selectedOption == null &&
-                    m.text == qText,
-              );
-              if (!dup) {
-                addedAny = true;
-                target.messages.add(ChatEntry(
-                  kind: MessageKind.question,
-                  text: qText,
-                  options: opts,
-                  canReplyRemotely: canReply,
-                  isMultiSelect: isMulti,
-                  allowCustom: allowCustom,
-                ));
-              }
-            }
-          }
-          if (addedAny) {
-            _notifyNewReply(target, firstQ, isQuestion: true);
-          }
-          _scheduleSaveWorkspaceCache(immediate: true);
-          _emitChange();
-        }
-      }
+    if (_handleInteractionIncoming(kind, payload, ev)) {
       return;
     }
 
@@ -685,24 +578,47 @@ extension PocketIncomingHandlerExtension on PocketController {
         _pendingPairUid = null;
         _pendingPairCode = null;
         pairState = PairState.failed;
+        if (!_isPairedMachineUid(ev.senderUserId)) {
+          _probingConversations.remove(ev.senderUserId);
+          if (ev.conversationId.isNotEmpty) {
+            unawaited(_sdk.deleteConversation(ev.conversationId).catchError((_) {}));
+          }
+        }
         if (code == 'PAIR_CODE_INVALID') {
           final rotated = payload['rotated'] == true;
           pairMessage = rotated
               ? '配对码错误或已过期，电脑端已自动换新码，请重新查看后输入。'
               : '配对码错误或已过期，请核对电脑端显示的 6 位配对码后重试。';
         } else if (code == 'ALREADY_PAIRED') {
-          pairMessage = '该电脑已绑定其他账号。请在电脑终端执行 agent-pocket unpair 后重新连接。';
+          pairMessage = '该电脑已绑定其他账号。请在电脑终端执行 agent-pocket unpair && agent-pocket restart 后重新连接。';
         } else {
           pairMessage = hint.isEmpty ? msg : '$msg（$hint）';
         }
         statusBanner = pairMessage;
+      } else if (code == 'UNAUTHORIZED_OWNER' && !_isPairedMachineUid(ev.senderUserId)) {
+        final convId = _probingConversations.remove(ev.senderUserId) ?? ev.conversationId;
+        if (convId.isNotEmpty) {
+          unawaited(_sdk.deleteConversation(convId).catchError((_) {}));
+        }
+        return;
       } else if (code == 'AUTH_REQUIRED' || code == 'TOOL_NOT_READY') {
         statusBanner = hint.isEmpty ? '需要先完成工具授权：$msg' : '$msg\n👉 $hint';
       } else {
         statusBanner = hint.isEmpty ? '错误: $msg' : '错误: $msg（$hint）';
       }
       if (code == 'UNAUTHORIZED_OWNER') {
-        lastSyncLabel = '无权访问（需重新配对）';
+        for (final m in machines) {
+          if (m.nodeUid == ev.senderUserId) {
+            m.unauthorized = true;
+            m.online = true;
+          }
+        }
+        unawaited(_saveMachinesToPrefs());
+        if (selectedMachineFilter == 'all' ||
+            selectedMachineFilter == ev.senderUserId ||
+            pairedNodeUid == ev.senderUserId) {
+          lastSyncLabel = '无权访问（需重新配对）';
+        }
       }
       if (target != null) {
         target.running = false;
@@ -725,21 +641,39 @@ extension PocketIncomingHandlerExtension on PocketController {
     return uid;
   }
 
-  void _parseTools(dynamic raw) {
+  void _parseTools(dynamic raw, {String? machineUid}) {
     if (raw is List) {
-      tools = raw
+      final parsed = raw
           .whereType<Map<String, dynamic>>()
           .map(ToolBadge.fromJson)
           .toList();
+      final uid = (machineUid != null && machineUid.isNotEmpty)
+          ? machineUid
+          : (pairedNodeUid ?? '');
+      if (uid.isNotEmpty) {
+        _toolsByMachine[uid] = parsed;
+      }
+      if (uid.isEmpty || uid == pairedNodeUid) {
+        tools = parsed;
+      }
     }
   }
 
-  void _parseProjects(dynamic raw) {
+  void _parseProjects(dynamic raw, {String? machineUid}) {
     if (raw is List) {
-      projects = raw
+      final parsed = raw
           .whereType<Map<String, dynamic>>()
           .map(ProjectItem.fromJson)
           .toList();
+      final uid = (machineUid != null && machineUid.isNotEmpty)
+          ? machineUid
+          : (pairedNodeUid ?? '');
+      if (uid.isNotEmpty) {
+        _projectsByMachine[uid] = parsed;
+      }
+      if (uid.isEmpty || uid == pairedNodeUid) {
+        projects = parsed;
+      }
     }
   }
 
@@ -790,7 +724,16 @@ extension PocketIncomingHandlerExtension on PocketController {
         if (permMode.isNotEmpty) existing.permissionMode = permMode;
         final shortUpd = _shortTime(updated);
         if (shortUpd.isNotEmpty) existing.updatedAt = shortUpd;
-        existing.running = status == 'RUN_STATE_RUNNING';
+        final isRunning = status == 'RUN_STATE_RUNNING';
+        if (item['has_pending_approval'] == false) {
+          _markPendingApprovalsResolved(existing);
+        }
+        if (tool == 'antigravity' && status.isNotEmpty && !isRunning) {
+          _markPendingApprovalsResolved(existing);
+          _markPendingQuestionsResolved(existing);
+        }
+        existing.running =
+            isRunning && !existing.hasPendingApproval && !existing.hasUnansweredQuestion;
         continue;
       }
       final created = PocketSession(

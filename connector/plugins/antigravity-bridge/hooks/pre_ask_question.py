@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import json
 import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -73,29 +74,45 @@ def main() -> int:
     tmp_file.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp_file, pending_file)
 
-    deadline = time.time() + 165.0
-    answer = ""
-    while time.time() < deadline:
-        if inbox_file.exists():
+    def _cleanup_pending() -> None:
+        try:
+            if pending_file.exists():
+                pending_file.unlink()
+        except Exception:
+            pass
+
+    def _handle_term(signum, frame) -> None:
+        _cleanup_pending()
+        raise SystemExit(0)
+
+    for sig_name in ("SIGTERM", "SIGINT"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
             try:
-                ans_doc = json.loads(inbox_file.read_text(encoding="utf-8"))
-                answer = str(ans_doc.get("answer") or ans_doc.get("prompt") or "").strip()
-            except Exception:
-                answer = ""
-            try:
-                inbox_file.unlink()
+                signal.signal(sig, _handle_term)
             except Exception:
                 pass
-            break
-        if not active_file.exists():
-            break
-        time.sleep(0.25)
 
+    deadline = time.time() + 165.0
+    answer = ""
     try:
-        if pending_file.exists():
-            pending_file.unlink()
-    except Exception:
-        pass
+        while time.time() < deadline:
+            if inbox_file.exists():
+                try:
+                    ans_doc = json.loads(inbox_file.read_text(encoding="utf-8"))
+                    answer = str(ans_doc.get("answer") or ans_doc.get("prompt") or "").strip()
+                except Exception:
+                    answer = ""
+                try:
+                    inbox_file.unlink()
+                except Exception:
+                    pass
+                break
+            if not active_file.exists():
+                break
+            time.sleep(0.25)
+    finally:
+        _cleanup_pending()
 
     if answer:
         out = {

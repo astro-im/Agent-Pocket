@@ -163,13 +163,11 @@ class _ImSdkBindings {
   ) refreshConversations;
   late final void Function(Pointer<Void>) freeConvSlot;
   late final void Function(Pointer<ImSdkConversationState>) freeConvState;
-  late final int Function(
-    Pointer<Void>,
-    Pointer<Utf8>,
-    int,
-    Pointer<NativeFunction<_OpCbNative>>,
-    Pointer<Void>,
-  ) deleteConversation;
+  late final int Function(Pointer<Void>, Pointer<Utf8>, int, Pointer<NativeFunction<_OpCbNative>>, Pointer<Void>) deleteConversation;
+  late final int Function(Pointer<Void>, Pointer<Utf8>, int, Pointer<Utf8>, Pointer<Utf8>, int, Pointer<NativeFunction<_OpCbNative>>, Pointer<Void>) addContact;
+  late final int Function(Pointer<Void>, Pointer<Pointer<Utf8>>, int, int, Pointer<NativeFunction<_OpCbNative>>, Pointer<Void>) batchCheckOnlineStatus;
+  late final int Function(Pointer<Void>, Pointer<NativeFunction<_PresenceCbNative>>, Pointer<Pointer<Void>>) listenPresence;
+  late final void Function(Pointer<ImSdkContactPresenceEvent>) freePresenceEvent;
 
   _ImSdkBindings()
       : _lib = Platform.isAndroid
@@ -543,5 +541,17 @@ class _ImSdkBindings {
           Pointer<NativeFunction<_OpCbNative>>,
           Pointer<Void>,
         )>('im_sdk_conversation_delete_conversation');
+    addContact = _lib.lookupFunction<
+        Uint64 Function(Pointer<Void>, Pointer<Utf8>, Int32, Pointer<Utf8>, Pointer<Utf8>, Int64, Pointer<NativeFunction<_OpCbNative>>, Pointer<Void>),
+        int Function(Pointer<Void>, Pointer<Utf8>, int, Pointer<Utf8>, Pointer<Utf8>, int, Pointer<NativeFunction<_OpCbNative>>, Pointer<Void>)>('im_sdk_contact_add_contact');
+    batchCheckOnlineStatus = _lib.lookupFunction<
+        Uint64 Function(Pointer<Void>, Pointer<Pointer<Utf8>>, Uint32, Int64, Pointer<NativeFunction<_OpCbNative>>, Pointer<Void>),
+        int Function(Pointer<Void>, Pointer<Pointer<Utf8>>, int, int, Pointer<NativeFunction<_OpCbNative>>, Pointer<Void>)>('im_sdk_contact_batch_check_online_status');
+    listenPresence = _bridgeLib.lookupFunction<
+        Int32 Function(Pointer<Void>, Pointer<NativeFunction<_PresenceCbNative>>, Pointer<Pointer<Void>>),
+        int Function(Pointer<Void>, Pointer<NativeFunction<_PresenceCbNative>>, Pointer<Pointer<Void>>)>('agent_pocket_listen_presence');
+    freePresenceEvent = _bridgeLib.lookupFunction<
+        Void Function(Pointer<ImSdkContactPresenceEvent>),
+        void Function(Pointer<ImSdkContactPresenceEvent>)>('agent_pocket_free_presence_event');
   }
 }

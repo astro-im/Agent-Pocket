@@ -2,6 +2,7 @@
 
 #include "relay_client.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -39,13 +40,54 @@ class ConnectorDispatcher {
   // tasks finish or pause on ask_question. Safe to call periodically from a background thread.
   void PollDesktopActivity();
 
-  bool IsPaired() const { return !owner_user_id_.empty(); }
-  bool IsRevoked() const { return revoked_; }
-  const std::string& OwnerUserId() const { return owner_user_id_; }
-  const PairingCode& ActivePairingCode() const { return pairing_; }
+  bool IsPaired() const {
+    std::lock_guard<std::mutex> lk(pair_mu_);
+    return !owner_user_id_.empty();
+  }
+  bool IsRevoked() const { return revoked_.load(); }
+  std::string OwnerUserId() const {
+    std::lock_guard<std::mutex> lk(pair_mu_);
+    return owner_user_id_;
+  }
+  PairingCode ActivePairingCode() const {
+    std::lock_guard<std::mutex> lk(pair_mu_);
+    return pairing_;
+  }
 
  private:
   void MarkPhoneActivity(const std::string& tool, const std::string& sid);
+  bool RememberPendingApprovalLocked(const std::string& tool,
+                                     const std::string& sid,
+                                     const std::string& client_sid,
+                                     const std::string& data_json);
+  bool RememberPendingApproval(const std::string& tool,
+                               const std::string& sid,
+                               const std::string& client_sid,
+                               const std::string& data_json);
+  bool ConsumeClearedApprovalLocked(const std::string& tool,
+                                    const std::string& sid,
+                                    std::string* out_client_sid,
+                                    std::string* out_data_json);
+  bool ConsumeClearedApproval(const std::string& tool,
+                              const std::string& sid,
+                              std::string* out_client_sid,
+                              std::string* out_data_json);
+  bool RememberPendingQuestionLocked(const std::string& tool,
+                                     const std::string& sid,
+                                     const std::string& client_sid,
+                                     const std::string& data_json);
+  bool RememberPendingQuestion(const std::string& tool,
+                               const std::string& sid,
+                               const std::string& client_sid,
+                               const std::string& data_json);
+  bool ConsumeClearedQuestionLocked(const std::string& tool,
+                                    const std::string& sid,
+                                    std::string* out_client_sid,
+                                    std::string* out_data_json);
+  bool ConsumeClearedQuestion(const std::string& tool,
+                              const std::string& sid,
+                              std::string* out_client_sid,
+                              std::string* out_data_json);
   void LoadOwnerState();
   void SaveOwnerState() const;
   void ClearOwnerState();
@@ -54,16 +96,19 @@ class ConnectorDispatcher {
                  const std::string& payload_json,
                  bool need_persist,
                  bool need_push);
+  bool HandlePairingHandshake(const std::string& kind, const IncomingCustomEvent& ev);
   bool HandleTurnCommand(const std::string& kind, const IncomingCustomEvent& ev);
   bool HandleSessionCommand(const std::string& kind, const IncomingCustomEvent& ev);
   bool HandleLifecycleCommand(const std::string& kind, const IncomingCustomEvent& ev);
 
   std::string state_dir_;
   std::string owner_file_;
+  const std::string self_endpoint_uid_;
+  mutable std::mutex pair_mu_;
   std::string owner_user_id_;
   std::string owner_pub_key_;
   PairingCode pairing_;
-  bool revoked_ = false;
+  std::atomic<bool> revoked_{false};
   std::unordered_set<std::string> seen_cmd_ids_;
   SendFn send_fn_;
   ShutdownFn on_revoke_shutdown_;
@@ -77,6 +122,7 @@ class ConnectorDispatcher {
   std::unordered_map<std::string, std::string> watch_last_reply_;
   std::unordered_map<std::string, std::string> watch_last_question_;
   std::unordered_map<std::string, std::string> watch_last_approval_;
+  std::unordered_map<std::string, std::string> watch_client_sid_;
   std::unordered_set<std::string> watch_pending_new_;
   std::unordered_map<std::string, int64_t> phone_recent_sec_;
   std::string watch_tools_sig_;

@@ -252,7 +252,7 @@ class _HomeShellState extends State<_HomeShell> {
   }
 
   Widget _buildPadEmptyDetail(BuildContext context, PocketController c, _PocketPalette p, AppL10n l) {
-    final onlineCount = c.machines.where((m) => m.online).length;
+    final onlineCount = c.onlineMachineCount;
     final pendingCount = c.sessions.where((s) => s.hasUnansweredQuestion).length;
     return Center(
       child: ConstrainedBox(
@@ -524,9 +524,7 @@ class _HomeShellState extends State<_HomeShell> {
                                 width: 7,
                                 height: 7,
                                 decoration: BoxDecoration(
-                                  color: c.isRelayConnecting
-                                      ? p.warning
-                                      : (c.relayReady ? p.success : p.text3),
+                                  color: _relayOrMachineDotColor(c, p),
                                   shape: BoxShape.circle,
                                 ),
                               ),
@@ -594,29 +592,39 @@ class _HomeShellState extends State<_HomeShell> {
       drawerEdgeDragWidth: 28,
       appBar: AppBar(
         automaticallyImplyLeading: false,
-        titleSpacing: 14,
+        centerTitle: false,
+        toolbarHeight: 56,
+        titleSpacing: 16,
         title: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             _ProjectDrawerTriggerButton(
               ctrl: c,
               p: p,
-              size: 32,
+              size: 34,
               onTap: () => _scaffoldKey.currentState?.openDrawer(),
             ),
-            const SizedBox(width: 9),
+            const SizedBox(width: 10),
             Text(
               l.appName,
-              style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700, letterSpacing: -0.3, color: p.text),
+              style: TextStyle(
+                fontSize: 18.5,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.3,
+                height: 1.0,
+                color: p.text,
+              ),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: 8),
             Flexible(
               child: GestureDetector(
                 onTap: () => _openMachineFilterSheet(context, c, p),
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  height: 34,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
                   decoration: BoxDecoration(
                     color: p.surface,
-                    borderRadius: BorderRadius.circular(99),
+                    borderRadius: BorderRadius.circular(10),
                     border: Border.all(
                       color: c.selectedMachineFilter != 'all' && c.machines.length > 1
                           ? p.accent.withValues(alpha: 0.55)
@@ -625,21 +633,17 @@ class _HomeShellState extends State<_HomeShell> {
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
                       Container(
                         width: 7,
                         height: 7,
                         decoration: BoxDecoration(
-                          color: c.isRelayConnecting
-                              ? p.warning
-                              : (c.relayReady ? p.success : p.text3),
+                          color: _relayOrMachineDotColor(c, p),
                           shape: BoxShape.circle,
                           boxShadow: [
                             BoxShadow(
-                              color: (c.isRelayConnecting
-                                      ? p.warning
-                                      : (c.relayReady ? p.success : p.text3))
-                                  .withValues(alpha: 0.45),
+                              color: _relayOrMachineDotColor(c, p).withValues(alpha: 0.45),
                               blurRadius: 5,
                             ),
                           ],
@@ -651,7 +655,7 @@ class _HomeShellState extends State<_HomeShell> {
                           c.machineFilterLabel,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 12, color: p.text2),
+                          style: TextStyle(fontSize: 12, height: 1.1, color: p.text2),
                         ),
                       ),
                       const SizedBox(width: 2),
@@ -661,32 +665,38 @@ class _HomeShellState extends State<_HomeShell> {
                 ),
               ),
             ),
-            const SizedBox(width: 6),
-            InkWell(
-              borderRadius: BorderRadius.circular(99),
-              onTap: c.syncing ? null : () => c.syncVisibleMachines(),
-              child: Container(
-                width: 28,
-                height: 28,
-                decoration: BoxDecoration(
-                  color: p.surface,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: p.border),
-                ),
-                child: Center(
-                  child: c.syncing
-                      ? SizedBox(
-                          width: 12,
-                          height: 12,
-                          child: CircularProgressIndicator(strokeWidth: 1.8, color: p.accent),
-                        )
-                      : Icon(Icons.refresh_rounded, size: 15, color: p.text2),
-                ),
-              ),
-            ),
+            const SizedBox(width: 8),
           ],
         ),
         actions: [
+          Center(
+            child: Tooltip(
+              message: l.t('刷新同步', 'Refresh'),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: c.syncing ? null : () => c.syncVisibleMachines(),
+                child: Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: p.surface,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: p.border),
+                  ),
+                  child: Center(
+                    child: c.syncing
+                        ? SizedBox(
+                            width: 13,
+                            height: 13,
+                            child: CircularProgressIndicator(strokeWidth: 1.8, color: p.accent),
+                          )
+                        : Icon(Icons.refresh_rounded, size: 17, color: p.text2),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
           Center(
             child: _buildSettingsIconButton(
               c: c,
@@ -698,25 +708,25 @@ class _HomeShellState extends State<_HomeShell> {
               ),
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
           Padding(
-            padding: const EdgeInsets.only(right: 14),
+            padding: const EdgeInsets.only(right: 16),
             child: Center(
               child: InkWell(
-                borderRadius: BorderRadius.circular(11),
+                borderRadius: BorderRadius.circular(10),
                 onTap: () => _openNewSessionSheet(context, c, p, isWide: false),
                 child: Container(
                   width: 34,
                   height: 34,
                   decoration: BoxDecoration(
                     gradient: p.brandGradient,
-                    borderRadius: BorderRadius.circular(11),
+                    borderRadius: BorderRadius.circular(10),
                     border: Border.all(color: Colors.white.withValues(alpha: 0.22), width: 1),
                     boxShadow: [
                       BoxShadow(
-                        color: p.accent.withValues(alpha: p.isDark ? 0.34 : 0.24),
-                        blurRadius: 10,
-                        offset: const Offset(0, 3),
+                        color: p.accent.withValues(alpha: p.isDark ? 0.30 : 0.22),
+                        blurRadius: 8,
+                        offset: const Offset(0, 2),
                       ),
                     ],
                   ),
@@ -727,7 +737,12 @@ class _HomeShellState extends State<_HomeShell> {
           ),
         ],
       ),
-      body: _SessionsTab(ctrl: c, p: p, isWide: false),
+      body: Column(
+        children: [
+          _ConnectionStatusBanner(ctrl: c, p: p),
+          Expanded(child: _SessionsTab(ctrl: c, p: p, isWide: false)),
+        ],
+      ),
     );
   }
 }

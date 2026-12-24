@@ -129,6 +129,15 @@ class _FakeRelaySdk implements ImRelaySdk {
   Future<void> deleteConversation(String conversationId) async {}
 
   @override
+  Stream<ContactPresenceEvent> get presenceEvents => const Stream<ContactPresenceEvent>.empty();
+
+  @override
+  Future<void> addFriend(String targetUserId) async {}
+
+  @override
+  Future<Map<String, bool>> batchCheckOnlineStatus(List<String> userIds) async => const {};
+
+  @override
   void dispose() {
     _incoming.close();
     _conn.close();
@@ -482,5 +491,186 @@ void main() {
     expect(sess.hasUnansweredQuestion, isFalse);
     expect(sess.messages.length, 2);
     expect(sess.messages.last.kind, MessageKind.assistant);
+  });
+
+  test('approval.resolved from Antigravity desktop clears pending state and marks handled_on_desktop', () async {
+    sdk.emitCustom(CustomMessageEvent(
+      messageId: 'msg_apr_req_desktop',
+      conversationId: 'c_node_mac_1',
+      senderUserId: 'node_mac_1',
+      targetId: 'u_owner',
+      serverSeq: 10,
+      isPersistent: true,
+      customData: jsonEncode({
+        'v': 1,
+        'kind': 'approval.request',
+        'payload': {
+          'session_id': 'r_antigravity_conv_desk',
+          'tool': 'antigravity',
+          'runtime_session_id': 'conv_desk',
+          'title': '桌面联动审批',
+          'can_reply_remotely': true,
+          'data': {
+            'approval_id': 'apr_desk_1',
+            'action_type': 'edit_file',
+            'action_title': '修改/写入文件',
+            'command': '/Users/dylan/workspace/demo/server.py',
+            'risk': 'medium',
+          },
+        },
+      }),
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+
+    final sess = ctrl.sessions.first;
+    await ctrl.openSession(sess);
+    sdk.sentEnvelopes.clear();
+    expect(sess.hasPendingApproval, isTrue);
+    expect(sess.hasUnansweredQuestion, isTrue);
+    expect(sess.running, isFalse);
+
+    sdk.emitCustom(CustomMessageEvent(
+      messageId: 'msg_apr_res_desktop',
+      conversationId: 'c_node_mac_1',
+      senderUserId: 'node_mac_1',
+      targetId: 'u_owner',
+      serverSeq: 11,
+      isPersistent: true,
+      customData: jsonEncode({
+        'v': 1,
+        'kind': 'approval.resolved',
+        'payload': {
+          'session_id': 'r_antigravity_conv_desk',
+          'tool': 'antigravity',
+          'runtime_session_id': 'conv_desk',
+          'approval_id': 'apr_desk_1',
+          'decision': 'handled_on_desktop',
+          'running': true,
+        },
+      }),
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+
+    expect(sess.messages.first.approvalDecision, 'handled_on_desktop');
+    expect(sess.hasPendingApproval, isFalse);
+    expect(sess.hasUnansweredQuestion, isFalse);
+    expect(sess.needsAttention, isFalse);
+    expect(sess.running, isTrue);
+    expect(sdk.sentEnvelopes.any((e) => e['kind'] == 'session.read'), isTrue);
+  });
+
+  test('question.resolved and node.sync reconcile desktop-handled prompts and multi-device acks', () async {
+    sdk.emitCustom(CustomMessageEvent(
+      messageId: 'msg_q_desk_1',
+      conversationId: 'c_node_mac_1',
+      senderUserId: 'node_mac_1',
+      targetId: 'u_owner',
+      serverSeq: 20,
+      isPersistent: true,
+      customData: jsonEncode({
+        'v': 1,
+        'kind': 'question.request',
+        'payload': {
+          'session_id': 'r_antigravity_conv_q',
+          'tool': 'antigravity',
+          'runtime_session_id': 'conv_q',
+          'title': '官网 C 位改造',
+          'can_reply_remotely': false,
+          'data': {
+            'questions': [
+              {
+                'question': '首屏改版力度？',
+                'options': ['方案 A', '方案 B'],
+              },
+            ],
+          },
+        },
+      }),
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    final sess = ctrl.sessions.first;
+    expect(sess.hasUnansweredQuestion, isTrue);
+    expect(sess.running, isFalse);
+
+    sdk.emitCustom(CustomMessageEvent(
+      messageId: 'msg_q_desk_res',
+      conversationId: 'c_node_mac_1',
+      senderUserId: 'node_mac_1',
+      targetId: 'u_owner',
+      serverSeq: 21,
+      isPersistent: true,
+      customData: jsonEncode({
+        'v': 1,
+        'kind': 'question.resolved',
+        'payload': {
+          'session_id': 'r_antigravity_conv_q',
+          'tool': 'antigravity',
+          'runtime_session_id': 'conv_q',
+          'resolved_by': 'desktop',
+          'answer': 'A1: 方案 B',
+          'running': true,
+        },
+      }),
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(sess.hasUnansweredQuestion, isFalse);
+    expect(sess.needsAttention, isFalse);
+    expect(sess.running, isTrue);
+    expect(sess.messages.first.selectedOption, 'A1: 方案 B');
+
+    // Add another approval and verify approval.ack (e.g. decided on peer device) clears needsAttention
+    sdk.emitCustom(CustomMessageEvent(
+      messageId: 'msg_apr_peer_1',
+      conversationId: 'c_node_mac_1',
+      senderUserId: 'node_mac_1',
+      targetId: 'u_owner',
+      serverSeq: 22,
+      isPersistent: true,
+      customData: jsonEncode({
+        'v': 1,
+        'kind': 'approval.request',
+        'payload': {
+          'session_id': 'r_antigravity_conv_q',
+          'tool': 'antigravity',
+          'runtime_session_id': 'conv_q',
+          'data': {
+            'approval_id': 'apr_peer_9',
+            'action_title': '运行终端命令',
+            'command': 'git status -s',
+            'risk': 'low',
+          },
+        },
+      }),
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(sess.hasPendingApproval, isTrue);
+    expect(sess.hasUnansweredQuestion, isTrue);
+
+    sdk.emitCustom(CustomMessageEvent(
+      messageId: 'msg_apr_peer_ack',
+      conversationId: 'c_node_mac_1',
+      senderUserId: 'node_mac_1',
+      targetId: 'u_owner',
+      serverSeq: 23,
+      isPersistent: true,
+      customData: jsonEncode({
+        'v': 1,
+        'kind': 'approval.ack',
+        'payload': {
+          'session_id': 'r_antigravity_conv_q',
+          'tool': 'antigravity',
+          'runtime_session_id': 'conv_q',
+          'approval_id': 'apr_peer_9',
+          'decision': 'allow_once',
+          'ok': true,
+        },
+      }),
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(sess.hasPendingApproval, isFalse);
+    expect(sess.hasUnansweredQuestion, isFalse);
+    expect(sess.running, isTrue);
   });
 }

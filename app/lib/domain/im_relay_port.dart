@@ -132,9 +132,20 @@ class CustomMessageEvent {
   });
 }
 
+class ContactPresenceEvent {
+  final String userId;
+  final bool isOnline;
+
+  const ContactPresenceEvent({
+    required this.userId,
+    required this.isOnline,
+  });
+}
+
 abstract interface class ImRelaySdk {
   Stream<CustomMessageEvent> get customMessages;
   Stream<ConnectionSnapshot> get connectionSnapshots;
+  Stream<ContactPresenceEvent> get presenceEvents;
   String sdkVersion();
   Future<void> initialize({
     required String storageDir,
@@ -171,5 +182,7 @@ abstract interface class ImRelaySdk {
   Future<void> markConversationRead(String conversationId);
   Future<List<ConversationRow>> refreshConversations();
   Future<void> deleteConversation(String conversationId);
+  Future<void> addFriend(String targetUserId);
+  Future<Map<String, bool>> batchCheckOnlineStatus(List<String> userIds);
   void dispose();
 }

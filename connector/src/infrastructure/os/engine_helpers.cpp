@@ -10,7 +10,9 @@
 #include <fstream>
 #include <mutex>
 #include <sstream>
-#ifndef _WIN32
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <unistd.h>
 #endif
 
@@ -321,6 +323,24 @@ std::string BuildGitDiffJsonImpl(const std::string& cwd) {
   return "{\"has_changes\":true,\"branch\":\"" + JsonEscape(branch) +
          "\",\"changed_files\":" + std::to_string(changed) +
          ",\"stat\":\"" + JsonEscape(stat) + "\"}";
+}
+
+void EnableUtf8Console() {
+#ifdef _WIN32
+  SetConsoleOutputCP(CP_UTF8);
+  SetConsoleCP(CP_UTF8);
+#endif
+}
+
+bool OpenLocalFileInBrowser(const std::string& path) {
+  if (path.empty() || !PathExists(path)) return false;
+#ifdef __APPLE__
+  return RunCommand("open " + ShellQuote(path) + " >/dev/null 2>&1", "", 4000).exit_code == 0;
+#elif defined(_WIN32)
+  return RunCommand("cmd /c start \"\" " + ShellQuote(path) + " >NUL 2>&1", "", 4000).exit_code == 0;
+#else
+  return RunCommand("xdg-open " + ShellQuote(path) + " >/dev/null 2>&1", "", 4000).exit_code == 0;
+#endif
 }
 
 }  // namespace agent_pocket

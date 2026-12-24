@@ -58,6 +58,162 @@ class _SessionsTabState extends State<_SessionsTab> {
     }
   }
 
+  Widget _buildEmptyState(
+    BuildContext context,
+    PocketController ctrl,
+    _PocketPalette p,
+    AppL10n l,
+    ProjectFilterGroup? activeProject,
+  ) {
+    final isOffline = !ctrl.syncing && !ctrl.relayReady;
+    final isUnauthorized = !ctrl.syncing &&
+        (ctrl.isCurrentMachineUnauthorized || ctrl.lastSyncLabel.contains('无权访问'));
+    final isUnresponsive = !ctrl.syncing &&
+        !isOffline &&
+        !isUnauthorized &&
+        (ctrl.lastSyncLabel.contains('暂未响应') ||
+            (ctrl.selectedMachineFilter != 'all' && ctrl.activeMachine?.online == false));
+    final title = ctrl.syncing
+        ? l.t('正在同步电脑上的会话列表…', 'Syncing sessions from computer…')
+        : (isOffline
+            ? l.t('中转服务未连接', 'Relay Disconnected')
+            : (isUnauthorized
+                ? l.t('无权访问该电脑', 'Unauthorized Computer')
+                : (isUnresponsive
+                    ? l.t('电脑暂未响应', 'Computer Not Responding')
+                    : l.t('还没有会话', 'No Sessions Yet'))));
+    final subtitle = activeProject != null
+        ? l.t('当前筛选条件下没有会话', 'No sessions match this filter')
+        : (isOffline
+            ? l.t('当前与中转服务断开，请检查网络或点击下方重新连接', 'Disconnected from relay. Check network or tap retry below.')
+            : (isUnauthorized
+                ? l.t(
+                    '绑定未完成或电脑端已重置绑定。可在电脑终端运行 agent-pocket qr 查看有效配对码（若需换绑请执行 agent-pocket unpair && agent-pocket restart），然后点击下方重新输入配对码。',
+                    'Pairing is incomplete or reset on the computer. Run agent-pocket qr (or agent-pocket unpair && agent-pocket restart), then re-enter the pairing code below.',
+                  )
+                : (isUnresponsive
+                    ? l.t('请确认「${ctrl.machineFilterLabel}」已运行 agent-pocket start 且网络在线', 'Ensure "${ctrl.machineFilterLabel}" is running agent-pocket start and online')
+                    : l.t('点右上角 + 开一个新会话，或下拉刷新同步电脑记录', 'Tap + to start a session, or pull down to sync'))));
+
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.symmetric(horizontal: 24),
+      children: [
+        const SizedBox(height: 76),
+        Center(child: _BrandLogoMark(size: 56, p: p, glow: true)),
+        const SizedBox(height: 8),
+        Center(
+          child: Text(
+            title,
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600, color: p.text),
+          ),
+        ),
+        const SizedBox(height: 6),
+        Center(
+          child: Text(
+            subtitle,
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 13, height: 1.45, color: p.text3),
+          ),
+        ),
+        if (activeProject != null) ...[
+          const SizedBox(height: 14),
+          Center(
+            child: OutlinedButton.icon(
+              onPressed: () {
+                setState(() => _selectedTool = 'all');
+                ctrl.setProjectFilter(ProjectFilterGroup.allKey);
+              },
+              style: OutlinedButton.styleFrom(
+                foregroundColor: p.accent,
+                side: BorderSide(color: p.accent.withValues(alpha: 0.45)),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              icon: const Icon(Icons.layers_outlined, size: 16),
+              label: Text(l.t('查看全部项目', 'Show All Projects')),
+            ),
+          ),
+        ] else if (isUnauthorized) ...[
+          const SizedBox(height: 16),
+          Center(
+            child: FilledButton.icon(
+              onPressed: () => _showAddMachineDialog(
+                context,
+                ctrl,
+                p,
+                isRepair: true,
+                initialUid: ctrl.currentUnauthorizedMachineUid,
+              ),
+              style: FilledButton.styleFrom(
+                backgroundColor: p.accent,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+              ),
+              icon: const Icon(Icons.qr_code_scanner_rounded, size: 17),
+              label: Text(
+                l.t('重新输入配对码 / 扫码', 'Enter Pairing Code / Scan QR'),
+                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Center(
+            child: Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              alignment: WrapAlignment.center,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: () =>
+                      ctrl.forgetUnauthorizedMachine(ctrl.currentUnauthorizedMachineUid),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: p.text2,
+                    side: BorderSide(color: p.border),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  icon: const Icon(Icons.link_off_rounded, size: 15),
+                  label: Text(
+                    ctrl.machines.length <= 1
+                        ? l.t('返回配对页', 'Back to Pairing')
+                        : l.t('移除此电脑', 'Remove Computer'),
+                  ),
+                ),
+                OutlinedButton.icon(
+                  onPressed: ctrl.syncVisibleMachines,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: p.accent,
+                    side: BorderSide(color: p.accent.withValues(alpha: 0.45)),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  icon: const Icon(Icons.refresh_rounded, size: 16),
+                  label: Text(l.t('重新同步', 'Retry Sync')),
+                ),
+              ],
+            ),
+          ),
+        ] else if (isOffline || isUnresponsive) ...[
+          const SizedBox(height: 14),
+          Center(
+            child: OutlinedButton.icon(
+              onPressed: ctrl.syncVisibleMachines,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: p.accent,
+                side: BorderSide(color: p.accent.withValues(alpha: 0.45)),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              icon: const Icon(Icons.refresh_rounded, size: 16),
+              label: Text(
+                isOffline ? l.t('重新连接并同步', 'Reconnect & Sync') : l.t('重新同步', 'Retry Sync'),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.ctrl;
@@ -188,54 +344,72 @@ class _SessionsTabState extends State<_SessionsTab> {
             ),
           ),
 
+        // Inline unauthorized banner when cached sessions exist so user can always re-enter pairing code
+        if (filtered.isNotEmpty && ctrl.isCurrentMachineUnauthorized)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              decoration: BoxDecoration(
+                color: p.danger.withValues(alpha: p.isDark ? 0.16 : 0.09),
+                borderRadius: BorderRadius.circular(11),
+                border: Border.all(color: p.danger.withValues(alpha: 0.45)),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.lock_outline_rounded, size: 16, color: p.danger),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      l.t('无权访问该电脑，需重新验证配对码', 'Unauthorized computer. Re-enter pairing code.'),
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500, color: p.danger),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () =>
+                        ctrl.forgetUnauthorizedMachine(ctrl.currentUnauthorizedMachineUid),
+                    style: TextButton.styleFrom(
+                      foregroundColor: p.text2,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(0, 30),
+                    ),
+                    child: Text(
+                      ctrl.machines.length <= 1 ? l.t('返回配对', 'Reset') : l.t('移除', 'Remove'),
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  FilledButton(
+                    onPressed: () => _showAddMachineDialog(
+                      context,
+                      ctrl,
+                      p,
+                      isRepair: true,
+                      initialUid: ctrl.currentUnauthorizedMachineUid,
+                    ),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: p.accent,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 0),
+                      minimumSize: const Size(0, 30),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    child: Text(
+                      l.t('重新配对', 'Re-pair'),
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
         Expanded(
           child: RefreshIndicator(
             color: p.accent,
-            onRefresh: () => ctrl.syncNode(),
+            onRefresh: () => ctrl.syncVisibleMachines(),
             child: filtered.isEmpty
-                ? ListView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    children: [
-                      const SizedBox(height: 76),
-                      Center(child: _BrandLogoMark(size: 56, p: p, glow: true)),
-                      const SizedBox(height: 8),
-                      Center(
-                        child: Text(
-                          ctrl.syncing
-                              ? l.t('正在同步电脑上的会话列表…', 'Syncing sessions from computer…')
-                              : l.t('还没有会话', 'No Sessions Yet'),
-                          style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600, color: p.text),
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Center(
-                        child: Text(
-                          activeProject != null
-                              ? l.t('当前筛选条件下没有会话', 'No sessions match this filter')
-                              : l.t('点右上角 + 开一个新会话，或下拉刷新同步电脑记录', 'Tap + to start a session, or pull down to sync'),
-                          style: TextStyle(fontSize: 13, color: p.text3),
-                        ),
-                      ),
-                      if (activeProject != null) ...[
-                        const SizedBox(height: 14),
-                        Center(
-                          child: OutlinedButton.icon(
-                            onPressed: () {
-                              setState(() => _selectedTool = 'all');
-                              ctrl.setProjectFilter(ProjectFilterGroup.allKey);
-                            },
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: p.accent,
-                              side: BorderSide(color: p.accent.withValues(alpha: 0.45)),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                            ),
-                            icon: const Icon(Icons.layers_outlined, size: 16),
-                            label: Text(l.t('查看全部项目', 'Show All Projects')),
-                          ),
-                        ),
-                      ],
-                    ],
-                  )
+                ? _buildEmptyState(context, ctrl, p, l, activeProject)
                 : ListView(
                     physics: const AlwaysScrollableScrollPhysics(),
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),

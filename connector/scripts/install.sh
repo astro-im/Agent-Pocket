@@ -335,7 +335,7 @@ DAEMON_PID=""
 
 wait_and_print_log() {
   for _ in $(seq 1 35); do
-    if [[ -f "${LOG_FILE}" ]] && grep -qE "配对码|已绑定主人账号|尚未配置|失败" "${LOG_FILE}" 2>/dev/null; then
+    if [[ -f "${LOG_FILE}" ]] && grep -qE "后台中转监听运行中|高清卡片|已绑定主人账号|尚未配置|失败" "${LOG_FILE}" 2>/dev/null; then
       break
     fi
     if [[ -n "${DAEMON_PID}" ]] && ! kill -0 "${DAEMON_PID}" 2>/dev/null; then

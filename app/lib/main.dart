@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 
 import 'src/app_l10n.dart';
 import 'src/app_updater.dart';
@@ -35,6 +36,9 @@ part 'presentation/messages/basic_message_renderers.dart';
 part 'presentation/messages/card_message_renderers.dart';
 part 'presentation/pages/settings_tab.dart';
 part 'presentation/widgets/settings_dialogs.dart';
+part 'presentation/widgets/qr_scanner_sheet.dart';
+part 'presentation/widgets/add_machine_dialog.dart';
+part 'presentation/widgets/connection_status_banner.dart';
 part 'presentation/widgets/tool_setup_widgets.dart';
 part 'presentation/widgets/question_approval_sheets.dart';
 part 'presentation/widgets/app_update_widgets.dart';
@@ -53,24 +57,30 @@ const String _kInstallAgentPrompt =
     '• macOS / Linux: curl -fsSL https://agent-pocket-9h6wm4-public-bj.oss-cn-beijing.aliyuncs.com/releases/install.sh | bash -s -- --up\n'
     '• Windows PowerShell: irm https://agent-pocket-9h6wm4-public-bj.oss-cn-beijing.aliyuncs.com/releases/install.ps1 | iex\n'
     '（海外备用源: https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.sh 或 install.ps1）\n'
-    '执行后若为首次配对请把终端输出的配对码发给我；若为升级请告知新版本已重启生效；若提示本机已绑定其他账号，请先告诉我原账号 ID 并询问我是否换绑，不要自动解绑。';
+    '执行后若为首次配对请把终端输出的配对码发给我（或打开 ~/.agent-pocket/pair-qr.html 供我扫码）；若为升级请告知新版本已重启生效；若提示本机已绑定其他账号，请先告诉我原账号 ID 并询问我是否换绑，不要自动解绑。';
 
 
 class AgentPocketApp extends StatefulWidget {
-  const AgentPocketApp({super.key});
+  @visibleForTesting
+  final PocketController? controllerOverride;
+
+  const AgentPocketApp({super.key, @visibleForTesting this.controllerOverride});
 
   @override
   State<AgentPocketApp> createState() => _AgentPocketAppState();
 }
 
 class _AgentPocketAppState extends State<AgentPocketApp> with WidgetsBindingObserver {
-  final PocketController _ctrl = PocketController();
+  late final PocketController _ctrl =
+      widget.controllerOverride ?? PocketController();
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _ctrl.bootstrap();
+    if (widget.controllerOverride == null) {
+      _ctrl.bootstrap();
+    }
   }
 
   @override
@@ -97,7 +107,9 @@ class _AgentPocketAppState extends State<AgentPocketApp> with WidgetsBindingObse
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _ctrl.dispose();
+    if (widget.controllerOverride == null) {
+      _ctrl.dispose();
+    }
     super.dispose();
   }
 

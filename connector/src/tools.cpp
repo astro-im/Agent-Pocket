@@ -182,8 +182,12 @@ ActionResult DeleteToolSession(const std::string& tool_id, const std::string& se
 std::string BuildGitDiffJson(const std::string& cwd) { return BuildGitDiffJsonImpl(cwd); }
 
 bool IsAntigravityConversationRunning(const std::string& session_id) {
+  return IsToolSessionRunning("antigravity", session_id);
+}
+
+bool IsToolSessionRunning(const std::string& tool_id, const std::string& session_id) {
   EnsureEnginesRegistered();
-  auto* engine = EngineRegistry::Instance().Find("antigravity");
+  auto* engine = EngineRegistry::Instance().Find(tool_id);
   return engine && engine->IsSessionRunning(session_id);
 }
 

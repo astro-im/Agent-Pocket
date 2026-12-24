@@ -2,6 +2,7 @@
 
 #include "application/dispatcher_payloads.hpp"
 #include "infrastructure/os/engine_helpers.hpp"
+#include "infrastructure/qr/pairing_qr.hpp"
 #include "shell_util.hpp"
 #include "tools.hpp"
 
@@ -294,7 +295,29 @@ void ConnectorDispatcher::MarkPhoneActivity(const std::string& tool, const std::
 }
 
 void ConnectorDispatcher::PollDesktopActivity() {
-  if (!IsPaired() || revoked_) return;
+  if (revoked_.load()) return;
+  std::string cur_owner;
+  PairingCode refreshed;
+  bool rotated = false;
+  {
+    std::lock_guard<std::mutex> plk(pair_mu_);
+    cur_owner = owner_user_id_;
+    if (cur_owner.empty() && !pairing_.endpoint_short_id.empty() &&
+        NowSec() > pairing_.expires_at_sec) {
+      pairing_ = RelayClient::GeneratePairingCode(pairing_.endpoint_short_id);
+      WritePairingQrFiles(state_dir_, pairing_);
+      refreshed = pairing_;
+      rotated = true;
+    }
+  }
+  if (cur_owner.empty()) {
+    if (rotated) {
+      std::cout << "\n  [自动续期] 原配对码已满 10 分钟，已生成新配对码: "
+                << refreshed.Formatted() << "\n"
+                << RenderPairingQrTerminal(refreshed, "    ") << std::flush;
+    }
+    return;
+  }
 
   auto sessions = ListToolSessions("all", 10);
 
@@ -389,6 +412,7 @@ void ConnectorDispatcher::PollDesktopActivity() {
   prune_map(watch_last_reply_);
   prune_map(watch_last_approval_);
   prune_map(watch_last_question_);
+  prune_map(watch_client_sid_);
 
   int64_t now = NowSec();
   if (phone_recent_sec_.size() > 64) {
@@ -408,11 +432,58 @@ void ConnectorDispatcher::PollDesktopActivity() {
     bool is_new = (watch_updated_.find(k) == watch_updated_.end());
     bool was_pending = (watch_pending_new_.find(k) != watch_pending_new_.end());
     bool updated_changed = (!is_new && watch_updated_[k] != s.updated_at);
-    bool finished_running = (!is_new && watch_status_[k] == "RUN_STATE_RUNNING" &&
-                             s.status != "RUN_STATE_RUNNING");
+    bool prev_running = (!is_new && watch_status_[k] == "RUN_STATE_RUNNING");
+    bool now_running = (s.status == "RUN_STATE_RUNNING");
+    bool started_running = (!is_new && !prev_running && now_running);
+    bool finished_running = (prev_running && !now_running);
 
     watch_updated_[k] = s.updated_at;
     watch_status_[k] = s.status;
+
+    bool tracked_a = (watch_last_approval_.find(k) != watch_last_approval_.end() &&
+                      !watch_last_approval_[k].empty());
+    bool tracked_q = (watch_last_question_.find(k) != watch_last_question_.end() &&
+                      !watch_last_question_[k].empty());
+
+    // Always reconcile tracked pending approvals/questions immediately when resolved on desktop,
+    // even before s.updated_at ticks or while phone_active window is still warm.
+    if (tracked_a) {
+      auto cur_a = DetectPendingToolApproval(s.tool_id, s.session_id);
+      if (!cur_a.found) {
+        std::string prev_csid, prev_a;
+        if (ConsumeClearedApprovalLocked(s.tool_id, s.session_id, &prev_csid, &prev_a)) {
+          SendReply(owner_user_id_, "approval.resolved",
+                    "{\"session_id\":\"" + JsonEscape(prev_csid) +
+                        "\",\"tool\":\"" + JsonEscape(s.tool_id) +
+                        "\",\"runtime_session_id\":\"" + JsonEscape(s.session_id) +
+                        "\",\"approval_id\":\"" +
+                        JsonEscape(ExtractJsonStringField(prev_a, "approval_id")) +
+                        "\",\"decision\":\"handled_on_desktop\",\"running\":" +
+                        (now_running ? "true" : "false") + "}",
+                    true, false);
+        }
+      }
+    }
+    if (tracked_q) {
+      auto cur_q = DetectPendingToolQuestion(s.tool_id, s.session_id);
+      if (!cur_q.found) {
+        std::string prev_csid, prev_q;
+        if (ConsumeClearedQuestionLocked(s.tool_id, s.session_id, &prev_csid, &prev_q)) {
+          std::string desktop_ans;
+          for (const auto& m : ReadToolSession(s.tool_id, s.session_id, 4)) {
+            if (m.role == "user" && m.text.rfind("A1:", 0) == 0) desktop_ans = m.text;
+          }
+          SendReply(owner_user_id_, "question.resolved",
+                    "{\"session_id\":\"" + JsonEscape(prev_csid) +
+                        "\",\"tool\":\"" + JsonEscape(s.tool_id) +
+                        "\",\"runtime_session_id\":\"" + JsonEscape(s.session_id) +
+                        "\",\"resolved_by\":\"desktop\",\"answer\":\"" +
+                        JsonEscape(desktop_ans) + "\",\"running\":" +
+                        (now_running ? "true" : "false") + "}",
+                    true, false);
+        }
+      }
+    }
 
     if (phone_active) {
       watch_pending_new_.erase(k);
@@ -433,51 +504,58 @@ void ConnectorDispatcher::PollDesktopActivity() {
       continue;
     }
 
-    if (!was_pending && !updated_changed && !finished_running) continue;
+    if (!was_pending && !updated_changed && !started_running && !finished_running) continue;
     watch_pending_new_.erase(k);
 
     std::string proj_name, proj_path;
     resolve_project(s, &proj_name, &proj_path);
-    std::string client_sid = "r_" + s.tool_id + "_" + s.session_id;
+    auto cit = watch_client_sid_.find(k);
+    std::string client_sid = (cit != watch_client_sid_.end() && !cit->second.empty())
+                                 ? cit->second
+                                 : ("r_" + s.tool_id + "_" + s.session_id);
 
     // 1. Check if a session paused on an approval request or user choice prompt
     if (s.tool_id == "antigravity" || s.tool_id == "codex") {
       auto pending_a = DetectPendingToolApproval(s.tool_id, s.session_id);
-      if (pending_a.found && pending_a.data_json != watch_last_approval_[k]) {
-        watch_last_approval_[k] = pending_a.data_json;
-        SendReply(owner_user_id_, "approval.request",
-                  "{\"session_id\":\"" + JsonEscape(client_sid) +
-                      "\",\"tool\":\"" + JsonEscape(s.tool_id) +
-                      "\",\"runtime_session_id\":\"" + JsonEscape(s.session_id) +
-                      "\",\"title\":\"" + JsonEscape(eff_title) +
-                      "\",\"project_name\":\"" + JsonEscape(proj_name) +
-                      "\",\"project_path\":\"" + JsonEscape(proj_path) +
-                      "\",\"can_reply_remotely\":" +
-                      (pending_a.can_reply_remotely ? "true" : "false") +
-                      ",\"data\":" + pending_a.data_json + "}",
-                  true, true);
+      if (pending_a.found) {
+        if (RememberPendingApprovalLocked(s.tool_id, s.session_id, client_sid,
+                                          pending_a.data_json)) {
+          SendReply(owner_user_id_, "approval.request",
+                    "{\"session_id\":\"" + JsonEscape(client_sid) +
+                        "\",\"tool\":\"" + JsonEscape(s.tool_id) +
+                        "\",\"runtime_session_id\":\"" + JsonEscape(s.session_id) +
+                        "\",\"title\":\"" + JsonEscape(eff_title) +
+                        "\",\"project_name\":\"" + JsonEscape(proj_name) +
+                        "\",\"project_path\":\"" + JsonEscape(proj_path) +
+                        "\",\"can_reply_remotely\":" +
+                        (pending_a.can_reply_remotely ? "true" : "false") +
+                        ",\"data\":" + pending_a.data_json + "}",
+                    true, true);
+        }
         continue;
       }
 
       auto pending_q = DetectPendingToolQuestion(s.tool_id, s.session_id);
-      if (pending_q.found && pending_q.data_json != watch_last_question_[k]) {
-        watch_last_question_[k] = pending_q.data_json;
-        SendReply(owner_user_id_, "question.request",
-                  "{\"session_id\":\"" + JsonEscape(client_sid) +
-                      "\",\"tool\":\"" + JsonEscape(s.tool_id) +
-                      "\",\"runtime_session_id\":\"" + JsonEscape(s.session_id) +
-                      "\",\"title\":\"" + JsonEscape(eff_title) +
-                      "\",\"project_name\":\"" + JsonEscape(proj_name) +
-                      "\",\"project_path\":\"" + JsonEscape(proj_path) +
-                      "\",\"can_reply_remotely\":" +
-                      (pending_q.can_reply_remotely ? "true" : "false") +
-                      ",\"data\":" + pending_q.data_json + "}",
-                  true, true);
+      if (pending_q.found) {
+        if (RememberPendingQuestionLocked(s.tool_id, s.session_id, client_sid,
+                                          pending_q.data_json)) {
+          SendReply(owner_user_id_, "question.request",
+                    "{\"session_id\":\"" + JsonEscape(client_sid) +
+                        "\",\"tool\":\"" + JsonEscape(s.tool_id) +
+                        "\",\"runtime_session_id\":\"" + JsonEscape(s.session_id) +
+                        "\",\"title\":\"" + JsonEscape(eff_title) +
+                        "\",\"project_name\":\"" + JsonEscape(proj_name) +
+                        "\",\"project_path\":\"" + JsonEscape(proj_path) +
+                        "\",\"can_reply_remotely\":" +
+                        (pending_q.can_reply_remotely ? "true" : "false") +
+                        ",\"data\":" + pending_q.data_json + "}",
+                    true, true);
+        }
         continue;
       }
     }
 
-    // 2. Check for new assistant reply on desktop
+    // 2. Check for new assistant reply or desktop run-state transition
     auto msgs = ReadToolSession(s.tool_id, s.session_id, 4);
     std::string latest_assistant;
     for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) {
@@ -486,12 +564,14 @@ void ConnectorDispatcher::PollDesktopActivity() {
         break;
       }
     }
+    bool notified = false;
     if (!latest_assistant.empty()) {
       std::string reply_sig =
           std::to_string(std::hash<std::string>{}(latest_assistant)) + ":" +
           std::to_string(latest_assistant.size());
       if (reply_sig != watch_last_reply_[k]) {
         watch_last_reply_[k] = reply_sig;
+        notified = true;
         SendReply(owner_user_id_, "session.notify",
                   "{\"session_id\":\"" + JsonEscape(client_sid) +
                       "\",\"tool_id\":\"" + JsonEscape(s.tool_id) +
@@ -500,9 +580,19 @@ void ConnectorDispatcher::PollDesktopActivity() {
                       "\",\"project_name\":\"" + JsonEscape(proj_name) +
                       "\",\"project_path\":\"" + JsonEscape(proj_path) +
                       "\",\"updated_at\":\"" + JsonEscape(s.updated_at) +
-                      "\",\"markdown\":\"" + JsonEscape(latest_assistant) + "\"}",
+                      "\",\"running\":" + (now_running ? "true" : "false") +
+                      ",\"markdown\":\"" + JsonEscape(latest_assistant) + "\"}",
                   true, true);
       }
+    }
+    if (!notified && (started_running || finished_running)) {
+      SendReply(owner_user_id_, "session.status",
+                "{\"session_id\":\"" + JsonEscape(client_sid) +
+                    "\",\"tool_id\":\"" + JsonEscape(s.tool_id) +
+                    "\",\"runtime_session_id\":\"" + JsonEscape(s.session_id) +
+                    "\",\"updated_at\":\"" + JsonEscape(s.updated_at) +
+                    "\",\"running\":" + (now_running ? "true" : "false") + "}",
+                false, false);
     }
   }
 }

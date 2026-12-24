@@ -189,6 +189,10 @@ mixin _ImSdkAuthOps on _ImSdkBase {
     final patch = calloc<ImSdkUserSettingsPatch>();
     try {
       patch.ref.structSize = sizeOf<ImSdkUserSettingsPatch>();
+      patch.ref.hasAllowAddById = 1;
+      patch.ref.allowAddById = 1;
+      patch.ref.hasFriendNeedVerify = 1;
+      patch.ref.friendNeedVerify = 0;
       patch.ref.hasWhoCanMessage = 1;
       patch.ref.whoCanMessage = 1; // IM_WHO_CAN_MESSAGE_EVERYONE
       final slot = _b.allocCbSlot(cb.nativeFunction.cast());

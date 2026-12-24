@@ -111,6 +111,15 @@ class _SettingsTab extends StatelessWidget {
                         ),
                         title: Row(
                           children: [
+                            Container(
+                              width: 7,
+                              height: 7,
+                              margin: const EdgeInsets.only(right: 7),
+                              decoration: BoxDecoration(
+                                color: ctrl.isMachineOnline(m.nodeUid) ? p.success : p.text3,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
                             Expanded(
                               child: Text(
                                 m.hostName,
@@ -123,7 +132,24 @@ class _SettingsTab extends StatelessWidget {
                                 ),
                               ),
                             ),
-                            if (m.updateAvailable) ...[
+                            if (m.unauthorized) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: p.danger.withValues(alpha: p.isDark ? 0.18 : 0.10),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  l.t('无权访问', 'Unauthorized'),
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: p.danger,
+                                  ),
+                                ),
+                              ),
+                            ] else if (m.updateAvailable) ...[
                               const SizedBox(width: 6),
                               Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -166,7 +192,52 @@ class _SettingsTab extends StatelessWidget {
                           ],
                         ),
                       ),
-                      if (m.updateAvailable || m.updateStatus.isNotEmpty)
+                      if (m.unauthorized)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                          child: Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: p.danger.withValues(alpha: p.isDark ? 0.15 : 0.08),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: p.danger.withValues(alpha: 0.4)),
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    l.t('当前账号尚未绑定此电脑或已在电脑端解绑', 'Not bound to this account or unpaired on desktop'),
+                                    style: TextStyle(fontSize: 12, color: p.danger),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                FilledButton(
+                                  onPressed: () => _showAddMachineDialog(
+                                    context,
+                                    ctrl,
+                                    p,
+                                    isRepair: true,
+                                    initialUid: m.nodeUid,
+                                  ),
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: p.accent,
+                                    foregroundColor: Colors.white,
+                                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 0),
+                                    minimumSize: const Size(0, 29),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    l.t('重新输入配对码', 'Enter Pairing Code'),
+                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      if (!m.unauthorized && (m.updateAvailable || m.updateStatus.isNotEmpty))
                         Padding(
                           padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
                           child: Container(
