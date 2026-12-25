@@ -12,6 +12,7 @@
 #include <mutex>
 #include <sstream>
 #include <unordered_map>
+#include <vector>
 
 namespace agent_pocket::dsh_detail {
 
@@ -203,7 +204,7 @@ PendingInteraction DetectPendingApprovalFromSessionFile(const std::string& norm_
     std::string reason;
   };
   bool turn_open = false;
-  AskedRec active_ask;
+  std::vector<AskedRec> active_asks;
   std::unordered_map<std::string, std::pair<std::string, std::string>> call_args;
 
   std::istringstream iss(r.stdout_text);
@@ -221,25 +222,31 @@ PendingInteraction DetectPendingApprovalFromSessionFile(const std::string& norm_
     std::string t = JsonString(d, "type");
     if (t == "turn/start") {
       turn_open = true;
-      active_ask = {};
+      active_asks.clear();
     } else if (t == "turn/end") {
       turn_open = false;
-      active_ask = {};
+      active_asks.clear();
     } else if (t == "tool/call" && d.contains("data") && d["data"].is_object()) {
       std::string cid = JsonString(d["data"], "callId");
       if (!cid.empty()) {
         call_args[cid] = {JsonString(d["data"], "name"), JsonString(d["data"], "arguments")};
       }
     } else if (t == "approval/asked" && turn_open && d.contains("data") && d["data"].is_object()) {
-      active_ask.id = Trim(JsonString(d["data"], "id"));
-      active_ask.tool_name = Trim(JsonString(d["data"], "toolName"));
-      active_ask.call_id = Trim(JsonString(d["data"], "callId"));
-      active_ask.reason = Trim(JsonString(d["data"], "reason"));
+      std::string id = Trim(JsonString(d["data"], "id"));
+      if (!id.empty()) {
+        active_asks.push_back({std::move(id), Trim(JsonString(d["data"], "toolName")),
+                               Trim(JsonString(d["data"], "callId")),
+                               Trim(JsonString(d["data"], "reason"))});
+      }
     } else if (t == "approval/decided" && d.contains("data") && d["data"].is_object()) {
-      if (Trim(JsonString(d["data"], "id")) == active_ask.id) active_ask = {};
+      std::string dec_id = Trim(JsonString(d["data"], "id"));
+      active_asks.erase(std::remove_if(active_asks.begin(), active_asks.end(),
+                                       [&](const AskedRec& rec) { return rec.id == dec_id; }),
+                        active_asks.end());
     }
   }
-  if (!turn_open || active_ask.id.empty()) return {};
+  if (!turn_open || active_asks.empty()) return {};
+  const AskedRec& active_ask = active_asks.front();
 
   std::string cmd;
   std::string sandbox_perms;
@@ -251,15 +258,31 @@ PendingInteraction DetectPendingApprovalFromSessionFile(const std::string& norm_
       sandbox_perms = Trim(JsonString(args, "sandbox_permissions"));
     }
   }
+  const std::string legacy_hint =
+      "当前运行的 DSH 桥接插件为旧版本，暂不支持远程审批；请在 DeepSeek Harness 桌面端处理后重启一次 DSH";
   std::string reason = active_ask.reason.empty()
-                           ? "DSH 桌面端正在等待审批（请重启 DSH 启用远程审批，或在桌面端点击）"
-                           : active_ask.reason;
+                           ? legacy_hint
+                           : (active_ask.reason + "（" + legacy_hint + "）");
   return BuildInteractionJson("dsh-file-" + active_ask.id, active_ask.tool_name, cmd,
                               ResolveDshSessionWorkingDir(norm_sid, ""), reason, sandbox_perms,
                               cmd, false);
 }
 
 }  // namespace
+
+bool IsDshBridgeApprovalSupported() {
+  DshBridgeEndpoint bp = LoadDshBridgeConfig();
+  if (bp.port <= 0 || bp.token.empty()) return false;
+  auto r = RunCommand(
+      "curl -sS --max-time 2 -H " + ShellQuote("x-agent-pocket-token: " + bp.token) + " " +
+          ShellQuote("http://127.0.0.1:" + std::to_string(bp.port) + "/health"),
+      "", 2500);
+  nlohmann::json doc;
+  if (r.exit_code != 0 || !ParseJsonText(r.stdout_text, &doc) || !doc.is_object()) {
+    return false;
+  }
+  return JsonBool(doc, "ok", false) && JsonBool(doc, "supportsApproval", false);
+}
 
 void InvalidateDshApprovalCache() {
   auto& cache = ApprovalCache();
@@ -333,8 +356,14 @@ ActionResult SubmitDshApprovalDecision(const std::string& norm_sid,
     }
     if (JsonString(resp, "error") == "not_found") {
       res.error_code = "BRIDGE_UPGRADE_REQUIRED";
-      res.error_message = "当前运行的 DSH 桥接插件为旧版本，尚未加载远程审批接口";
-      res.fix_hint = "请重启一次 DeepSeek Harness 桌面端即可生效";
+      res.error_message =
+          "当前运行的 DSH 桥接插件为旧版本，尚未加载远程审批接口；请先在桌面端处理当前审批并重启一次 DeepSeek Harness";
+      res.fix_hint = "重启一次 DeepSeek Harness.app 即可加载新版桥接插件并启用手机端远程审批";
+      return res;
+    }
+    if (approval_id.rfind("dsh-file-", 0) == 0 && JsonString(resp, "code") == "APPROVAL_NOT_FOUND") {
+      res.error_code = "APPROVAL_EXPIRED";
+      res.error_message = "该历史审批请求已随 DSH 重启失效或已在桌面端处理完成";
       return res;
     }
   }

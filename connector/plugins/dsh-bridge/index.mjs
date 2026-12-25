@@ -185,24 +185,60 @@ async function handlePrompt(ctx, req, res, signal) {
 }
 
 const CORDIS_ORIGINAL = Symbol.for('cordis.original')
+const CORDIS_ROOT = Symbol.for('cordis.root')
 
 function unwrapService(svc) {
   if (!svc || typeof svc !== 'object') return null
   return svc[CORDIS_ORIGINAL] || svc
 }
 
+function getService(ctx, serviceName) {
+  if (!ctx) return null
+  const root = ctx[CORDIS_ROOT] || ctx
+  const getters = [
+    () => (typeof ctx.get === 'function' ? ctx.get(serviceName) : null),
+    () => (typeof root?.get === 'function' ? root.get(serviceName) : null),
+    () => (typeof ctx.reflect?.get === 'function' ? ctx.reflect.get(serviceName, false) : null),
+    () => (typeof root?.reflect?.get === 'function' ? root.reflect.get(serviceName, false) : null),
+    () => ctx[serviceName],
+  ]
+  for (const getter of getters) {
+    try {
+      const val = getter()
+      if (val) return unwrapService(val)
+    } catch {
+      // ignore isolated/unavailable service lookup
+    }
+  }
+  return null
+}
+
 function getTypertGateway(ctx) {
-  const gw = typeof ctx?.get === 'function' ? ctx.get('typertGateway') : ctx?.typertGateway
-  return unwrapService(gw)
+  return getService(ctx, 'typertGateway')
+}
+
+function normalizeSessionId(raw) {
+  let sid = String(raw || '').trim()
+  while (sid.startsWith('session-session-')) sid = sid.slice(8)
+  return sid
+}
+
+function isSameSessionId(a, b) {
+  const na = normalizeSessionId(a)
+  const nb = normalizeSessionId(b)
+  if (!na || !nb) return false
+  if (na === nb) return true
+  const sa = na.startsWith('session-') ? na.slice(8) : na
+  const sb = nb.startsWith('session-') ? nb.slice(8) : nb
+  return sa === sb
 }
 
 function getAgentById(ctx, sessionId) {
   if (!sessionId) return null
-  const agents = typeof ctx?.get === 'function' ? ctx.get('agents') : ctx?.agents
-  const raw = unwrapService(agents)
+  const raw = getService(ctx, 'agents')
   if (raw && typeof raw.get === 'function') {
     try {
-      return raw.get(sessionId) || null
+      return raw.get(sessionId) || raw.get(normalizeSessionId(sessionId)) || null
     } catch {
       return null
     }
@@ -341,11 +377,11 @@ function collectPendingFromGateway(ctx, filterSessionId) {
   const approvalSessionIds = new Set()
   for (const pending of gw.pendingRemoteEvents.values()) {
     const evName = pending?.frame?.event || pending?.source?.event || ''
-    const sid = String(pending?.frame?.agentId || pending?.source?.context?.agentId || '').trim()
+    const sid = normalizeSessionId(pending?.frame?.agentId || pending?.source?.context?.agentId || '')
     if (evName === 'approval/request' && sid) {
       approvalSessionIds.add(sid)
     }
-    if (filterSessionId && sid !== filterSessionId) continue
+    if (filterSessionId && !isSameSessionId(sid, filterSessionId)) continue
     if (evName === 'approval/request') {
       approvals.push(formatPendingApproval(ctx, pending))
     } else if (evName === 'user-questions/request') {
@@ -361,11 +397,44 @@ function collectPendingFromGateway(ctx, filterSessionId) {
 
 function mapDecisionToDshOutcome(decision) {
   const d = String(decision || '').trim().toLowerCase()
-  if (d === 'allow_once' || d === 'allow_session' || d === 'allowed-once' || d === 'allow') {
+  if (['allow_once', 'allow_session', 'allowed-once', 'allow', 'approve', 'approved'].includes(d)) {
     return 'allowed-once'
   }
-  if (d === 'cancelled' || d === 'cancel') return 'cancelled'
-  return 'rejected'
+  return d === 'cancelled' || d === 'cancel' ? 'cancelled' : 'rejected'
+}
+
+function findPendingApprovalTarget(gw, sessionId, approvalId) {
+  if (approvalId && gw.pendingRemoteEvents.has(approvalId)) {
+    const candidate = gw.pendingRemoteEvents.get(approvalId)
+    const candSid = String(candidate?.frame?.agentId || candidate?.source?.context?.agentId || '')
+    const candEv = candidate?.frame?.event || candidate?.source?.event || ''
+    if (candEv === 'approval/request' && (!sessionId || isSameSessionId(candSid, sessionId))) {
+      return candidate
+    }
+  }
+  const sessionMatches = []
+  for (const pending of gw.pendingRemoteEvents.values()) {
+    const evName = pending?.frame?.event || pending?.source?.event || ''
+    if (evName !== 'approval/request') continue
+    const sid = String(pending?.frame?.agentId || pending?.source?.context?.agentId || '')
+    const pid = String(pending.id || '')
+    const eid = String(pending?.frame?.eventId || '')
+    const callId = String(pending?.source?.request?.callId || pending?.frame?.request?.callId || '')
+    if (
+      approvalId &&
+      (approvalId === pid || approvalId === eid || (callId && approvalId === callId)) &&
+      (!sessionId || isSameSessionId(sid, sessionId))
+    ) {
+      return pending
+    }
+    if (sessionId && isSameSessionId(sid, sessionId)) {
+      sessionMatches.push(pending)
+    }
+  }
+  if (sessionMatches.length > 0 && (!approvalId || approvalId.startsWith('dsh-file-'))) {
+    return sessionMatches[0]
+  }
+  return null
 }
 
 async function handleApprovalDecide(ctx, req, res) {
@@ -385,30 +454,13 @@ async function handleApprovalDecide(ctx, req, res) {
     })
   }
 
-  let target = null
-  if (approvalId && gw.pendingRemoteEvents.has(approvalId)) {
-    const candidate = gw.pendingRemoteEvents.get(approvalId)
-    const candSid = String(candidate?.frame?.agentId || candidate?.source?.context?.agentId || '')
-    const candEv = candidate?.frame?.event || candidate?.source?.event || ''
-    if (candEv === 'approval/request' && (!sessionId || candSid === sessionId)) {
-      target = candidate
-    }
-  }
-  if (!target && sessionId && (!approvalId || approvalId.startsWith('dsh-file-'))) {
-    for (const pending of gw.pendingRemoteEvents.values()) {
-      const evName = pending?.frame?.event || pending?.source?.event || ''
-      const sid = String(pending?.frame?.agentId || pending?.source?.context?.agentId || '')
-      if (evName === 'approval/request' && sid === sessionId) {
-        target = pending
-        break
-      }
-    }
-  }
+  const target = findPendingApprovalTarget(gw, sessionId, approvalId)
   if (!target) {
     return sendJson(res, 404, {
       ok: false,
       code: 'APPROVAL_NOT_FOUND',
       error: '该待审批请求已失效或已在桌面端处理完成',
+      pendingCount: gw.pendingRemoteEvents.size,
     })
   }
 
@@ -417,21 +469,69 @@ async function handleApprovalDecide(ctx, req, res) {
   const targetSid = String(target?.frame?.agentId || target?.source?.context?.agentId || sessionId)
   gw.settleRemoteEvent(target, { kind: 'result', value: outcome })
 
-  if (decision === 'abort' && targetSid && typeof ctx.sessionController?.abort === 'function') {
-    try {
-      await ctx.sessionController.abort({ sessionId: targetSid })
-    } catch {
-      // ignore best-effort abort errors after rejection
+  if (decision === 'abort' && targetSid) {
+    const sc = ctx.sessionController
+    const cancelFn = typeof sc?.cancel === 'function' ? sc.cancel.bind(sc)
+      : typeof sc?.abort === 'function' ? sc.abort.bind(sc) : null
+    if (cancelFn) {
+      try { await cancelFn({ sessionId: targetSid }) } catch {}
     }
   }
 
   return sendJson(res, 200, {
-    ok: true,
-    approvalId: targetId,
-    sessionId: targetSid,
-    outcome,
-    mode: 'desktop_live',
+    ok: true, approvalId: targetId, sessionId: targetSid, outcome, mode: 'desktop_live',
   })
+}
+
+async function handlePending(ctx, url, res, signal) {
+  const sid = url.searchParams.get('sessionId') || ''
+  const gwPending = collectPendingFromGateway(ctx, sid)
+  if (gwPending.available) {
+    return sendJson(res, 200, {
+      ok: true,
+      supportsApproval: true,
+      approvals: gwPending.approvals,
+      questions: gwPending.questions,
+    })
+  }
+  let approvals = []
+  let questions = []
+  if (typeof ctx.sessionController.listPendingApprovals === 'function') {
+    const r = await ctx.sessionController.listPendingApprovals({ sessionId: sid }, signal)
+    approvals = r?.items || r || []
+  }
+  if (typeof ctx.sessionController.listPendingQuestions === 'function') {
+    const r = await ctx.sessionController.listPendingQuestions({ sessionId: sid }, signal)
+    questions = r?.items || r || []
+  }
+  return sendJson(res, 200, { ok: true, supportsApproval: false, approvals, questions })
+}
+
+async function routeRequest(ctx, req, res, url, signal) {
+  if (req.method === 'GET' && url.pathname === '/health') {
+    const gw = getTypertGateway(ctx)
+    return sendJson(res, 200, {
+      ok: true,
+      pid: process.pid,
+      profile: 'desktop',
+      supportsApproval: Boolean(gw?.pendingRemoteEvents instanceof Map),
+    })
+  }
+  if (req.method === 'GET' && url.pathname === '/sessions') {
+    const list = await ctx.sessionController.list({}, signal)
+    const pendingInfo = collectPendingFromGateway(ctx, '')
+    const items = (list?.items || []).map((it) =>
+      it && typeof it === 'object'
+        ? { ...it, hasPendingApproval: pendingInfo.approvalSessionIds.has(normalizeSessionId(it.sessionId)) }
+        : it,
+    )
+    return sendJson(res, 200, { ok: true, items })
+  }
+  if (req.method === 'GET' && url.pathname === '/pending') return await handlePending(ctx, url, res, signal)
+  if (req.method === 'POST' && url.pathname === '/approval/decide') return await handleApprovalDecide(ctx, req, res)
+  if (req.method === 'POST' && url.pathname === '/create') return await handleCreate(ctx, req, res, signal)
+  if (req.method === 'POST' && url.pathname === '/prompt') return await handlePrompt(ctx, req, res, signal)
+  return sendJson(res, 404, { ok: false, error: 'not_found' })
 }
 
 export function apply(ctx) {
@@ -445,73 +545,11 @@ export function apply(ctx) {
     }
     const url = new URL(req.url || '/', 'http://127.0.0.1')
     const ac = new AbortController()
-    res.on('close', () => {
-      if (!res.writableEnded) ac.abort()
-    })
-
+    res.on('close', () => { if (!res.writableEnded) ac.abort() })
     try {
-      if (req.method === 'GET' && url.pathname === '/health') {
-        const gw = getTypertGateway(ctx)
-        return sendJson(res, 200, {
-          ok: true,
-          pid: process.pid,
-          profile: 'desktop',
-          supportsApproval: Boolean(gw?.pendingRemoteEvents instanceof Map),
-        })
-      }
-      if (req.method === 'GET' && url.pathname === '/sessions') {
-        const list = await ctx.sessionController.list({}, ac.signal)
-        const pendingInfo = collectPendingFromGateway(ctx, '')
-        const items = (list?.items || []).map((it) =>
-          it && typeof it === 'object'
-            ? { ...it, hasPendingApproval: pendingInfo.approvalSessionIds.has(it.sessionId) }
-            : it,
-        )
-        return sendJson(res, 200, { ok: true, items })
-      }
-      if (req.method === 'GET' && url.pathname === '/pending') {
-        const sid = url.searchParams.get('sessionId') || ''
-        const gwPending = collectPendingFromGateway(ctx, sid)
-        if (gwPending.available) {
-          return sendJson(res, 200, {
-            ok: true,
-            supportsApproval: true,
-            approvals: gwPending.approvals,
-            questions: gwPending.questions,
-          })
-        }
-        let approvals = []
-        let questions = []
-        if (typeof ctx.sessionController.listPendingApprovals === 'function') {
-          const r = await ctx.sessionController.listPendingApprovals({ sessionId: sid }, ac.signal)
-          approvals = r?.items || r || []
-        }
-        if (typeof ctx.sessionController.listPendingQuestions === 'function') {
-          const r = await ctx.sessionController.listPendingQuestions({ sessionId: sid }, ac.signal)
-          questions = r?.items || r || []
-        }
-        return sendJson(res, 200, {
-          ok: true,
-          supportsApproval: false,
-          approvals,
-          questions,
-        })
-      }
-      if (req.method === 'POST' && url.pathname === '/approval/decide') {
-        return await handleApprovalDecide(ctx, req, res)
-      }
-      if (req.method === 'POST' && url.pathname === '/create') {
-        return await handleCreate(ctx, req, res, ac.signal)
-      }
-      if (req.method === 'POST' && url.pathname === '/prompt') {
-        return await handlePrompt(ctx, req, res, ac.signal)
-      }
-      return sendJson(res, 404, { ok: false, error: 'not_found' })
+      return await routeRequest(ctx, req, res, url, ac.signal)
     } catch (err) {
-      return sendJson(res, 500, {
-        ok: false,
-        error: err instanceof Error ? err.message : String(err),
-      })
+      return sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) })
     }
   })
 
@@ -520,23 +558,18 @@ export function apply(ctx) {
       const addr = server.address()
       if (addr && typeof addr === 'object') {
         fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 })
-        fs.writeFileSync(
-          stateFile,
-          JSON.stringify({ port: addr.port, token, pid: process.pid }, null, 2),
-          { mode: 0o600 },
-        )
+        fs.writeFileSync(stateFile, JSON.stringify({ port: addr.port, token, pid: process.pid }, null, 2), {
+          mode: 0o600,
+        })
       }
     })
     return () => {
       server.close()
       try {
-        if (fs.existsSync(stateFile)) {
-          const cur = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
-          if (cur.pid === process.pid) fs.unlinkSync(stateFile)
+        if (fs.existsSync(stateFile) && JSON.parse(fs.readFileSync(stateFile, 'utf8')).pid === process.pid) {
+          fs.unlinkSync(stateFile)
         }
-      } catch {
-        // ignore cleanup error
-      }
+      } catch {}
     }
   })
 }

@@ -252,86 +252,7 @@ class _SettingsTab extends StatelessWidget {
                           ),
                         ),
                       if (!m.unauthorized && (m.updateAvailable || m.updateStatus.isNotEmpty))
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-                          child: Container(
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: m.updateAvailable ? p.warningSoft : p.surface2,
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(
-                                color: m.updateAvailable
-                                    ? p.warning.withValues(alpha: 0.45)
-                                    : p.border,
-                              ),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  m.updateStatus.isNotEmpty
-                                      ? m.updateStatus
-                                      : (m.latestCommit.isNotEmpty
-                                          ? '桌面端 Agent 有新版本（最新提交 ${m.latestCommit}），更新后可体验最新功能。'
-                                          : '当前桌面端 Connector 版本较旧，建议更新到最新版。'),
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    height: 1.4,
-                                    color: m.updateAvailable ? p.warning : p.text2,
-                                  ),
-                                ),
-                                if (m.updateAvailable) ...[
-                                  const SizedBox(height: 8),
-                                  Row(
-                                    children: [
-                                      FilledButton(
-                                        onPressed: m.updating
-                                            ? null
-                                            : () => ctrl.triggerConnectorUpdate(m.nodeUid),
-                                        style: FilledButton.styleFrom(
-                                          backgroundColor: p.accent,
-                                          foregroundColor: Colors.white,
-                                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
-                                          minimumSize: const Size(0, 30),
-                                          shape: RoundedRectangleBorder(
-                                            borderRadius: BorderRadius.circular(8),
-                                          ),
-                                        ),
-                                        child: Text(
-                                          m.updating ? '更新中…' : '一键远程更新',
-                                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      OutlinedButton(
-                                        onPressed: () {
-                                          final cmd = m.os == 'windows'
-                                              ? _kInstallCliWindows
-                                              : _kInstallCliUnix;
-                                          Clipboard.setData(
-                                            ClipboardData(text: cmd),
-                                          );
-                                          HapticFeedback.lightImpact();
-                                          _showOverlayToast(context, p, '复制成功 · 桌面端更新命令');
-                                        },
-                                        style: OutlinedButton.styleFrom(
-                                          foregroundColor: p.text,
-                                          side: BorderSide(color: p.border),
-                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
-                                          minimumSize: const Size(0, 30),
-                                          shape: RoundedRectangleBorder(
-                                            borderRadius: BorderRadius.circular(8),
-                                          ),
-                                        ),
-                                        child: const Text('复制更新命令', style: TextStyle(fontSize: 12)),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                        ),
+                        _MachineUpdateBanner(ctrl: ctrl, p: p, machine: m),
                     ],
                   );
                 }),
@@ -754,6 +675,118 @@ class _SettingsTab extends StatelessWidget {
         constraints: const BoxConstraints(maxWidth: 740),
         child: listView,
       ),
+    );
+  }
+}
+
+class _MachineUpdateBanner extends StatelessWidget {
+  final PocketController ctrl;
+  final _PocketPalette p;
+  final PairedMachine machine;
+
+  const _MachineUpdateBanner({
+    required this.ctrl,
+    required this.p,
+    required this.machine,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final l = ctrl.l10n;
+    final m = machine;
+    final canDismiss = m.updateStatus.isNotEmpty && !m.updating;
+    final statusText = m.updateStatus.isNotEmpty
+        ? m.updateStatus
+        : (m.latestCommit.isNotEmpty
+            ? '桌面端 Agent 有新版本（最新提交 ${m.latestCommit}），更新后可体验最新功能。'
+            : '当前桌面端 Connector 版本较旧，建议更新到最新版。');
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+      child: Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: m.updateAvailable ? p.warningSoft : p.surface2,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: m.updateAvailable ? p.warning.withValues(alpha: 0.45) : p.border,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Text(
+                    statusText,
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.4,
+                      color: m.updateAvailable ? p.warning : p.text2,
+                    ),
+                  ),
+                ),
+                if (canDismiss)
+                  IconButton(
+                    tooltip: l.t('关闭提示', 'Dismiss'),
+                    icon: Icon(
+                      Icons.close_rounded,
+                      size: 15,
+                      color: m.updateAvailable ? p.warning : p.text3,
+                    ),
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                    onPressed: () => ctrl.clearMachineUpdateStatus(m.nodeUid),
+                  ),
+              ],
+            ),
+            if (m.updateAvailable) ...[
+              const SizedBox(height: 8),
+              _buildActions(context, m),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildActions(BuildContext context, PairedMachine m) {
+    return Row(
+      children: [
+        FilledButton(
+          onPressed: m.updating ? null : () => ctrl.triggerConnectorUpdate(m.nodeUid),
+          style: FilledButton.styleFrom(
+            backgroundColor: p.accent,
+            foregroundColor: Colors.white,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
+            minimumSize: const Size(0, 30),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          ),
+          child: Text(
+            m.updating ? '更新中…' : '一键远程更新',
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+          ),
+        ),
+        const SizedBox(width: 8),
+        OutlinedButton(
+          onPressed: () {
+            final cmd = m.os == 'windows' ? _kInstallCliWindows : _kInstallCliUnix;
+            Clipboard.setData(ClipboardData(text: cmd));
+            HapticFeedback.lightImpact();
+            _showOverlayToast(context, p, '复制成功 · 桌面端更新命令');
+          },
+          style: OutlinedButton.styleFrom(
+            foregroundColor: p.text,
+            side: BorderSide(color: p.border),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+            minimumSize: const Size(0, 30),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          ),
+          child: const Text('复制更新命令', style: TextStyle(fontSize: 12)),
+        ),
+      ],
     );
   }
 }

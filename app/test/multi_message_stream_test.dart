@@ -252,4 +252,138 @@ void main() {
 
     ctrl.dispose();
   });
+
+  test('session.history with running=false recovers from stale local streaming bubble', () async {
+    final (ctrl, sdk, sess) = await _setupSession();
+
+    sdk.emitCustom({
+      'v': 1,
+      'kind': 'stream.delta',
+      'payload': {
+        'session_id': 's_multi',
+        'tool': 'antigravity',
+        'runtime_session_id': 'rt_multi',
+        'message_seq': 0,
+        'markdown': '正在处理（半截草稿）…',
+      },
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(sess.messages.last.streaming, isTrue);
+
+    // Suppose stream.final was lost; user refreshes and receives authoritative session.history.
+    sdk.emitCustom({
+      'v': 1,
+      'kind': 'session.history',
+      'payload': {
+        'session_id': 's_multi',
+        'tool': 'antigravity',
+        'runtime_session_id': 'rt_multi',
+        'running': false,
+        'messages': [
+          {'role': 'user', 'text': '请帮我排查并修复'},
+          {'role': 'assistant', 'text': '已定位并修复完成，这是最终完整回复。'},
+        ],
+      },
+    });
+    await Future<void>.delayed(Duration.zero);
+
+    expect(sess.running, isFalse);
+    expect(sess.messages.any((m) => m.streaming), isFalse);
+    expect(
+      sess.messages.map((m) => m.text).toList(),
+      ['请帮我排查并修复', '已定位并修复完成，这是最终完整回复。'],
+    );
+
+    ctrl.dispose();
+  });
+
+  test('desktop session.notify does not overwrite unrelated finalized bubble on colliding seq', () async {
+    final (ctrl, sdk, sess) = await _setupSession();
+
+    sdk.emitCustom({
+      'v': 1,
+      'kind': 'session.notify',
+      'payload': {
+        'session_id': 's_multi',
+        'tool_id': 'antigravity',
+        'runtime_session_id': 'rt_multi',
+        'running': false,
+        'message_seq': 110,
+        'silent': true,
+        'markdown': '第一条推送：预检全通过，开始分发',
+      },
+    });
+    sdk.emitCustom({
+      'v': 1,
+      'kind': 'session.notify',
+      'payload': {
+        'session_id': 's_multi',
+        'tool_id': 'antigravity',
+        'runtime_session_id': 'rt_multi',
+        'running': false,
+        'message_seq': 110,
+        'silent': true,
+        'markdown': '第二条推送：B站已发布成功，正在跑最后 4 个平台',
+      },
+    });
+    await Future<void>.delayed(Duration.zero);
+
+    expect(
+      sess.messages.map((m) => m.text).toList(),
+      [
+        '请帮我排查并修复',
+        '第一条推送：预检全通过，开始分发',
+        '第二条推送：B站已发布成功，正在跑最后 4 个平台',
+      ],
+    );
+
+    ctrl.dispose();
+  });
+
+  test('out-of-order stream.message(seq=0) arriving after stream.delta(seq=1) stays ordered', () async {
+    final (ctrl, sdk, sess) = await _setupSession();
+
+    sdk.emitCustom({
+      'v': 1,
+      'kind': 'stream.delta',
+      'payload': {
+        'session_id': 's_multi',
+        'tool': 'antigravity',
+        'runtime_session_id': 'rt_multi',
+        'message_seq': 1,
+        'markdown': '第二步正在执行…',
+      },
+    });
+    sdk.emitCustom({
+      'v': 1,
+      'kind': 'stream.message',
+      'payload': {
+        'session_id': 's_multi',
+        'tool': 'antigravity',
+        'runtime_session_id': 'rt_multi',
+        'message_seq': 0,
+        'markdown': '第一步已完成',
+      },
+    });
+    sdk.emitCustom({
+      'v': 1,
+      'kind': 'stream.final',
+      'payload': {
+        'session_id': 's_multi',
+        'tool': 'antigravity',
+        'runtime_session_id': 'rt_multi',
+        'message_seq': 1,
+        'markdown': '第二步也已完成',
+      },
+    });
+    await Future<void>.delayed(Duration.zero);
+
+    expect(
+      sess.messages.map((m) => m.text).toList(),
+      ['请帮我排查并修复', '第一步已完成', '第二步也已完成'],
+    );
+    expect(sess.messages.any((m) => m.streaming), isFalse);
+
+    ctrl.dispose();
+  });
 }

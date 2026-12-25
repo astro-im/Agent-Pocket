@@ -183,8 +183,13 @@ extension PocketIncomingHandlerExtension on PocketController {
         _historyTimers.remove(target.localId)?.cancel();
         target.loadingHistory = false;
         final metaChanged = _applySessionMetaFromPayload(target, payload);
+        final remoteRunning = payload['running'] == true;
         final hasLocalStreaming = target.messages.any((m) => m.streaming);
-        if (rawMsgs is List && (!hasLocalStreaming || target.messages.isEmpty)) {
+        final allowHistoryReplace =
+            !hasLocalStreaming ||
+            target.messages.isEmpty ||
+            (payload.containsKey('running') && !remoteRunning);
+        if (rawMsgs is List && allowHistoryReplace) {
           final keepPendingQuestion = payload['has_pending_question'] == true;
           final keepPendingApproval = payload['has_pending_approval'] == true;
           final hadPendingApproval = target.hasPendingApproval;
@@ -336,6 +341,11 @@ extension PocketIncomingHandlerExtension on PocketController {
         _markSessionOutgoingDelivered(target);
         _markPendingApprovalsResolved(target);
         target.running = true;
+        final cleanPreview = stripMarkdownForPreview(md);
+        target.lastPreview = cleanPreview.length > 60
+            ? '${cleanPreview.substring(0, 60)}...'
+            : cleanPreview;
+        target.updatedAt = '刚刚';
         _applyAssistantStreamEntry(
           target,
           text: md,
@@ -415,6 +425,7 @@ extension PocketIncomingHandlerExtension on PocketController {
             seq: seq,
             streaming: false,
             messageId: ev.messageId,
+            isDesktopNotify: true,
           );
         }
         if (!silent) {
@@ -866,6 +877,7 @@ extension PocketIncomingHandlerExtension on PocketController {
     required int? seq,
     required bool streaming,
     String messageId = '',
+    bool isDesktopNotify = false,
   }) {
     ChatEntry? streamingEntry;
     for (int i = target.messages.length - 1; i >= 0; --i) {
@@ -898,12 +910,19 @@ extension PocketIncomingHandlerExtension on PocketController {
       if (entry.kind == MessageKind.assistant) {
         lastAssistant ??= entry;
         if (seq != null && entry.streamSeq == seq) {
-          entry.text = text;
-          entry.streaming = streaming;
-          if (!streaming && messageId.isNotEmpty) {
-            entry.messageId = messageId;
+          final isUnrelatedDesktopCollision = isDesktopNotify &&
+              !entry.streaming &&
+              entry.text != text &&
+              !text.startsWith(entry.text) &&
+              !entry.text.startsWith(text);
+          if (!isUnrelatedDesktopCollision) {
+            entry.text = text;
+            entry.streaming = streaming;
+            if (!streaming && messageId.isNotEmpty) {
+              entry.messageId = messageId;
+            }
+            return;
           }
-          return;
         }
       }
     }
@@ -920,13 +939,37 @@ extension PocketIncomingHandlerExtension on PocketController {
       return;
     }
 
-    target.messages.add(ChatEntry(
-      kind: MessageKind.assistant,
-      text: text,
-      streaming: streaming,
-      streamSeq: seq,
-      messageId: streaming ? '' : messageId,
-    ));
+    _insertStreamEntryOrdered(
+      target,
+      ChatEntry(
+        kind: MessageKind.assistant,
+        text: text,
+        streaming: streaming,
+        streamSeq: seq,
+        messageId: streaming ? '' : messageId,
+      ),
+    );
+  }
+
+  void _insertStreamEntryOrdered(PocketSession target, ChatEntry entry) {
+    final seq = entry.streamSeq;
+    if (seq != null) {
+      int insertIdx = target.messages.length;
+      for (int i = target.messages.length - 1; i >= 0; --i) {
+        final cur = target.messages[i];
+        if (cur.kind == MessageKind.user) break;
+        if (cur.kind == MessageKind.assistant &&
+            cur.streamSeq != null &&
+            cur.streamSeq! > seq) {
+          insertIdx = i;
+        }
+      }
+      if (insertIdx < target.messages.length) {
+        target.messages.insert(insertIdx, entry);
+        return;
+      }
+    }
+    target.messages.add(entry);
   }
 
   String _shortTime(String iso) {

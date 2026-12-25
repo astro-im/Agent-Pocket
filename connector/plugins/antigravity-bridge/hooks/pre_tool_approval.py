@@ -77,7 +77,7 @@ HIGH_RISK_CMD_PATTERNS = (
     r"\bwget\b[^\n]*\|\s*(ba)?sh\b",
     r"ConversationService/(Update|Delete)Conversation",
     r"LanguageServerService/",
-    r"\bcurl\b[^\n]*-X\s*(POST|PUT|PATCH|DELETE)\b[^\n]*(ANTIGRAVITY_LS_ADDRESS|127\.0\.0\.1|localhost)",
+    r"\bcurl\b[^\n]*-X\s*(POST|PUT|PATCH|DELETE)\b[^\n]*(ANTIGRAVITY_LS_ADDRESS|ANTIGRAVITY_CSRF_TOKEN|exa\.language_server_pb)",
     r"\bDROP\s+(TABLE|DATABASE)\b",
     r"\bTRUNCATE\s+TABLE\b",
 )
@@ -101,12 +101,7 @@ HIGH_RISK_MCP_KEYWORDS = (
     "destroy",
     "revoke",
     "publish",
-    "send",
-    "create",
-    "update",
-    "write",
-    "exec",
-    "run",
+    "purge",
 )
 
 
@@ -131,16 +126,38 @@ def _is_safe_readonly_command(cmd: str) -> bool:
     return False
 
 
-def _is_outside_workspace(target: str, workspace_paths: List[str], cwd: str) -> bool:
+def _resolve_target_path(target: str, workspace_paths: List[str], cwd: str) -> Optional[Path]:
     if not target:
+        return None
+    try:
+        p = Path(target).expanduser()
+        if not p.is_absolute():
+            base = cwd or next((w for w in workspace_paths if isinstance(w, str) and w.strip()), "")
+            if base:
+                p = Path(base).expanduser() / p
+        return p.resolve()
+    except Exception:
+        return None
+
+
+def _is_antigravity_artifact_path(resolved: Optional[Path]) -> bool:
+    if resolved is None:
         return False
     try:
-        resolved = Path(target).expanduser().resolve()
+        brain_root = (Path.home() / ".gemini" / "antigravity" / "brain").resolve()
     except Exception:
         return False
+    if resolved != brain_root and brain_root not in resolved.parents:
+        return False
+    return ".system_generated" not in resolved.parts
+
+
+def _is_outside_workspace(resolved: Optional[Path], workspace_paths: List[str], cwd: str) -> bool:
+    if resolved is None:
+        return False
     roots = [p for p in workspace_paths if isinstance(p, str) and p.strip()]
-    if not roots and cwd:
-        roots = [cwd]
+    if cwd and cwd not in roots:
+        roots.append(cwd)
     if not roots:
         return False
     for root in roots:
@@ -242,8 +259,12 @@ def _classify_file_call(name: str, args: dict, workspace_paths: List[str], cwd: 
     is_overwrite = bool(args.get("Overwrite"))
     risk = "high" if is_delete else "medium"
     sensitive_prefixes = ("/etc/", "/usr/", "/System/", "/Library/", str(Path.home() / ".ssh"))
-    out_of_ws = _is_outside_workspace(target, workspace_paths, cwd)
-    if target and (any(target.startswith(p) for p in sensitive_prefixes) or out_of_ws):
+    resolved = _resolve_target_path(target, workspace_paths, cwd)
+    is_artifact = bool(target) and not is_delete and _is_antigravity_artifact_path(resolved)
+    out_of_ws = False if is_artifact else _is_outside_workspace(resolved, workspace_paths, cwd)
+    target_paths = [p for p in (target, str(resolved) if resolved else "") if p]
+    is_sensitive = any(tp.startswith(p) for tp in target_paths for p in sensitive_prefixes)
+    if target and (is_sensitive or out_of_ws):
         risk = "high"
     action_title = (
         "删除文件" if is_delete else ("覆盖写入文件" if is_overwrite else "修改/写入文件")
@@ -253,11 +274,16 @@ def _classify_file_call(name: str, args: dict, workspace_paths: List[str], cwd: 
         val = preview_args.get(large_key)
         if isinstance(val, str) and len(val) > 2000:
             preview_args[large_key] = val[:2000] + "\n... (已截断)"
-    impact = (
-        "将永久删除目标文件"
-        if is_delete
-        else ("将修改工作区外的文件" if out_of_ws else ("将覆盖整个文件内容" if is_overwrite else "将修改目标文件内容"))
-    )
+    if is_delete:
+        impact = "将永久删除目标文件"
+    elif is_artifact:
+        impact = "将更新 Antigravity 会话文档（brain 目录）"
+    elif out_of_ws:
+        impact = "将修改工作区外的文件"
+    elif is_overwrite:
+        impact = "将覆盖整个文件内容"
+    else:
+        impact = "将修改目标文件内容"
     return {
         "action_type": "delete_file" if is_delete else ("write_file" if "write" in lower else "edit_file"),
         "action_title": action_title,
@@ -270,13 +296,22 @@ def _classify_file_call(name: str, args: dict, workspace_paths: List[str], cwd: 
     }
 
 
+def _is_readonly_mcp_tool(check_name: str, is_prefixed_mcp: bool) -> bool:
+    if any(k in check_name for k in HIGH_RISK_MCP_KEYWORDS):
+        return False
+    return any(
+        check_name == p or check_name.startswith(p) or (is_prefixed_mcp and f"_{p}" in check_name)
+        for p in READONLY_MCP_PREFIXES
+    )
+
+
 def _classify_mcp_or_browser(name: str, args: dict, cwd: str) -> Optional[dict]:
     lower = name.lower()
     if lower == "call_mcp_tool" or lower.startswith("mcp_"):
         sub_tool = _first_non_empty(args, ("ToolName", "toolName", "tool")) or name
         server = _first_non_empty(args, ("ServerName", "serverName", "server"))
         check_name = sub_tool.lower()
-        if any(check_name.startswith(p) or check_name == p for p in READONLY_MCP_PREFIXES):
+        if _is_readonly_mcp_tool(check_name, lower.startswith("mcp_") and sub_tool == name):
             return None
         risk = "high" if any(k in check_name for k in HIGH_RISK_MCP_KEYWORDS) else "medium"
         full_name = f"{server}.{sub_tool}" if server and server not in sub_tool else sub_tool

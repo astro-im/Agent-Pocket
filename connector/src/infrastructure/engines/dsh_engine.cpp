@@ -165,7 +165,12 @@ ToolCheckResult DshEngine::Check() {
     r.state = ToolState::kReady;
     r.app_running = true;
     r.mode = "desktop_live";
-    r.detail = "DSH 桌面桥接插件在线（免 Key 复用桌面账号 · 侧边栏实时联动）";
+    if (IsDshBridgeApprovalSupported()) {
+      r.detail = "DSH 桌面桥接插件在线（免 Key 复用桌面账号 · 支持远程审批与侧边栏实时联动）";
+    } else {
+      r.detail = "DSH 桌面桥接插件在线（当前运行的为旧版插件，暂不支持远程审批）";
+      r.fix_hint = "重启一次 DeepSeek Harness.app 即可加载新版桥接插件并启用手机端远程审批";
+    }
     return r;
   }
   if (has_cli && has_api_key) {

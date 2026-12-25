@@ -85,7 +85,16 @@ class TurnMessageTracker {
           to_emit.emplace_back(idx, all_assistants[idx]);
         }
       } else if (reply_sig != prev_reply_sig) {
-        to_emit.emplace_back(all_assistants.size() - 1, tail);
+        if (all_assistants.size() < prev_count) {
+          size_t start_seq = 0;
+          auto turn_msgs = ExtractLatestTurnAssistants(msgs, &start_seq);
+          size_t offset = (turn_msgs.size() > max_burst) ? (turn_msgs.size() - max_burst) : 0;
+          for (size_t i = offset; i < turn_msgs.size(); ++i) {
+            to_emit.emplace_back(start_seq + i, turn_msgs[i]);
+          }
+        } else {
+          to_emit.emplace_back(all_assistants.size() - 1, tail);
+        }
       }
     } else if (reply_sig != prev_reply_sig) {
       size_t start_seq = 0;

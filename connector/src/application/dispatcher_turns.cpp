@@ -183,7 +183,8 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
             }
           }
 
-          last_msgs = ReadToolSession(tool, res.session_id, 10000);
+          auto cur_msgs = ReadToolSession(tool, res.session_id, 10000);
+          if (!cur_msgs.empty()) last_msgs = std::move(cur_msgs);
           auto step = tracker.SyncProgress(last_msgs, still_running, emit_delta, emit_message);
           if (step.had_change) {
             stable_ticks = 0;
@@ -221,7 +222,7 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
             "任务已在桌面端启动，暂未读取到最终文本（可在桌面端查看实时过程）",
             emit_message, emit_final);
         SyncWatchAssistantWatermark(tool, res.session_id, tracker.TotalAssistantCount(),
-                                    tracker.LastAssistantText());
+                                    tracker.LastAssistantText(), client_sid);
         return;
       }
 
@@ -231,6 +232,13 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
                "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
                "\",\"markdown\":\"" + JsonEscape(res.reply_text) + "\"}",
            true, true);
+      if (!res.session_id.empty()) {
+        auto synced_msgs = ReadToolSession(res.tool_id, res.session_id, 10000);
+        auto assistants = TurnMessageTracker::ExtractAssistantMessages(synced_msgs);
+        SyncWatchAssistantWatermark(
+            res.tool_id, res.session_id, assistants.size(),
+            assistants.empty() ? res.reply_text : assistants.back(), client_sid);
+      }
     }).detach();
     return true;
   }
@@ -428,7 +436,8 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
             }
           }
 
-          last_msgs = ReadToolSession("antigravity", res.session_id, 10000);
+          auto cur_msgs = ReadToolSession("antigravity", res.session_id, 10000);
+          if (!cur_msgs.empty()) last_msgs = std::move(cur_msgs);
           tracker.SyncProgress(last_msgs, still_running, emit_delta, emit_message);
           if (!still_running && tracker.HasAnyReply()) break;
           if (emitted_new_question && tick >= 1) break;
@@ -454,7 +463,7 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
               emit_message, emit_final);
         }
         SyncWatchAssistantWatermark("antigravity", res.session_id, tracker.TotalAssistantCount(),
-                                    tracker.LastAssistantText());
+                                    tracker.LastAssistantText(), client_sid);
         return;
       }
 
@@ -494,7 +503,8 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
             continue;
           }
 
-          last_msgs = ReadToolSession("dsh", res.session_id, 10000);
+          auto cur_msgs = ReadToolSession("dsh", res.session_id, 10000);
+          if (!cur_msgs.empty()) last_msgs = std::move(cur_msgs);
           auto step = tracker.SyncProgress(last_msgs, still_running, emit_delta, emit_message);
           if (step.had_change) {
             stable_ticks = 0;
@@ -522,7 +532,7 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
         }
         tracker.EmitFinal(last_msgs, "DSH 桌面端已接收续聊指令", emit_message, emit_final);
         SyncWatchAssistantWatermark("dsh", res.session_id, tracker.TotalAssistantCount(),
-                                    tracker.LastAssistantText());
+                                    tracker.LastAssistantText(), client_sid);
         return;
       }
 
@@ -541,7 +551,8 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
         };
         for (int tick = 0; tick < 80; ++tick) {
           std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-          last_msgs = ReadToolSession("codex", res.session_id, 10000);
+          auto cur_msgs = ReadToolSession("codex", res.session_id, 10000);
+          if (!cur_msgs.empty()) last_msgs = std::move(cur_msgs);
           size_t cur_user_count = 0;
           for (const auto& m : last_msgs) {
             if (m.role == "user") ++cur_user_count;
@@ -563,7 +574,7 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
                 : "消息已加入 Codex 队列，但桌面端暂未开始处理（请确认 Codex 桌面端已打开，或稍后点击右上角刷新）。";
         tracker.EmitFinal(last_msgs, fallback_md, emit_message, emit_final);
         SyncWatchAssistantWatermark("codex", res.session_id, tracker.TotalAssistantCount(),
-                                    tracker.LastAssistantText());
+                                    tracker.LastAssistantText(), client_sid);
         return;
       }
 
@@ -573,6 +584,13 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
                "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
                "\",\"markdown\":\"" + JsonEscape(res.reply_text) + "\"}",
            true, true);
+      if (!res.session_id.empty()) {
+        auto synced_msgs = ReadToolSession(res.tool_id, res.session_id, 10000);
+        auto assistants = TurnMessageTracker::ExtractAssistantMessages(synced_msgs);
+        SyncWatchAssistantWatermark(
+            res.tool_id, res.session_id, assistants.size(),
+            assistants.empty() ? res.reply_text : assistants.back(), client_sid);
+      }
     }).detach();
     return true;
   }

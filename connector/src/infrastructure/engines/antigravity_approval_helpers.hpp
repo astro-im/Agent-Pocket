@@ -226,6 +226,22 @@ inline NativeApprovalMeta ClassifyTranscriptToolCall(const std::string& tool_nam
   return m;
 }
 
+inline bool IsAntigravityArtifactPath(const std::string& target) {
+  std::string t = Trim(target);
+  if (t.empty()) return false;
+  if (t.rfind("~/", 0) == 0) t = HomeDir() + t.substr(1);
+  std::error_code ec;
+  std::filesystem::path brain_root =
+      std::filesystem::weakly_canonical(std::filesystem::path(HomeDir()) / ".gemini" / "antigravity" / "brain", ec);
+  std::filesystem::path resolved = std::filesystem::weakly_canonical(std::filesystem::path(t), ec);
+  std::string brain_str = brain_root.generic_string();
+  std::string res_str = resolved.generic_string();
+  if (brain_str.empty() || res_str.empty()) return false;
+  if (res_str != brain_str && res_str.rfind(brain_str + "/", 0) != 0) return false;
+  return res_str.find("/.system_generated/") == std::string::npos &&
+         (res_str.size() < 18 || res_str.compare(res_str.size() - 18, 18, "/.system_generated") != 0);
+}
+
 inline PendingInteraction ReadValidHookApproval(const std::string& session_id) {
   PendingInteraction out;
   std::string bridge_root = HomeDir() + "/.agent-pocket/agy-bridge";
@@ -245,8 +261,14 @@ inline PendingInteraction ReadValidHookApproval(const std::string& session_id) {
   std::string inbox_a = bridge_root + "/inbox/" + session_id + ".approval." + aid + ".json";
   if (PathExists(inbox_a)) return out;
   std::string risk = ToLowerAscii(Trim(JsonString(d, "risk", "medium")));
+  std::string action_type = ToLowerAscii(Trim(JsonString(d, "action_type")));
+  std::string command = Trim(JsonString(d, "command"));
   std::string perm_mode = ReadAntigravityEffectivePermMode(session_id);
-  if (risk != "high" && (perm_mode == "auto" || HasAntigravityAllowSession(session_id))) {
+  bool auto_allowed = (perm_mode == "auto" || HasAntigravityAllowSession(session_id));
+  if (auto_allowed &&
+      (risk != "high" ||
+       ((action_type == "write_file" || action_type == "edit_file") &&
+        IsAntigravityArtifactPath(command)))) {
     return out;
   }
   out.found = true;

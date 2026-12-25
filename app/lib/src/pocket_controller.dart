@@ -24,6 +24,7 @@ part '../application/pocket_media_actions.dart';
 part '../application/pocket_interaction_sync.dart';
 part '../application/pocket_incoming_handler.dart';
 part '../application/pocket_delivery_tracker.dart';
+part '../application/pocket_machine_update.dart';
 
 class PocketController extends ChangeNotifier {
   static const _appId = EnvConfig.imAppId;
@@ -37,15 +38,21 @@ class PocketController extends ChangeNotifier {
     Future<Directory> Function()? docsDirProvider,
     @visibleForTesting String? clientSecretOverride,
     @visibleForTesting Duration deliveryAckTimeout = const Duration(seconds: 12),
+    @visibleForTesting Duration updateCommandTimeout = const Duration(seconds: 90),
+    @visibleForTesting Duration updateRestartGraceTimeout = const Duration(seconds: 25),
   })  : _sdk = sdk ?? ImSdkFfi(),
         _docsDirProvider = docsDirProvider,
         _clientSecretOverride = clientSecretOverride,
-        _deliveryAckTimeout = deliveryAckTimeout;
+        _deliveryAckTimeout = deliveryAckTimeout,
+        _updateCommandTimeout = updateCommandTimeout,
+        _updateRestartGraceTimeout = updateRestartGraceTimeout;
 
   final ImRelaySdk _sdk;
   final Future<Directory> Function()? _docsDirProvider;
   final String? _clientSecretOverride;
   final Duration _deliveryAckTimeout;
+  final Duration _updateCommandTimeout;
+  final Duration _updateRestartGraceTimeout;
   Directory? _appDocsDirCache;
   Timer? _cacheSaveTimer;
   Timer? _syncTimeoutTimer;
@@ -205,65 +212,8 @@ class PocketController extends ChangeNotifier {
   bool get anyMachineUpdateAvailable => machines.any((m) => m.updateAvailable);
 
   final Map<String, Timer> _updateTimers = {};
-
-  Future<void> triggerConnectorUpdate(String nodeUid) async {
-    PairedMachine? target;
-    for (final m in machines) {
-      if (m.nodeUid == nodeUid) {
-        target = m;
-        break;
-      }
-    }
-    if (target == null) return;
-    if (target.connectorVersion.isEmpty) {
-      target.updating = false;
-      target.updateStatus =
-          '当前电脑运行的是旧版 Connector，暂不支持远程自更新。请点右侧「复制更新命令」在电脑终端执行一次，升级到 v0.2.0 后即可一键远程更新。';
-      notifyListeners();
-      return;
-    }
-    target.updating = true;
-    target.updateStatus = '已下发更新指令，正在电脑端更新并自动重启（约 5~15 秒）…';
-    notifyListeners();
-    await _sdk.sendCustom(
-      toUid: nodeUid,
-      envelope: {
-        'v': 1,
-        'kind': 'connector.update',
-        'id': 'up_${DateTime.now().millisecondsSinceEpoch}',
-      },
-    );
-    _updateTimers.remove(nodeUid)?.cancel();
-    _updateTimers[nodeUid] = Timer(const Duration(seconds: 90), () {
-      _updateTimers.remove(nodeUid);
-      if (target != null && target.updating) {
-        target.updating = false;
-        target.updateStatus = '远程更新等待超时，请点「复制更新命令」在电脑终端手动执行。';
-        notifyListeners();
-      }
-    });
-  }
-
-  void _applyMachineMeta(String nodeUid, Map<String, dynamic> payload) {
-    final host = (payload['host'] ?? '').toString();
-    final os = (payload['os'] ?? '').toString();
-    final ver = (payload['connector_version'] ?? '').toString();
-    final commit = (payload['connector_commit'] ?? '').toString();
-    final latest = (payload['latest_commit'] ?? '').toString();
-    // If an older connector didn't report connector_version at all, mark update available!
-    final hasUpdate = ver.isEmpty ? true : (payload['update_available'] == true);
-    for (final m in machines) {
-      if (m.nodeUid == nodeUid) {
-        if (host.isNotEmpty) m.hostName = host;
-        if (os.isNotEmpty) m.os = os;
-        m.connectorVersion = ver;
-        m.connectorCommit = commit;
-        m.latestCommit = latest;
-        m.updateAvailable = hasUpdate;
-        m.online = true;
-      }
-    }
-  }
+  final Map<String, Timer> _updateRestartGraceTimers = {};
+  final Map<String, _MachineVersionSnapshot> _updatePreSnapshots = {};
 
   void _notifyNewReply(
     PocketSession target,
@@ -970,7 +920,10 @@ class PocketController extends ChangeNotifier {
   final Set<String> _loggingInTools = {};
   final Map<String, Timer> _loginTimers = {};
 
-  void _emitChange() => notifyListeners();
+  void _emitChange() {
+    _reconcileMachineUpdateTimers();
+    notifyListeners();
+  }
 
   @override
   void dispose() {
@@ -981,8 +934,7 @@ class PocketController extends ChangeNotifier {
     _clearAllDeliveryAckTimers();
     _pairTimer?.cancel();
     _pairRejectPollTimer?.cancel();
-    for (final t in _updateTimers.values) { t.cancel(); }
-    _updateTimers.clear();
+    _clearAllMachineUpdateTrackers();
     for (final t in _launchTimers.values) { t.cancel(); }
     _launchTimers.clear();
     _launchingTools.clear();

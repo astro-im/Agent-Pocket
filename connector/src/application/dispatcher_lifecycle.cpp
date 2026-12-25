@@ -299,7 +299,9 @@ void ConnectorDispatcher::MarkPhoneActivity(const std::string& tool, const std::
 void ConnectorDispatcher::SyncWatchAssistantWatermark(const std::string& tool,
                                                       const std::string& sid,
                                                       size_t assistant_count,
-                                                      const std::string& last_text) {
+                                                      const std::string& last_text,
+                                                      const std::string& client_sid,
+                                                      bool release_phone_window) {
   if (tool.empty() || sid.empty()) return;
   std::lock_guard<std::mutex> lk(watch_mu_);
   std::string k = tool + ":" + sid;
@@ -308,6 +310,15 @@ void ConnectorDispatcher::SyncWatchAssistantWatermark(const std::string& tool,
     watch_last_reply_[k] =
         std::to_string(std::hash<std::string>{}(last_text)) + ":" +
         std::to_string(last_text.size());
+  } else if (assistant_count == 0) {
+    watch_last_reply_.erase(k);
+  }
+  if (!client_sid.empty()) {
+    watch_client_sid_[k] = client_sid;
+  }
+  if (release_phone_window) {
+    phone_recent_sec_.erase(k);
+    watch_needs_recheck_.insert(k);
   }
 }
 
@@ -414,6 +425,13 @@ void ConnectorDispatcher::PollDesktopActivity() {
       ++it;
     }
   }
+  for (auto it = watch_needs_recheck_.begin(); it != watch_needs_recheck_.end();) {
+    if (current_keys.find(*it) == current_keys.end()) {
+      it = watch_needs_recheck_.erase(it);
+    } else {
+      ++it;
+    }
+  }
   auto prune_map = [&](std::unordered_map<std::string, std::string>& m) {
     if (m.size() <= 256) return;
     for (auto it = m.begin(); it != m.end();) {
@@ -458,6 +476,7 @@ void ConnectorDispatcher::PollDesktopActivity() {
 
     bool is_new = (watch_updated_.find(k) == watch_updated_.end());
     bool was_pending = (watch_pending_new_.find(k) != watch_pending_new_.end());
+    bool needs_recheck = (watch_needs_recheck_.find(k) != watch_needs_recheck_.end());
     bool updated_changed = (!is_new && watch_updated_[k] != s.updated_at);
     bool prev_running = (!is_new && watch_status_[k] == "RUN_STATE_RUNNING");
     bool now_running = (s.status == "RUN_STATE_RUNNING");
@@ -515,6 +534,10 @@ void ConnectorDispatcher::PollDesktopActivity() {
     }
 
     if (phone_active) {
+      if ((updated_changed || started_running || finished_running) &&
+          (watch_assistant_count_.count(k) > 0 || !watch_last_reply_[k].empty())) {
+        watch_needs_recheck_.insert(k);
+      }
       watch_pending_new_.erase(k);
       continue;
     }
@@ -523,6 +546,7 @@ void ConnectorDispatcher::PollDesktopActivity() {
     std::string eff_title = custom_title.empty() ? s.title : custom_title;
     if (IsTemporarySessionTitle(eff_title)) {
       watch_pending_new_.erase(k);
+      watch_needs_recheck_.erase(k);
       continue;
     }
 
@@ -533,7 +557,8 @@ void ConnectorDispatcher::PollDesktopActivity() {
       continue;
     }
 
-    bool has_state_change = was_pending || updated_changed || started_running || finished_running;
+    bool has_state_change =
+        was_pending || needs_recheck || updated_changed || started_running || finished_running;
     bool check_live_approval = now_running && ToolSupportsRemoteApproval(s.tool_id);
     if (!has_state_change && !check_live_approval) continue;
     watch_pending_new_.erase(k);
@@ -563,35 +588,40 @@ void ConnectorDispatcher::PollDesktopActivity() {
         bool already_tracked =
             (watch_last_approval_.find(k) != watch_last_approval_.end() &&
              watch_last_approval_[k] == pending_a.data_json);
+        bool blocked_on_approval = already_tracked;
         if (!already_tracked) {
           bool require_confirm_poll =
               IsNativeOrHeuristicApproval(pending_a) ||
               IsSessionAutoPermission(s.tool_id, s.session_id);
+          bool confirmed_ready = false;
           if (require_confirm_poll) {
             if (!now_running) {
               watch_candidate_approval_.erase(k);
-              continue;
-            }
-            if (watch_candidate_approval_[k] != aid) {
+            } else if (watch_candidate_approval_[k] != aid) {
               watch_candidate_approval_[k] = aid;
-              continue;
+            } else {
+              confirmed_ready = true;
             }
           } else {
             auto confirmed =
                 ConfirmPendingToolApproval(s.tool_id, s.session_id, pending_a, 250);
-            if (!confirmed.found) {
+            if (confirmed.found) {
+              pending_a = std::move(confirmed);
+              confirmed_ready = true;
+            } else {
               watch_candidate_approval_.erase(k);
-              continue;
             }
-            pending_a = std::move(confirmed);
           }
-          watch_candidate_approval_.erase(k);
-          if (RememberPendingApprovalLocked(s.tool_id, s.session_id, client_sid,
-                                            pending_a.data_json)) {
-            emit_interaction("approval.request", pending_a);
+          if (confirmed_ready) {
+            watch_candidate_approval_.erase(k);
+            if (RememberPendingApprovalLocked(s.tool_id, s.session_id, client_sid,
+                                              pending_a.data_json)) {
+              emit_interaction("approval.request", pending_a);
+            }
+            blocked_on_approval = true;
           }
         }
-        continue;
+        if (blocked_on_approval) continue;
       } else {
         watch_candidate_approval_.erase(k);
       }
@@ -607,9 +637,10 @@ void ConnectorDispatcher::PollDesktopActivity() {
     }
 
     if (!has_state_change) continue;
+    watch_needs_recheck_.erase(k);
 
     // 2. Check for new assistant replies (emitted one-by-one in order) or run-state transition
-    auto msgs = ReadToolSession(s.tool_id, s.session_id, 200);
+    auto msgs = ReadToolSession(s.tool_id, s.session_id, 10000);
     auto cnt_it = watch_assistant_count_.find(k);
     size_t new_count = 0;
     std::string new_sig;

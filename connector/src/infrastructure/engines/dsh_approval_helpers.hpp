@@ -6,6 +6,9 @@
 
 namespace agent_pocket::dsh_detail {
 
+// Checks whether the currently running DSH desktop bridge supports remote approvals.
+bool IsDshBridgeApprovalSupported();
+
 // Queries DSH desktop bridge to check whether a session is actively running.
 bool IsDshSessionRunning(const std::string& norm_sid);
 
