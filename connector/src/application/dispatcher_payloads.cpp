@@ -1,4 +1,5 @@
 #include "application/dispatcher_payloads.hpp"
+#include "application/turn_approval_watcher.hpp"
 
 #include "shell_util.hpp"
 
@@ -14,7 +15,7 @@
 namespace fs = std::filesystem;
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.12"
+#define AGENT_POCKET_VERSION "0.3.13"
 #endif
 #ifndef AGENT_POCKET_GIT_SHA
 #define AGENT_POCKET_GIT_SHA "dev"
@@ -57,7 +58,7 @@ std::string HostName() {
 }
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.12"
+#define AGENT_POCKET_VERSION "0.3.13"
 #endif
 #ifndef AGENT_POCKET_GIT_SHA
 #define AGENT_POCKET_GIT_SHA "dev"
@@ -368,7 +369,9 @@ std::string SerializeSessionsBounded(const std::vector<SessionSummary>& sessions
         ToolSupportsRemoteApproval(s.tool_id) &&
         (s.status == "RUN_STATE_RUNNING" || s.tool_id == "antigravity" || s.tool_id == "dsh");
     bool has_pending_a =
-        can_check_approval && DetectPendingToolApproval(s.tool_id, s.session_id).found;
+        can_check_approval &&
+        IsValidPendingApproval(s.tool_id, s.session_id,
+                               DetectPendingToolApproval(s.tool_id, s.session_id));
     std::ostringstream item;
     if (emitted > 0) item << ",";
     item << "{\"tool_id\":\"" << JsonEscape(s.tool_id) << "\","

@@ -15,6 +15,7 @@ class _HomeShellState extends State<_HomeShell> {
   int _settingsSection = 0; // 0: computers, 1: tools, 2: preferences, 3: account
   StreamSubscription<PocketNotice>? _noticeSub;
   OverlayEntry? _noticeOverlay;
+  PocketNotice? _activeNotice;
   Timer? _noticeTimer;
   bool _otaAutoChecked = false;
 
@@ -22,7 +23,15 @@ class _HomeShellState extends State<_HomeShell> {
   void initState() {
     super.initState();
     _noticeSub = widget.ctrl.notices.listen(_onNotice);
+    widget.ctrl.addListener(_onControllerChanged);
     _scheduleSilentOtaCheck();
+  }
+
+  void _onControllerChanged() {
+    final active = _activeNotice;
+    if (active != null && active.isApproval && !active.session.hasPendingApproval) {
+      _dismissNotice();
+    }
   }
 
   void _scheduleSilentOtaCheck() {
@@ -46,6 +55,7 @@ class _HomeShellState extends State<_HomeShell> {
   @override
   void dispose() {
     _dismissNotice();
+    widget.ctrl.removeListener(_onControllerChanged);
     _noticeSub?.cancel();
     super.dispose();
   }
@@ -55,14 +65,17 @@ class _HomeShellState extends State<_HomeShell> {
     _noticeTimer = null;
     _noticeOverlay?.remove();
     _noticeOverlay = null;
+    _activeNotice = null;
   }
 
   void _onNotice(PocketNotice n) {
     if (!mounted || !widget.ctrl.notifyBannerEnabled) return;
+    if (n.isApproval && !n.session.hasPendingApproval) return;
     _dismissNotice();
     final overlay = Overlay.maybeOf(context);
     if (overlay == null) return;
     final p = _PocketPalette.of(widget.ctrl.isDarkMode);
+    _activeNotice = n;
 
     _noticeOverlay = OverlayEntry(
       builder: (ctx) => _TopNoticeBanner(
@@ -71,7 +84,7 @@ class _HomeShellState extends State<_HomeShell> {
         onDismiss: _dismissNotice,
         onOpen: () {
           _dismissNotice();
-          widget.ctrl.openSession(n.session);
+          widget.ctrl.openSession(n.session, fromApprovalNotice: n.isApproval);
           if (!mounted) return;
           final isWide = MediaQuery.of(context).size.width >= 768;
           if (!isWide) {

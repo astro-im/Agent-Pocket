@@ -1,6 +1,7 @@
 #include "dispatcher.hpp"
 
 #include "application/dispatcher_payloads.hpp"
+#include "application/turn_approval_watcher.hpp"
 #include "infrastructure/storage/jsonl_mirror_store.hpp"
 #include "shell_util.hpp"
 #include "tools.hpp"
@@ -142,7 +143,14 @@ bool ConnectorDispatcher::HandleSessionCommand(const std::string& kind,
     std::string eff_model;
     SessionOptions opts;
     if (!sid.empty()) {
-      pending_a = DetectPendingToolApproval(tool, sid);
+      auto raw_a = DetectPendingToolApproval(tool, sid);
+      if (IsValidPendingApproval(tool, sid, raw_a)) {
+        if (IsNativeOrHeuristicApproval(raw_a) || IsSessionAutoPermission(tool, sid)) {
+          pending_a = ConfirmPendingToolApproval(tool, sid, raw_a, 250);
+        } else {
+          pending_a = std::move(raw_a);
+        }
+      }
       pending_q = DetectPendingToolQuestion(tool, sid);
       running = !pending_a.found && !pending_q.found && IsToolSessionRunning(tool, sid);
       eff_model = DetectToolSessionModel(tool, sid);
@@ -190,8 +198,9 @@ bool ConnectorDispatcher::HandleSessionCommand(const std::string& kind,
                         "\",\"tool\":\"" + JsonEscape(tool) +
                         "\",\"runtime_session_id\":\"" + JsonEscape(sid) +
                         "\",\"approval_id\":\"" + JsonEscape(apr_id) +
-                        "\",\"decision\":\"handled_on_desktop\",\"running\":" +
-                        (running ? "true" : "false") + "}",
+                        "\",\"decision\":\"" +
+                        JsonEscape(ApprovalResolvedDecision(tool, sid)) +
+                        "\",\"running\":" + (running ? "true" : "false") + "}",
                     true, false);
         }
       }

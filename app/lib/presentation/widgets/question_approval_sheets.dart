@@ -315,6 +315,25 @@ class _QuestionBubbleCardState extends State<_QuestionBubbleCard> {
   }
 }
 
+bool _hasApprovalSheetContent(ChatEntry entry) {
+  return entry.approvalActionTitle.trim().isNotEmpty ||
+      entry.approvalCommand.trim().isNotEmpty ||
+      entry.approvalReason.trim().isNotEmpty ||
+      entry.approvalDetail.trim().isNotEmpty ||
+      entry.text.trim().isNotEmpty;
+}
+
+String _resolvedApprovalToastText(ChatEntry entry, PocketSession? session) {
+  if (entry.approvalDecision == 'auto_handled' ||
+      session?.permissionMode == 'auto') {
+    return '该授权已自动处理';
+  }
+  if (entry.approvalDecision == 'handled_on_desktop') {
+    return '该授权已在电脑端处理';
+  }
+  return '该授权已自动处理';
+}
+
 Future<void> _showApprovalDecisionSheet(
   BuildContext context, {
   required PocketController ctrl,
@@ -322,6 +341,18 @@ Future<void> _showApprovalDecisionSheet(
   required ChatEntry entry,
   required PocketSession? session,
 }) async {
+  if (entry.approvalDecision != null || !_hasApprovalSheetContent(entry)) {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(_resolvedApprovalToastText(entry, session)),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    return;
+  }
   await showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -364,7 +395,17 @@ class _ApprovalDecisionSheetState extends State<_ApprovalDecisionSheet> {
   void _onControllerChanged() {
     if (!mounted || _submittingLocal) return;
     if (widget.entry.approvalDecision != null) {
+      final toastText = _resolvedApprovalToastText(widget.entry, widget.session);
+      final messenger = ScaffoldMessenger.maybeOf(context);
       Navigator.of(context).maybePop();
+      messenger
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(toastText),
+            duration: const Duration(seconds: 2),
+          ),
+        );
     } else {
       setState(() {});
     }

@@ -1,0 +1,255 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:agent_pocket_app/src/im_sdk_ffi.dart';
+import 'package:agent_pocket_app/src/pocket_controller.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _StreamTestRelaySdk implements ImRelaySdk {
+  final StreamController<CustomMessageEvent> _incoming =
+      StreamController<CustomMessageEvent>.broadcast();
+  final StreamController<ConnectionSnapshot> _conn =
+      StreamController<ConnectionSnapshot>.broadcast();
+  final List<Map<String, dynamic>> sent = [];
+  int _seq = 1;
+
+  @override
+  Stream<CustomMessageEvent> get customMessages => _incoming.stream;
+
+  @override
+  Stream<ConnectionSnapshot> get connectionSnapshots => _conn.stream;
+
+  @override
+  String sdkVersion() => 'test-1.0.0';
+
+  @override
+  Future<void> initialize({
+    required String storageDir,
+    required String appId,
+    required String clientSecret,
+    required String navUrl,
+  }) async {}
+
+  @override
+  Future<void> connect() async {}
+
+  @override
+  Future<void> openUserDb(String userId) async {}
+
+  @override
+  String loggedInUser() => 'u_owner';
+
+  @override
+  Future<AuthSessionResult> authWithToken(String accessToken) async =>
+      AuthSessionResult(
+        userId: 'u_owner',
+        accessToken: accessToken,
+        expiresAt: DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600,
+      );
+
+  void emitCustom(Map<String, dynamic> envelope, {String msgId = ''}) {
+    final seq = _seq++;
+    _incoming.add(CustomMessageEvent(
+      messageId: msgId.isEmpty ? 'msg_$seq' : msgId,
+      conversationId: 'conv_1',
+      clientNonce: '',
+      senderUserId: 'pc_1',
+      targetId: 'u_owner',
+      direction: 1,
+      customData: jsonEncode(envelope),
+      serverSeq: seq,
+      isPersistent: true,
+    ));
+  }
+
+  @override
+  Future<void> sendCustom({
+    required String toUid,
+    required Map<String, dynamic> envelope,
+    bool needPersist = true,
+    bool needPush = false,
+  }) async {
+    sent.add({'toUid': toUid, 'envelope': envelope});
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+Future<(PocketController, _StreamTestRelaySdk, PocketSession)> _setupSession() async {
+  SharedPreferences.setMockInitialValues({
+    'im_uid': 'u_owner',
+    'im_access_token': 'at_test',
+    'im_token_expires_at': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600,
+  });
+  final tempDir = await Directory.systemTemp.createTemp('ap_multi_stream_test');
+  addTearDown(() async {
+    if (await tempDir.exists()) await tempDir.delete(recursive: true);
+  });
+  final sdk = _StreamTestRelaySdk();
+  final ctrl = PocketController(
+    sdk: sdk,
+    docsDirProvider: () async => tempDir,
+    clientSecretOverride: 'test_secret',
+  );
+  await ctrl.bootstrap();
+  ctrl.relayReady = true;
+  ctrl.pairedNodeUid = 'pc_1';
+  ctrl.pairedHostName = 'MacBook';
+  ctrl.machines.add(PairedMachine(nodeUid: 'pc_1', hostName: 'MacBook', online: true));
+  final sess = PocketSession(
+    localId: 's_multi',
+    runtimeSessionId: 'rt_multi',
+    machineUid: 'pc_1',
+    machineName: 'MacBook',
+    toolId: 'antigravity',
+    projectName: 'Agent-Pocket',
+    cwd: '/repo',
+    title: 'Multi-message turn',
+    updatedAt: '刚刚',
+  );
+  sess.messages.add(ChatEntry(kind: MessageKind.user, text: '请帮我排查并修复'));
+  ctrl.sessions.add(sess);
+  ctrl.activeSession = sess;
+  sdk.sent.clear();
+  return (ctrl, sdk, sess);
+}
+
+void main() {
+  test('splits multi-message turn into sequential bubbles via stream.message + stream.final', () async {
+    final (ctrl, sdk, sess) = await _setupSession();
+
+    // 1. First message starts streaming at seq=0
+    sdk.emitCustom({
+      'v': 1,
+      'kind': 'stream.delta',
+      'payload': {
+        'session_id': 's_multi',
+        'tool': 'antigravity',
+        'runtime_session_id': 'rt_multi',
+        'message_seq': 0,
+        'markdown': '我先读取配置文件…',
+      },
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(sess.messages.length, 2);
+    expect(sess.messages.last.text, '我先读取配置文件…');
+    expect(sess.messages.last.streaming, isTrue);
+
+    // 2. First message finalizes via stream.message(seq=0), second starts streaming at seq=1
+    sdk.emitCustom({
+      'v': 1,
+      'kind': 'stream.message',
+      'payload': {
+        'session_id': 's_multi',
+        'tool': 'antigravity',
+        'runtime_session_id': 'rt_multi',
+        'message_seq': 0,
+        'markdown': '我先读取配置文件，定位到根因了。',
+      },
+    }, msgId: 'm_0');
+    sdk.emitCustom({
+      'v': 1,
+      'kind': 'stream.delta',
+      'payload': {
+        'session_id': 's_multi',
+        'tool': 'antigravity',
+        'runtime_session_id': 'rt_multi',
+        'message_seq': 1,
+        'markdown': '正在修改代码并跑测试…',
+      },
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(sess.running, isTrue);
+    expect(sess.messages.length, 3);
+    expect(sess.messages[1].text, '我先读取配置文件，定位到根因了。');
+    expect(sess.messages[1].streaming, isFalse);
+    expect(sess.messages[2].text, '正在修改代码并跑测试…');
+    expect(sess.messages[2].streaming, isTrue);
+
+    // 3. Second message finalizes and third message arrives as stream.final(seq=2)
+    sdk.emitCustom({
+      'v': 1,
+      'kind': 'stream.message',
+      'payload': {
+        'session_id': 's_multi',
+        'tool': 'antigravity',
+        'runtime_session_id': 'rt_multi',
+        'message_seq': 1,
+        'markdown': '已修改代码并跑完测试。',
+      },
+    }, msgId: 'm_1');
+    sdk.emitCustom({
+      'v': 1,
+      'kind': 'stream.final',
+      'payload': {
+        'session_id': 's_multi',
+        'tool': 'antigravity',
+        'runtime_session_id': 'rt_multi',
+        'message_seq': 2,
+        'markdown': '全部修复完成，测试全部通过。',
+      },
+    }, msgId: 'm_2');
+    await Future<void>.delayed(Duration.zero);
+
+    expect(sess.running, isFalse);
+    expect(
+      sess.messages.map((m) => m.text).toList(),
+      [
+        '请帮我排查并修复',
+        '我先读取配置文件，定位到根因了。',
+        '已修改代码并跑完测试。',
+        '全部修复完成，测试全部通过。',
+      ],
+    );
+    expect(sess.messages.any((m) => m.streaming), isFalse);
+
+    ctrl.dispose();
+  });
+
+  test('desktop multi-message session.notify appends each message in order and only refreshes on non-silent tail', () async {
+    final (ctrl, sdk, sess) = await _setupSession();
+
+    sdk.emitCustom({
+      'v': 1,
+      'kind': 'session.notify',
+      'payload': {
+        'session_id': 's_multi',
+        'tool_id': 'antigravity',
+        'runtime_session_id': 'rt_multi',
+        'running': true,
+        'message_seq': 0,
+        'silent': true,
+        'markdown': '第一步：分析依赖',
+      },
+    });
+    sdk.emitCustom({
+      'v': 1,
+      'kind': 'session.notify',
+      'payload': {
+        'session_id': 's_multi',
+        'tool_id': 'antigravity',
+        'runtime_session_id': 'rt_multi',
+        'running': false,
+        'message_seq': 1,
+        'silent': false,
+        'markdown': '第二步：完成构建',
+      },
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(
+      sess.messages.map((m) => m.text).toList(),
+      ['请帮我排查并修复', '第一步：分析依赖', '第二步：完成构建'],
+    );
+    // Only the non-silent tail triggers session.read
+    final readCalls = sdk.sent
+        .where((e) => (e['envelope'] as Map<String, dynamic>)['kind'] == 'session.read')
+        .toList();
+    expect(readCalls.length, 1);
+
+    ctrl.dispose();
+  });
+}

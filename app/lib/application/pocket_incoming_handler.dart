@@ -187,6 +187,16 @@ extension PocketIncomingHandlerExtension on PocketController {
         if (rawMsgs is List && (!hasLocalStreaming || target.messages.isEmpty)) {
           final keepPendingQuestion = payload['has_pending_question'] == true;
           final keepPendingApproval = payload['has_pending_approval'] == true;
+          final hadPendingApproval = target.hasPendingApproval;
+          if (payload.containsKey('has_pending_approval') &&
+              !keepPendingApproval &&
+              hadPendingApproval) {
+            final resolvedDecision = target.permissionMode == 'auto'
+                ? 'auto_handled'
+                : 'handled_on_desktop';
+            _markPendingApprovalsResolved(target, decision: resolvedDecision);
+            _recordAutoResolvedHintIfNeeded(target, decision: resolvedDecision);
+          }
 
           final preservedPending = target.messages.where((m) {
             if (m.kind == MessageKind.question && m.selectedOption == null) {
@@ -243,7 +253,20 @@ extension PocketIncomingHandlerExtension on PocketController {
           } else {
             bool changed = false;
             if (payload.containsKey('has_pending_approval') && !keepPendingApproval) {
-              changed = _markPendingApprovalsResolved(target) || changed;
+              final resolvedDecision = target.permissionMode == 'auto'
+                  ? 'auto_handled'
+                  : 'handled_on_desktop';
+              final cleared = _markPendingApprovalsResolved(
+                target,
+                decision: resolvedDecision,
+              );
+              if (cleared) {
+                _recordAutoResolvedHintIfNeeded(
+                  target,
+                  decision: resolvedDecision,
+                );
+              }
+              changed = cleared || changed;
             }
             if (payload.containsKey('has_pending_question') && !keepPendingQuestion) {
               changed = _markPendingQuestionsResolved(target) || changed;
@@ -290,26 +313,36 @@ extension PocketIncomingHandlerExtension on PocketController {
       final target = _findSession(payload, senderUid: ev.senderUserId);
       final md = (payload['markdown'] ?? '').toString();
       final sid = (payload['runtime_session_id'] ?? '').toString();
+      final seq = _parseMessageSeq(payload);
       if (target != null && md.isNotEmpty) {
         if (sid.isNotEmpty) target.runtimeSessionId = sid;
         _markSessionOutgoingDelivered(target);
         _markPendingApprovalsResolved(target);
-        ChatEntry? streamingEntry;
-        for (int i = target.messages.length - 1; i >= 0; --i) {
-          if (target.messages[i].streaming) {
-            streamingEntry = target.messages[i];
-            break;
-          }
-        }
-        if (streamingEntry != null) {
-          streamingEntry.text = md;
-        } else {
-          target.messages.add(ChatEntry(
-            kind: MessageKind.assistant,
-            text: md,
-            streaming: true,
-          ));
-        }
+        _applyAssistantStreamEntry(target, text: md, seq: seq, streaming: true);
+        _scheduleSaveWorkspaceCache();
+        _emitChange();
+      }
+      return;
+    }
+
+    if (kind == 'stream.message' && _isPairedMachineUid(ev.senderUserId)) {
+      final target = _findSession(payload, senderUid: ev.senderUserId);
+      final md = (payload['markdown'] ?? '').toString();
+      final sid = (payload['runtime_session_id'] ?? '').toString();
+      final seq = _parseMessageSeq(payload);
+      if (target != null && md.isNotEmpty) {
+        if (sid.isNotEmpty) target.runtimeSessionId = sid;
+        _applySessionMetaFromPayload(target, payload);
+        _markSessionOutgoingDelivered(target);
+        _markPendingApprovalsResolved(target);
+        target.running = true;
+        _applyAssistantStreamEntry(
+          target,
+          text: md,
+          seq: seq,
+          streaming: false,
+          messageId: ev.messageId,
+        );
         _scheduleSaveWorkspaceCache();
         _emitChange();
       }
@@ -320,43 +353,24 @@ extension PocketIncomingHandlerExtension on PocketController {
       final target = _findSession(payload, senderUid: ev.senderUserId);
       final md = (payload['markdown'] ?? '').toString();
       final sid = (payload['runtime_session_id'] ?? '').toString();
+      final seq = _parseMessageSeq(payload);
       if (target != null) {
         if (sid.isNotEmpty) target.runtimeSessionId = sid;
         _applySessionMetaFromPayload(target, payload);
         _markSessionOutgoingDelivered(target);
         target.running = false;
         _markPendingApprovalsResolved(target);
-        ChatEntry? streamingEntry;
-        for (int i = target.messages.length - 1; i >= 0; --i) {
-          if (target.messages[i].streaming) {
-            streamingEntry = target.messages[i];
-            break;
-          }
+        if (md.isNotEmpty) {
+          _applyAssistantStreamEntry(
+            target,
+            text: md,
+            seq: seq,
+            streaming: false,
+            messageId: ev.messageId,
+          );
         }
-        if (streamingEntry != null) {
-          streamingEntry.text = md;
-          streamingEntry.streaming = false;
-          if (ev.messageId.isNotEmpty) streamingEntry.messageId = ev.messageId;
-        } else {
-          // Avoid duplicate assistant bubble only if no user message came after it
-          ChatEntry? lastAssistant;
-          for (int i = target.messages.length - 1; i >= 0; --i) {
-            final k = target.messages[i].kind;
-            if (k == MessageKind.user) break;
-            if (k == MessageKind.assistant) {
-              lastAssistant = target.messages[i];
-              break;
-            }
-          }
-          if (lastAssistant == null || lastAssistant.text != md) {
-            target.messages.add(ChatEntry(
-              kind: MessageKind.assistant,
-              text: md,
-              messageId: ev.messageId,
-            ));
-          } else if (ev.messageId.isNotEmpty && lastAssistant.messageId.isEmpty) {
-            lastAssistant.messageId = ev.messageId;
-          }
+        for (final m in target.messages) {
+          if (m.streaming) m.streaming = false;
         }
         _notifyNewReply(target, md);
         _scheduleSaveWorkspaceCache(immediate: true);
@@ -369,6 +383,8 @@ extension PocketIncomingHandlerExtension on PocketController {
       final tool = (payload['tool_id'] ?? payload['tool'] ?? '').toString();
       final rsid = (payload['runtime_session_id'] ?? '').toString();
       final md = (payload['markdown'] ?? '').toString();
+      final seq = _parseMessageSeq(payload);
+      final silent = payload['silent'] == true;
       if (tool.isNotEmpty && rsid.isNotEmpty) {
         var target = _findSessionExact(payload, senderUid: ev.senderUserId);
         if (target == null) {
@@ -393,21 +409,22 @@ extension PocketIncomingHandlerExtension on PocketController {
         _applySessionMetaFromPayload(target, payload);
         target.running = payload['running'] == true;
         if (md.isNotEmpty && target.messages.isNotEmpty) {
-          ChatEntry? lastAssistant;
-          for (int i = target.messages.length - 1; i >= 0; --i) {
-            if (target.messages[i].kind == MessageKind.assistant) {
-              lastAssistant = target.messages[i];
-              break;
-            }
-          }
-          if (lastAssistant == null || lastAssistant.text != md) {
-            target.messages.add(ChatEntry(kind: MessageKind.assistant, text: md));
-          }
+          _applyAssistantStreamEntry(
+            target,
+            text: md,
+            seq: seq,
+            streaming: false,
+            messageId: ev.messageId,
+          );
         }
-        _notifyNewReply(target, md.isEmpty ? '电脑端会话有新进展' : md);
+        if (!silent) {
+          _notifyNewReply(target, md.isEmpty ? '电脑端会话有新进展' : md);
+        }
         _scheduleSaveWorkspaceCache();
         _emitChange();
-        if (activeSession == target && !target.messages.any((m) => m.streaming)) {
+        if (!silent &&
+            activeSession == target &&
+            !target.messages.any((m) => m.streaming)) {
           unawaited(_requestSessionHistory(target, showLoading: false));
         }
       }
@@ -752,7 +769,18 @@ extension PocketIncomingHandlerExtension on PocketController {
         if (shortUpd.isNotEmpty) existing.updatedAt = shortUpd;
         final isRunning = status == 'RUN_STATE_RUNNING';
         if (item['has_pending_approval'] == false) {
-          _markPendingApprovalsResolved(existing);
+          final resolvedDecision = existing.permissionMode == 'auto'
+              ? 'auto_handled'
+              : 'handled_on_desktop';
+          if (_markPendingApprovalsResolved(
+            existing,
+            decision: resolvedDecision,
+          )) {
+            _recordAutoResolvedHintIfNeeded(
+              existing,
+              decision: resolvedDecision,
+            );
+          }
         }
         if (tool == 'antigravity' && status.isNotEmpty && !isRunning) {
           _markPendingApprovalsResolved(existing);
@@ -822,6 +850,83 @@ extension PocketIncomingHandlerExtension on PocketController {
 
     // Keep most recently updated sessions on top.
     sessions.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+  }
+
+  int? _parseMessageSeq(Map<String, dynamic> payload) {
+    final raw = payload['message_seq'];
+    if (raw is int) return raw;
+    if (raw is num) return raw.toInt();
+    if (raw is String) return int.tryParse(raw);
+    return null;
+  }
+
+  void _applyAssistantStreamEntry(
+    PocketSession target, {
+    required String text,
+    required int? seq,
+    required bool streaming,
+    String messageId = '',
+  }) {
+    ChatEntry? streamingEntry;
+    for (int i = target.messages.length - 1; i >= 0; --i) {
+      if (target.messages[i].streaming) {
+        streamingEntry = target.messages[i];
+        break;
+      }
+    }
+    if (streamingEntry != null) {
+      if (seq == null ||
+          streamingEntry.streamSeq == null ||
+          streamingEntry.streamSeq == seq) {
+        streamingEntry.text = text;
+        streamingEntry.streaming = streaming;
+        if (seq != null) streamingEntry.streamSeq = seq;
+        if (!streaming && messageId.isNotEmpty) {
+          streamingEntry.messageId = messageId;
+        }
+        return;
+      }
+      if (seq > streamingEntry.streamSeq!) {
+        streamingEntry.streaming = false;
+      }
+    }
+
+    ChatEntry? lastAssistant;
+    for (int i = target.messages.length - 1; i >= 0; --i) {
+      final entry = target.messages[i];
+      if (entry.kind == MessageKind.user) break;
+      if (entry.kind == MessageKind.assistant) {
+        lastAssistant ??= entry;
+        if (seq != null && entry.streamSeq == seq) {
+          entry.text = text;
+          entry.streaming = streaming;
+          if (!streaming && messageId.isNotEmpty) {
+            entry.messageId = messageId;
+          }
+          return;
+        }
+      }
+    }
+
+    if (lastAssistant != null &&
+        lastAssistant.text == text &&
+        (seq == null || lastAssistant.streamSeq == null)) {
+      if (seq != null) lastAssistant.streamSeq = seq;
+      if (!streaming &&
+          messageId.isNotEmpty &&
+          lastAssistant.messageId.isEmpty) {
+        lastAssistant.messageId = messageId;
+      }
+      return;
+    }
+
+    target.messages.add(ChatEntry(
+      kind: MessageKind.assistant,
+      text: text,
+      streaming: streaming,
+      streamSeq: seq,
+      messageId: streaming ? '' : messageId,
+    ));
   }
 
   String _shortTime(String iso) {

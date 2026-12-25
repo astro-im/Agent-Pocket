@@ -1,6 +1,8 @@
 #include "dispatcher.hpp"
 
 #include "application/dispatcher_payloads.hpp"
+#include "application/turn_approval_watcher.hpp"
+#include "application/turn_message_stream.hpp"
 #include "infrastructure/os/engine_helpers.hpp"
 #include "infrastructure/qr/pairing_qr.hpp"
 #include "shell_util.hpp"
@@ -294,6 +296,21 @@ void ConnectorDispatcher::MarkPhoneActivity(const std::string& tool, const std::
   phone_recent_sec_[tool + ":" + sid] = NowSec();
 }
 
+void ConnectorDispatcher::SyncWatchAssistantWatermark(const std::string& tool,
+                                                      const std::string& sid,
+                                                      size_t assistant_count,
+                                                      const std::string& last_text) {
+  if (tool.empty() || sid.empty()) return;
+  std::lock_guard<std::mutex> lk(watch_mu_);
+  std::string k = tool + ":" + sid;
+  watch_assistant_count_[k] = assistant_count;
+  if (!last_text.empty()) {
+    watch_last_reply_[k] =
+        std::to_string(std::hash<std::string>{}(last_text)) + ":" +
+        std::to_string(last_text.size());
+  }
+}
+
 void ConnectorDispatcher::PollDesktopActivity() {
   if (revoked_.load()) return;
   std::string cur_owner;
@@ -410,7 +427,17 @@ void ConnectorDispatcher::PollDesktopActivity() {
   prune_map(watch_updated_);
   prune_map(watch_status_);
   prune_map(watch_last_reply_);
+  if (watch_assistant_count_.size() > 256) {
+    for (auto it = watch_assistant_count_.begin(); it != watch_assistant_count_.end();) {
+      if (current_keys.find(it->first) == current_keys.end()) {
+        it = watch_assistant_count_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
   prune_map(watch_last_approval_);
+  prune_map(watch_candidate_approval_);
   prune_map(watch_last_question_);
   prune_map(watch_client_sid_);
 
@@ -449,7 +476,8 @@ void ConnectorDispatcher::PollDesktopActivity() {
     // even before s.updated_at ticks or while phone_active window is still warm.
     if (tracked_a) {
       auto cur_a = DetectPendingToolApproval(s.tool_id, s.session_id);
-      if (!cur_a.found) {
+      if (!IsValidPendingApproval(s.tool_id, s.session_id, cur_a)) {
+        watch_candidate_approval_.erase(k);
         std::string prev_csid, prev_a;
         if (ConsumeClearedApprovalLocked(s.tool_id, s.session_id, &prev_csid, &prev_a)) {
           SendReply(owner_user_id_, "approval.resolved",
@@ -458,8 +486,9 @@ void ConnectorDispatcher::PollDesktopActivity() {
                         "\",\"runtime_session_id\":\"" + JsonEscape(s.session_id) +
                         "\",\"approval_id\":\"" +
                         JsonEscape(ExtractJsonStringField(prev_a, "approval_id")) +
-                        "\",\"decision\":\"handled_on_desktop\",\"running\":" +
-                        (now_running ? "true" : "false") + "}",
+                        "\",\"decision\":\"" +
+                        JsonEscape(ApprovalResolvedDecision(s.tool_id, s.session_id)) +
+                        "\",\"running\":" + (now_running ? "true" : "false") + "}",
                     true, false);
         }
       }
@@ -529,11 +558,42 @@ void ConnectorDispatcher::PollDesktopActivity() {
                   true, true);
       };
       auto pending_a = DetectPendingToolApproval(s.tool_id, s.session_id);
-      if (pending_a.found) {
-        if (RememberPendingApprovalLocked(s.tool_id, s.session_id, client_sid, pending_a.data_json)) {
-          emit_interaction("approval.request", pending_a);
+      if (IsValidPendingApproval(s.tool_id, s.session_id, pending_a)) {
+        std::string aid = Trim(ExtractJsonStringField(pending_a.data_json, "approval_id"));
+        bool already_tracked =
+            (watch_last_approval_.find(k) != watch_last_approval_.end() &&
+             watch_last_approval_[k] == pending_a.data_json);
+        if (!already_tracked) {
+          bool require_confirm_poll =
+              IsNativeOrHeuristicApproval(pending_a) ||
+              IsSessionAutoPermission(s.tool_id, s.session_id);
+          if (require_confirm_poll) {
+            if (!now_running) {
+              watch_candidate_approval_.erase(k);
+              continue;
+            }
+            if (watch_candidate_approval_[k] != aid) {
+              watch_candidate_approval_[k] = aid;
+              continue;
+            }
+          } else {
+            auto confirmed =
+                ConfirmPendingToolApproval(s.tool_id, s.session_id, pending_a, 250);
+            if (!confirmed.found) {
+              watch_candidate_approval_.erase(k);
+              continue;
+            }
+            pending_a = std::move(confirmed);
+          }
+          watch_candidate_approval_.erase(k);
+          if (RememberPendingApprovalLocked(s.tool_id, s.session_id, client_sid,
+                                            pending_a.data_json)) {
+            emit_interaction("approval.request", pending_a);
+          }
         }
         continue;
+      } else {
+        watch_candidate_approval_.erase(k);
       }
       if (has_state_change) {
         auto pending_q = DetectPendingToolQuestion(s.tool_id, s.session_id);
@@ -548,35 +608,36 @@ void ConnectorDispatcher::PollDesktopActivity() {
 
     if (!has_state_change) continue;
 
-    // 2. Check for new assistant reply or desktop run-state transition
-    auto msgs = ReadToolSession(s.tool_id, s.session_id, 4);
-    std::string latest_assistant;
-    for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) {
-      if (it->role == "assistant" && !it->text.empty()) {
-        latest_assistant = it->text;
-        break;
-      }
+    // 2. Check for new assistant replies (emitted one-by-one in order) or run-state transition
+    auto msgs = ReadToolSession(s.tool_id, s.session_id, 200);
+    auto cnt_it = watch_assistant_count_.find(k);
+    size_t new_count = 0;
+    std::string new_sig;
+    auto to_emit = TurnMessageTracker::CollectDesktopNotifyMessages(
+        msgs, cnt_it != watch_assistant_count_.end(),
+        cnt_it != watch_assistant_count_.end() ? cnt_it->second : 0,
+        watch_last_reply_[k], &new_count, &new_sig);
+    if (!to_emit.empty()) {
+      watch_assistant_count_[k] = new_count;
+      watch_last_reply_[k] = new_sig;
     }
-    bool notified = false;
-    if (!latest_assistant.empty()) {
-      std::string reply_sig =
-          std::to_string(std::hash<std::string>{}(latest_assistant)) + ":" +
-          std::to_string(latest_assistant.size());
-      if (reply_sig != watch_last_reply_[k]) {
-        watch_last_reply_[k] = reply_sig;
-        notified = true;
-        SendReply(owner_user_id_, "session.notify",
-                  "{\"session_id\":\"" + JsonEscape(client_sid) +
-                      "\",\"tool_id\":\"" + JsonEscape(s.tool_id) +
-                      "\",\"runtime_session_id\":\"" + JsonEscape(s.session_id) +
-                      "\",\"title\":\"" + JsonEscape(eff_title) +
-                      "\",\"project_name\":\"" + JsonEscape(proj_name) +
-                      "\",\"project_path\":\"" + JsonEscape(proj_path) +
-                      "\",\"updated_at\":\"" + JsonEscape(s.updated_at) +
-                      "\",\"running\":" + (now_running ? "true" : "false") +
-                      ",\"markdown\":\"" + JsonEscape(latest_assistant) + "\"}",
-                  true, true);
-      }
+
+    bool notified = !to_emit.empty();
+    for (size_t i = 0; i < to_emit.size(); ++i) {
+      bool is_last = (i + 1 == to_emit.size());
+      SendReply(owner_user_id_, "session.notify",
+                "{\"session_id\":\"" + JsonEscape(client_sid) +
+                    "\",\"tool_id\":\"" + JsonEscape(s.tool_id) +
+                    "\",\"runtime_session_id\":\"" + JsonEscape(s.session_id) +
+                    "\",\"title\":\"" + JsonEscape(eff_title) +
+                    "\",\"project_name\":\"" + JsonEscape(proj_name) +
+                    "\",\"project_path\":\"" + JsonEscape(proj_path) +
+                    "\",\"updated_at\":\"" + JsonEscape(s.updated_at) +
+                    "\",\"running\":" + (now_running ? "true" : "false") +
+                    ",\"message_seq\":" + std::to_string(to_emit[i].first) +
+                    ",\"silent\":" + (is_last ? "false" : "true") +
+                    ",\"markdown\":\"" + JsonEscape(to_emit[i].second) + "\"}",
+                true, is_last);
     }
     if (!notified && (started_running || finished_running)) {
       SendReply(owner_user_id_, "session.status",

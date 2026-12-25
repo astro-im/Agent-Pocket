@@ -69,6 +69,10 @@ class ConnectorDispatcher {
 
  private:
   void MarkPhoneActivity(const std::string& tool, const std::string& sid);
+  void SyncWatchAssistantWatermark(const std::string& tool,
+                                   const std::string& sid,
+                                   size_t assistant_count,
+                                   const std::string& last_text);
   bool RememberPendingApprovalLocked(const std::string& tool,
                                      const std::string& sid,
                                      const std::string& client_sid,
@@ -135,8 +139,10 @@ class ConnectorDispatcher {
   std::unordered_map<std::string, std::string> watch_updated_;
   std::unordered_map<std::string, std::string> watch_status_;
   std::unordered_map<std::string, std::string> watch_last_reply_;
+  std::unordered_map<std::string, size_t> watch_assistant_count_;
   std::unordered_map<std::string, std::string> watch_last_question_;
   std::unordered_map<std::string, std::string> watch_last_approval_;
+  std::unordered_map<std::string, std::string> watch_candidate_approval_;
   std::unordered_map<std::string, std::string> watch_client_sid_;
   std::unordered_set<std::string> watch_pending_new_;
   std::unordered_map<std::string, int64_t> phone_recent_sec_;

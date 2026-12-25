@@ -3,6 +3,7 @@
 #include "infrastructure/os/engine_helpers.hpp"
 #include "infrastructure/storage/json_sqlite_helpers.hpp"
 #include "infrastructure/storage/jsonl_mirror_store.hpp"
+#include "infrastructure/storage/session_config_store.hpp"
 #include "shell_util.hpp"
 #include "tools.hpp"
 
@@ -102,6 +103,49 @@ inline std::string ToLowerAscii(std::string s) {
   return s;
 }
 
+inline std::string ReadAntigravityEffectivePermMode(const std::string& session_id) {
+  if (session_id.empty()) return "";
+  std::string perm_path =
+      HomeDir() + "/.agent-pocket/agy-bridge/sessions/" + session_id + ".permission";
+  if (PathExists(perm_path)) {
+    std::ifstream in(perm_path);
+    std::string raw;
+    if (std::getline(in, raw)) {
+      std::string mode = ToLowerAscii(Trim(raw));
+      if (mode == "plan" || mode == "ask" || mode == "auto") return mode;
+    }
+  }
+  std::string stored =
+      ToLowerAscii(Trim(SessionConfigStore::Load("antigravity", session_id).permission_mode));
+  if (stored == "plan" || stored == "ask" || stored == "auto") return stored;
+  return "";
+}
+
+inline bool HasAntigravityAllowSession(const std::string& session_id) {
+  if (session_id.empty()) return false;
+  return PathExists(HomeDir() + "/.agent-pocket/agy-bridge/sessions/" + session_id +
+                    ".allow_session");
+}
+
+inline bool IsSafeReadonlyAntigravityCommand(const std::string& cmd) {
+  std::string s = Trim(cmd);
+  if (s.empty()) return true;
+  for (const char* tok : {">", ">>", "$(", "`", "&&", "||", ";"}) {
+    if (s.find(tok) != std::string::npos) return false;
+  }
+  std::string lo = ToLowerAscii(s);
+  for (const char* prefix :
+       {"ls", "pwd", "cat ", "head ", "tail ", "wc ", "which ", "whereis ", "echo ", "printf ",
+        "find ", "rg ", "grep ", "git status", "git diff", "git log", "git branch", "git show",
+        "git rev-parse", "git describe", "stat ", "file ", "uname", "whoami", "date", "env",
+        "printenv"}) {
+    std::string p(prefix);
+    std::string trimmed_p = Trim(p);
+    if (lo == trimmed_p || lo.rfind(p, 0) == 0) return true;
+  }
+  return false;
+}
+
 inline bool IsHighRiskAntigravityCommand(const std::string& cmd) {
   std::string lo = ToLowerAscii(cmd);
   for (const char* kw :
@@ -130,9 +174,12 @@ inline NativeApprovalMeta ClassifyTranscriptToolCall(const std::string& tool_nam
   std::string lo = ToLowerAscii(Trim(tool_name));
   if (lo == "run_command" || lo == "bash" || lo == "shell" || lo == "exec_command" ||
       lo == "run_shell_command" || lo == "send_command_input") {
+    m.command = FirstTranscriptArg(args, {"CommandLine", "command", "cmd", "script", "Input"});
+    if (m.command.empty() || IsSafeReadonlyAntigravityCommand(m.command)) {
+      return m;
+    }
     m.sensitive = true;
     m.action_type = "run_command";
-    m.command = FirstTranscriptArg(args, {"CommandLine", "command", "cmd", "script", "Input"});
     m.cwd = FirstTranscriptArg(args, {"Cwd", "cwd", "workdir", "working_directory"});
     std::string summary = FirstTranscriptArg(args, {"toolSummary", "description", "reason"});
     m.action_title = summary.empty() ? "桌面授权 · 运行终端命令" : ("桌面授权 · " + summary);
@@ -143,7 +190,7 @@ inline NativeApprovalMeta ClassifyTranscriptToolCall(const std::string& tool_nam
       int parsed = std::atoi(wraw.c_str());
       if (parsed > 0) wait_ms = std::clamp(parsed, 1000, 10000);
     }
-    m.min_wait_sec = (wait_ms / 1000) + 3;
+    m.min_wait_sec = std::max(10, (wait_ms / 1000) + 5);
     return m;
   }
   if (lo == "write_file" || lo == "edit_file" || lo == "write_to_file" ||
@@ -156,7 +203,7 @@ inline NativeApprovalMeta ClassifyTranscriptToolCall(const std::string& tool_nam
     m.command = FirstTranscriptArg(args, {"Path", "TargetFile", "path", "file_path", "target_file"});
     if (!m.command.empty()) m.cwd = std::filesystem::path(m.command).parent_path().string();
     m.risk = is_del ? "high" : "medium";
-    m.min_wait_sec = 4;
+    m.min_wait_sec = 8;
     return m;
   }
   if (lo == "call_mcp_tool" || lo.rfind("mcp_", 0) == 0 || lo.rfind("browser_", 0) == 0 ||
@@ -173,7 +220,7 @@ inline NativeApprovalMeta ClassifyTranscriptToolCall(const std::string& tool_nam
                                 : ("桌面授权 · MCP " + (sub.empty() ? tool_name : sub));
     m.command = sub.empty() ? tool_name : sub;
     m.risk = "medium";
-    m.min_wait_sec = 6;
+    m.min_wait_sec = 10;
     return m;
   }
   return m;
@@ -181,8 +228,8 @@ inline NativeApprovalMeta ClassifyTranscriptToolCall(const std::string& tool_nam
 
 inline PendingInteraction ReadValidHookApproval(const std::string& session_id) {
   PendingInteraction out;
-  std::string hook_a =
-      HomeDir() + "/.agent-pocket/agy-bridge/pending/" + session_id + ".approval.json";
+  std::string bridge_root = HomeDir() + "/.agent-pocket/agy-bridge";
+  std::string hook_a = bridge_root + "/pending/" + session_id + ".approval.json";
   if (!PathExists(hook_a)) return out;
   std::ifstream af(hook_a);
   std::ostringstream ass;
@@ -190,9 +237,17 @@ inline PendingInteraction ReadValidHookApproval(const std::string& session_id) {
   std::string ajson = Trim(ass.str());
   if (ajson.empty()) return out;
   nlohmann::json d;
-  if (ParseJsonText(ajson, &d) && d.is_object()) {
-    int64_t exp = JsonInt64(d, "expires_at_ms", 0);
-    if (exp > 0 && NowEpochMs() > exp + 15000) return out;
+  if (!ParseJsonText(ajson, &d) || !d.is_object()) return out;
+  std::string aid = Trim(JsonString(d, "approval_id"));
+  if (aid.empty()) return out;
+  int64_t exp = JsonInt64(d, "expires_at_ms", 0);
+  if (exp > 0 && NowEpochMs() >= exp) return out;
+  std::string inbox_a = bridge_root + "/inbox/" + session_id + ".approval." + aid + ".json";
+  if (PathExists(inbox_a)) return out;
+  std::string risk = ToLowerAscii(Trim(JsonString(d, "risk", "medium")));
+  std::string perm_mode = ReadAntigravityEffectivePermMode(session_id);
+  if (risk != "high" && (perm_mode == "auto" || HasAntigravityAllowSession(session_id))) {
+    return out;
   }
   out.found = true;
   out.can_reply_remotely = true;
@@ -236,6 +291,10 @@ inline PendingInteraction BuildNativeApprovalInteraction(const std::string& sess
 inline PendingInteraction DetectNativeAntigravityApproval(
     const std::string& session_id,
     const std::function<bool()>& is_session_running) {
+  std::string perm_mode = ReadAntigravityEffectivePermMode(session_id);
+  if (perm_mode == "plan") return {};
+  bool auto_or_allow_session = (perm_mode == "auto" || HasAntigravityAllowSession(session_id));
+
   std::string tr_path = HomeDir() + "/.gemini/antigravity/brain/" + session_id +
                         "/.system_generated/logs/transcript.jsonl";
   if (!PathExists(tr_path)) return {};
@@ -282,6 +341,7 @@ inline PendingInteraction DetectNativeAntigravityApproval(
       }
     }
     if (!target_tc || (now_sec - created_sec) < meta.min_wait_sec) break;
+    if (auto_or_allow_session && meta.risk != "high") break;
     if (!is_session_running || !is_session_running()) break;
     return BuildNativeApprovalInteraction(session_id, JsonInt64(d, "step_index", 0), created_sec,
                                           *target_tc, meta);

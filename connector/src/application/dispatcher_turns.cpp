@@ -3,6 +3,7 @@
 #include "application/attachment_resolver.hpp"
 #include "application/dispatcher_payloads.hpp"
 #include "application/turn_approval_watcher.hpp"
+#include "application/turn_message_stream.hpp"
 #include "shell_util.hpp"
 #include "tools.hpp"
 
@@ -111,9 +112,10 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
              true, false);
       }
 
-      // For async desktop_live tools (Antigravity & DSH bridge), poll & stream real assistant reply.
+      // For async desktop_live tools (Antigravity & DSH bridge), poll & stream real assistant replies.
       if (tool == "antigravity" || (tool == "dsh" && res.mode == "desktop_live")) {
-        std::string last_text;
+        TurnMessageTracker tracker;
+        std::vector<SessionMessage> last_msgs;
         std::string last_question_sig;
         TurnApprovalPollState approval_state;
         int stable_ticks = 0;
@@ -121,6 +123,22 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
                                  const std::string& d) { RememberPendingApproval(t, r, c, d); };
         auto consume_a = [this](const std::string& t, const std::string& r, std::string* oc,
                                 std::string* od) { return ConsumeClearedApproval(t, r, oc, od); };
+        auto build_stream_payload = [&](size_t seq, const std::string& md) {
+          return "{\"session_id\":\"" + JsonEscape(client_sid) +
+                 "\",\"tool\":\"" + JsonEscape(tool) +
+                 "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
+                 "\",\"message_seq\":" + std::to_string(seq) +
+                 ",\"markdown\":\"" + JsonEscape(md) + "\"}";
+        };
+        auto emit_delta = [&](size_t seq, const std::string& md) {
+          emit("stream.delta", build_stream_payload(seq, md), false, false);
+        };
+        auto emit_message = [&](size_t seq, const std::string& md) {
+          emit("stream.message", build_stream_payload(seq, md), true, false);
+        };
+        auto emit_final = [&](size_t seq, const std::string& md) {
+          emit("stream.final", build_stream_payload(seq, md), true, true);
+        };
         for (int tick = 0; tick < 80; ++tick) {
           std::this_thread::sleep_for(std::chrono::milliseconds(1500));
 
@@ -165,51 +183,45 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
             }
           }
 
-          auto msgs = ReadToolSession(tool, res.session_id, 6);
-          std::string latest_assistant;
-          for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) {
-            if (it->role == "assistant" && !it->text.empty()) {
-              latest_assistant = it->text;
-              break;
-            }
-          }
-
-          if (!latest_assistant.empty() && latest_assistant != last_text) {
-            last_text = latest_assistant;
+          last_msgs = ReadToolSession(tool, res.session_id, 10000);
+          auto step = tracker.SyncProgress(last_msgs, still_running, emit_delta, emit_message);
+          if (step.had_change) {
             stable_ticks = 0;
-            // Only emit stream.delta while still running; if already idle, break and emit stream.final once.
-            if (tool == "antigravity" && !still_running) {
-              break;
-            }
-            emit("stream.delta",
-                 "{\"session_id\":\"" + JsonEscape(client_sid) +
-                     "\",\"tool\":\"" + JsonEscape(tool) +
-                     "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
-                     "\",\"markdown\":\"" + JsonEscape(last_text) + "\"}",
-                 false, false);
-          } else if (!last_text.empty()) {
+            if (tool == "antigravity" && !still_running) break;
+          } else if (step.has_any_reply) {
             ++stable_ticks;
           }
 
           if (tool == "antigravity") {
-            if (!still_running && !last_text.empty()) break;
+            if (!still_running && tracker.HasAnyReply()) break;
             if (!still_running && tick >= 2) break;
           } else {
-            // DSH desktop bridge: finish once idle with reply, or text stable while idle
-            if (!still_running && !last_text.empty() && stable_ticks >= 1) break;
-            if (!still_running && tick >= 4 && !last_text.empty()) break;
+            if (!still_running && tracker.HasAnyReply() && stable_ticks >= 1) break;
+            if (!still_running && tick >= 4 && tracker.HasAnyReply()) break;
           }
         }
 
-        std::string final_md = last_text.empty()
-                                   ? "任务已在桌面端启动，暂未读取到最终文本（可在桌面端查看实时过程）"
-                                   : last_text;
-        emit("stream.final",
-             "{\"session_id\":\"" + JsonEscape(client_sid) +
-                 "\",\"tool\":\"" + JsonEscape(tool) +
-                 "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
-                 "\",\"markdown\":\"" + JsonEscape(final_md) + "\"}",
-             true, true);
+        {
+          std::string prev_csid, prev_a;
+          if (ConsumeClearedApproval(tool, res.session_id, &prev_csid, &prev_a)) {
+            emit("approval.resolved",
+                 "{\"session_id\":\"" + JsonEscape(client_sid) +
+                     "\",\"tool\":\"" + JsonEscape(tool) +
+                     "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
+                     "\",\"approval_id\":\"" +
+                     JsonEscape(ExtractJsonStringField(prev_a, "approval_id")) +
+                     "\",\"decision\":\"" +
+                     JsonEscape(ApprovalResolvedDecision(tool, res.session_id)) +
+                     "\",\"running\":false}",
+                 true, false);
+          }
+        }
+        tracker.EmitFinal(
+            last_msgs,
+            "任务已在桌面端启动，暂未读取到最终文本（可在桌面端查看实时过程）",
+            emit_message, emit_final);
+        SyncWatchAssistantWatermark(tool, res.session_id, tracker.TotalAssistantCount(),
+                                    tracker.LastAssistantText());
         return;
       }
 
@@ -262,18 +274,14 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
              true, true);
         return;
       }
-      // Snapshot previous messages before sending so we detect the new turn's reply.
-      std::string prev_assistant;
-      size_t prev_assistant_count = 0;
+      // Snapshot previous messages before sending so we detect all new messages in this turn.
+      std::vector<SessionMessage> before_msgs;
       size_t prev_user_count = 0;
       std::string prev_question_sig;
       if (tool == "dsh" || tool == "antigravity" || tool == "codex") {
-        auto before = ReadToolSession(tool, sid, 10000);
-        for (const auto& m : before) {
-          if (m.role == "assistant") {
-            ++prev_assistant_count;
-            prev_assistant = m.text;
-          } else if (m.role == "user") {
+        before_msgs = ReadToolSession(tool, sid, 10000);
+        for (const auto& m : before_msgs) {
+          if (m.role == "user") {
             ++prev_user_count;
           }
         }
@@ -346,17 +354,38 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
              true, false);
       }
 
+      auto build_turn_payload = [&](const std::string& t_id, size_t seq, const std::string& md) {
+        return "{\"session_id\":\"" + JsonEscape(client_sid) +
+               "\",\"tool\":\"" + JsonEscape(t_id) +
+               "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
+               "\",\"message_seq\":" + std::to_string(seq) +
+               ",\"markdown\":\"" + JsonEscape(md) + "\"}";
+      };
+
       if (tool == "antigravity") {
-        std::string last_text;
+        TurnMessageTracker tracker;
+        bool is_in_session = (res.mode == "hook_live_question" || res.mode == "sidecar_live");
+        if (is_in_session && res.session_id == sid) {
+          tracker.CaptureBaseline(before_msgs);
+        }
+        std::vector<SessionMessage> last_msgs;
         std::string last_question_sig =
             (res.session_id == sid) ? prev_question_sig : std::string();
         bool emitted_new_question = false;
         TurnApprovalPollState approval_state;
-        bool is_in_session = (res.mode == "hook_live_question" || res.mode == "sidecar_live");
         auto remember_a = [this](const std::string& t, const std::string& r, const std::string& c,
                                  const std::string& d) { RememberPendingApproval(t, r, c, d); };
         auto consume_a = [this](const std::string& t, const std::string& r, std::string* oc,
                                 std::string* od) { return ConsumeClearedApproval(t, r, oc, od); };
+        auto emit_delta = [&](size_t seq, const std::string& md) {
+          emit("stream.delta", build_turn_payload("antigravity", seq, md), false, false);
+        };
+        auto emit_message = [&](size_t seq, const std::string& md) {
+          emit("stream.message", build_turn_payload("antigravity", seq, md), true, false);
+        };
+        auto emit_final = [&](size_t seq, const std::string& md) {
+          emit("stream.final", build_turn_payload("antigravity", seq, md), true, true);
+        };
         for (int tick = 0; tick < 80; ++tick) {
           std::this_thread::sleep_for(std::chrono::milliseconds(1500));
           MarkPhoneActivity("antigravity", res.session_id);
@@ -399,56 +428,57 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
             }
           }
 
-          auto msgs = ReadToolSession("antigravity", res.session_id, 10000);
-          std::string latest_assistant;
-          size_t cur_assistant_count = 0;
-          for (const auto& m : msgs) {
-            if (m.role == "assistant" && !m.text.empty()) {
-              ++cur_assistant_count;
-              latest_assistant = m.text;
-            }
-          }
-          bool is_new_reply = !latest_assistant.empty() &&
-                              (!is_in_session ||
-                               cur_assistant_count > prev_assistant_count ||
-                               latest_assistant != prev_assistant);
-          if (is_new_reply && latest_assistant != last_text) {
-            last_text = latest_assistant;
-            if (still_running) {
-              emit("stream.delta",
-                   "{\"session_id\":\"" + JsonEscape(client_sid) +
-                       "\",\"tool\":\"antigravity\",\"runtime_session_id\":\"" +
-                       JsonEscape(res.session_id) + "\",\"markdown\":\"" +
-                       JsonEscape(last_text) + "\"}",
-                   false, false);
-            }
-          }
-          if (!still_running && !last_text.empty()) break;
+          last_msgs = ReadToolSession("antigravity", res.session_id, 10000);
+          tracker.SyncProgress(last_msgs, still_running, emit_delta, emit_message);
+          if (!still_running && tracker.HasAnyReply()) break;
           if (emitted_new_question && tick >= 1) break;
         }
-        if (!last_text.empty() || !emitted_new_question) {
-          std::string final_md =
-              last_text.empty()
-                  ? "Antigravity 已在原会话启动执行，请稍后刷新查看进度"
-                  : last_text;
-          emit("stream.final",
-               "{\"session_id\":\"" + JsonEscape(client_sid) +
-                   "\",\"tool\":\"antigravity\",\"runtime_session_id\":\"" +
-                   JsonEscape(res.session_id) + "\",\"markdown\":\"" +
-                   JsonEscape(final_md) + "\"}",
-               true, true);
+        {
+          std::string prev_csid, prev_a;
+          if (ConsumeClearedApproval("antigravity", res.session_id, &prev_csid, &prev_a)) {
+            emit("approval.resolved",
+                 "{\"session_id\":\"" + JsonEscape(client_sid) +
+                     "\",\"tool\":\"antigravity\",\"runtime_session_id\":\"" +
+                     JsonEscape(res.session_id) + "\",\"approval_id\":\"" +
+                     JsonEscape(ExtractJsonStringField(prev_a, "approval_id")) +
+                     "\",\"decision\":\"" +
+                     JsonEscape(ApprovalResolvedDecision("antigravity", res.session_id)) +
+                     "\",\"running\":false}",
+                 true, false);
+          }
         }
+        if (tracker.HasAnyReply() || !emitted_new_question) {
+          tracker.EmitFinal(
+              last_msgs,
+              "Antigravity 已在原会话启动执行，请稍后刷新查看进度",
+              emit_message, emit_final);
+        }
+        SyncWatchAssistantWatermark("antigravity", res.session_id, tracker.TotalAssistantCount(),
+                                    tracker.LastAssistantText());
         return;
       }
 
       if (tool == "dsh" && res.mode == "desktop_live") {
-        std::string last_text;
+        TurnMessageTracker tracker;
+        if (res.session_id == sid) {
+          tracker.CaptureBaseline(before_msgs);
+        }
+        std::vector<SessionMessage> last_msgs;
         int stable_ticks = 0;
         TurnApprovalPollState approval_state;
         auto remember_a = [this](const std::string& t, const std::string& r, const std::string& c,
                                  const std::string& d) { RememberPendingApproval(t, r, c, d); };
         auto consume_a = [this](const std::string& t, const std::string& r, std::string* oc,
                                 std::string* od) { return ConsumeClearedApproval(t, r, oc, od); };
+        auto emit_delta = [&](size_t seq, const std::string& md) {
+          emit("stream.delta", build_turn_payload("dsh", seq, md), false, false);
+        };
+        auto emit_message = [&](size_t seq, const std::string& md) {
+          emit("stream.message", build_turn_payload("dsh", seq, md), true, false);
+        };
+        auto emit_final = [&](size_t seq, const std::string& md) {
+          emit("stream.final", build_turn_payload("dsh", seq, md), true, true);
+        };
         for (int tick = 0; tick < 80; ++tick) {
           std::this_thread::sleep_for(std::chrono::milliseconds(1500));
           MarkPhoneActivity("dsh", res.session_id);
@@ -464,87 +494,76 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
             continue;
           }
 
-          auto msgs = ReadToolSession("dsh", res.session_id, 10000);
-          std::string latest;
-          size_t cur_assistant_count = 0;
-          for (const auto& m : msgs) {
-            if (m.role == "assistant" && !m.text.empty()) {
-              ++cur_assistant_count;
-              latest = m.text;
-            }
-          }
-          bool has_new_reply = !latest.empty() &&
-                               (cur_assistant_count > prev_assistant_count ||
-                                latest != prev_assistant);
-          if (has_new_reply) {
-            if (latest != last_text) {
-              last_text = latest;
-              stable_ticks = 0;
-              if (!still_running) break;
-              emit("stream.delta",
-                   "{\"session_id\":\"" + JsonEscape(client_sid) +
-                       "\",\"tool\":\"dsh\",\"runtime_session_id\":\"" +
-                       JsonEscape(res.session_id) + "\",\"markdown\":\"" +
-                       JsonEscape(last_text) + "\"}",
-                   false, false);
-            } else {
-              ++stable_ticks;
-              if (!still_running && stable_ticks >= 1) break;
-            }
+          last_msgs = ReadToolSession("dsh", res.session_id, 10000);
+          auto step = tracker.SyncProgress(last_msgs, still_running, emit_delta, emit_message);
+          if (step.had_change) {
+            stable_ticks = 0;
+            if (!still_running) break;
+          } else if (step.has_any_reply) {
+            ++stable_ticks;
+            if (!still_running && stable_ticks >= 1) break;
           } else if (!still_running && tick >= 4) {
             break;
           }
         }
-        emit("stream.final",
-             "{\"session_id\":\"" + JsonEscape(client_sid) +
-                 "\",\"tool\":\"dsh\",\"runtime_session_id\":\"" +
-                 JsonEscape(res.session_id) + "\",\"markdown\":\"" +
-                 JsonEscape(last_text.empty() ? "DSH 桌面端已接收续聊指令" : last_text) + "\"}",
-             true, true);
+        {
+          std::string prev_csid, prev_a;
+          if (ConsumeClearedApproval("dsh", res.session_id, &prev_csid, &prev_a)) {
+            emit("approval.resolved",
+                 "{\"session_id\":\"" + JsonEscape(client_sid) +
+                     "\",\"tool\":\"dsh\",\"runtime_session_id\":\"" +
+                     JsonEscape(res.session_id) + "\",\"approval_id\":\"" +
+                     JsonEscape(ExtractJsonStringField(prev_a, "approval_id")) +
+                     "\",\"decision\":\"" +
+                     JsonEscape(ApprovalResolvedDecision("dsh", res.session_id)) +
+                     "\",\"running\":false}",
+                 true, false);
+          }
+        }
+        tracker.EmitFinal(last_msgs, "DSH 桌面端已接收续聊指令", emit_message, emit_final);
+        SyncWatchAssistantWatermark("dsh", res.session_id, tracker.TotalAssistantCount(),
+                                    tracker.LastAssistantText());
         return;
       }
 
       if (tool == "codex" && res.mode == "desktop_live") {
-        std::string last_text;
+        TurnMessageTracker tracker;
+        if (res.session_id == sid) {
+          tracker.CaptureBaseline(before_msgs);
+        }
+        std::vector<SessionMessage> last_msgs;
         bool desktop_picked_up = false;
+        auto emit_message = [&](size_t seq, const std::string& md) {
+          emit("stream.message", build_turn_payload("codex", seq, md), true, false);
+        };
+        auto emit_final = [&](size_t seq, const std::string& md) {
+          emit("stream.final", build_turn_payload("codex", seq, md), true, true);
+        };
         for (int tick = 0; tick < 80; ++tick) {
           std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-          auto msgs = ReadToolSession("codex", res.session_id, 10000);
-          std::string latest;
-          size_t cur_assistant_count = 0;
+          last_msgs = ReadToolSession("codex", res.session_id, 10000);
           size_t cur_user_count = 0;
-          for (const auto& m : msgs) {
-            if (m.role == "assistant") {
-              ++cur_assistant_count;
-              if (!m.text.empty()) latest = m.text;
-            } else if (m.role == "user") {
-              ++cur_user_count;
-            }
+          for (const auto& m : last_msgs) {
+            if (m.role == "user") ++cur_user_count;
           }
           if (cur_user_count > prev_user_count) {
             desktop_picked_up = true;
           }
-          if (!latest.empty() &&
-              (cur_assistant_count > prev_assistant_count || latest != prev_assistant)) {
-            last_text = latest;
+          auto step = tracker.SyncProgress(last_msgs, false, nullptr, emit_message);
+          if (step.has_any_reply) {
             break;
           }
           if (!desktop_picked_up && tick >= 13) {
             break;
           }
         }
-        std::string final_md = last_text;
-        if (final_md.empty()) {
-          final_md = desktop_picked_up
-                         ? "Codex 桌面端正在处理中，请稍后点击右上角刷新查看完整回复。"
-                         : "消息已加入 Codex 队列，但桌面端暂未开始处理（请确认 Codex 桌面端已打开，或稍后点击右上角刷新）。";
-        }
-        emit("stream.final",
-             "{\"session_id\":\"" + JsonEscape(client_sid) +
-                 "\",\"tool\":\"codex\",\"runtime_session_id\":\"" +
-                 JsonEscape(res.session_id) + "\",\"markdown\":\"" +
-                 JsonEscape(final_md) + "\"}",
-             true, true);
+        std::string fallback_md =
+            desktop_picked_up
+                ? "Codex 桌面端正在处理中，请稍后点击右上角刷新查看完整回复。"
+                : "消息已加入 Codex 队列，但桌面端暂未开始处理（请确认 Codex 桌面端已打开，或稍后点击右上角刷新）。";
+        tracker.EmitFinal(last_msgs, fallback_md, emit_message, emit_final);
+        SyncWatchAssistantWatermark("codex", res.session_id, tracker.TotalAssistantCount(),
+                                    tracker.LastAssistantText());
         return;
       }
 

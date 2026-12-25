@@ -176,11 +176,13 @@ class ApprovalCardMessageRenderer implements IMessageRenderer {
       'allow_session' => '已本任务允许',
       'deny' => '已拒绝',
       'abort' => '已中断任务',
+      'auto_handled' => '已自动处理',
       'handled_on_desktop' => '已在电脑端处理',
       _ => '已在电脑端处理',
     };
     final allowed = m.approvalDecision == 'allow_once' ||
         m.approvalDecision == 'allow_session' ||
+        m.approvalDecision == 'auto_handled' ||
         m.approvalDecision == 'handled_on_desktop';
 
     return Container(

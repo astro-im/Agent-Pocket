@@ -44,9 +44,20 @@ extension PocketSessionActionsExtension on PocketController {
     }
   }
 
-  Future<void> openSession(PocketSession sess, {bool forceRefresh = false}) async {
+  Future<void> openSession(
+    PocketSession sess, {
+    bool forceRefresh = false,
+    bool fromApprovalNotice = false,
+  }) async {
     activeSession = sess;
     sess.unreadCount = 0;
+    if (fromApprovalNotice) {
+      if (!sess.hasPendingApproval) {
+        _approvalSync.queueHint(sess.localId, '该授权已自动处理');
+      } else {
+        _approvalSync.openedFromApprovalNoticeSessions.add(sess.localId);
+      }
+    }
     _emitChange();
     _scheduleSaveWorkspaceCache();
     final hasLocalStreaming = sess.messages.any((m) => m.streaming);

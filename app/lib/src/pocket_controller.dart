@@ -51,6 +51,7 @@ class PocketController extends ChangeNotifier {
   Timer? _syncTimeoutTimer;
   final Map<String, Timer> _historyTimers = <String, Timer>{};
   final Map<String, Timer> _deliveryAckTimers = <String, Timer>{};
+  final _ApprovalSyncState _approvalSync = _ApprovalSyncState();
   Future<void>? _activeCacheWrite;
   bool _cacheWriteDirty = false;
   String _loadedCacheUid = '';
@@ -270,6 +271,7 @@ class PocketController extends ChangeNotifier {
     bool isQuestion = false,
     bool isApproval = false,
   }) {
+    if (isApproval && !target.hasPendingApproval) return;
     final clean = stripMarkdownForPreview(preview);
     target.lastPreview = clean.length > 60 ? '${clean.substring(0, 60)}...' : clean;
     target.updatedAt = '刚刚';

@@ -346,6 +346,17 @@ def _read_perm_mode(cid: str) -> str:
                 return raw_perm
         except Exception:
             pass
+    cfg_file = Path.home() / ".agent-pocket" / "session_configs.tsv"
+    if cfg_file.exists():
+        try:
+            for line in cfg_file.read_text(encoding="utf-8").splitlines():
+                parts = line.split("\t")
+                if len(parts) >= 4 and parts[0] == "antigravity" and parts[1] == cid:
+                    raw_perm = parts[3].strip().lower()
+                    if raw_perm in ("plan", "ask", "auto"):
+                        return raw_perm
+        except Exception:
+            pass
     return "ask"
 
 
@@ -388,7 +399,12 @@ def _write_pending_approval(cid: str, payload: dict, tool_name: str, info: dict)
 
 
 def _wait_for_mobile_decision(
-    cid: str, payload: dict, tool_name: str, info: dict, active_file: Path
+    cid: str,
+    payload: dict,
+    tool_name: str,
+    info: dict,
+    active_file: Path,
+    allow_session_file: Path,
 ) -> tuple:
     pending_file, inbox_file, timeout_sec = _write_pending_approval(cid, payload, tool_name, info)
 
@@ -426,6 +442,11 @@ def _wait_for_mobile_decision(
                     inbox_file.unlink()
                 except Exception:
                     pass
+                break
+            if info["risk"] != "high" and (
+                _read_perm_mode(cid) == "auto" or allow_session_file.exists()
+            ):
+                decision = "allow_once"
                 break
             if not active_file.exists():
                 decision = "abort"
@@ -531,7 +552,9 @@ def main() -> int:
         _emit_json(_build_allow_output(info))
         return 0
 
-    decision, reason = _wait_for_mobile_decision(cid, payload, tool_name, info, active_file)
+    decision, reason = _wait_for_mobile_decision(
+        cid, payload, tool_name, info, active_file, allow_session_file
+    )
     _apply_mobile_decision(decision, reason, info, cmd_rule, allow_session_file, allow_cmds_file)
     return 0
 

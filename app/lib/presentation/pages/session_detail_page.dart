@@ -519,6 +519,23 @@ class _SessionDetailBodyState extends State<_SessionDetailBody>
           }
         }
 
+        final resolvedHint = widget.ctrl.consumeApprovalResolvedHint(s.localId);
+        if (resolvedHint != null && resolvedHint.isNotEmpty) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            final messenger = ScaffoldMessenger.maybeOf(context);
+            if (messenger == null) return;
+            messenger
+              ..hideCurrentSnackBar()
+              ..showSnackBar(
+                SnackBar(
+                  content: Text(resolvedHint),
+                  duration: const Duration(seconds: 2),
+                ),
+              );
+          });
+        }
+
         final header = _buildSessionDetailAppBar(context, s, p, l);
 
         final timelineItems = _buildSessionTimelineItems(s.messages);

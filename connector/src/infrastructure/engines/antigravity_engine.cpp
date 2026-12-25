@@ -703,7 +703,7 @@ ActionResult AntigravityEngine::SendMessage(const std::string& session_id,
                                             const std::string& prompt,
                                             const std::string& /*mode_override*/,
                                             const ToolProgressFn& /*on_progress*/,
-                                            const SessionOptions& /*options*/) {
+                                            const SessionOptions& options) {
   ActionResult res;
   res.tool_id = Id();
   res.session_id = session_id;
@@ -711,6 +711,9 @@ ActionResult AntigravityEngine::SendMessage(const std::string& session_id,
     res.error_code = "INVALID_SESSION";
     res.error_message = "缺少 Antigravity 会话 ID，无法在原会话回复";
     return res;
+  }
+  if (!options.permission_mode.empty()) {
+    ApplySessionOptions(session_id, options);
   }
 
   std::string bridge_root = HomeDir() + "/.agent-pocket/agy-bridge";

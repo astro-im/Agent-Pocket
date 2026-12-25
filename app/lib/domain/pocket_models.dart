@@ -384,6 +384,7 @@ class ChatEntry {
   final MessageKind kind;
   String text;
   bool streaming;
+  int? streamSeq;
   final List<String> options;
   final bool canReplyRemotely;
   final bool isMultiSelect;
@@ -421,6 +422,7 @@ class ChatEntry {
     required this.kind,
     required this.text,
     this.streaming = false,
+    this.streamSeq,
     this.options = const [],
     this.canReplyRemotely = true,
     this.isMultiSelect = false,
