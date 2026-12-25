@@ -215,6 +215,7 @@ extension PocketIncomingHandlerExtension on PocketController {
                 kind: role == 'user' ? MessageKind.user : MessageKind.assistant,
                 text: text,
                 attachments: atts,
+                status: role == 'user' ? 6 : 2,
               ));
             }
           }

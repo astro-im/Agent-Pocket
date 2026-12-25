@@ -61,18 +61,24 @@ List<_SessionTimelineItem> _buildSessionTimelineItems(List<ChatEntry> messages) 
 
 /// 将 PocketController 适配为窄回调接口 MessageActionCallbacks，
 /// 让所有 IMessageRenderer 完全脱离 PocketController 独立运行与测试。
-class _SessionMessageActions implements MessageActionCallbacks {
+class _SessionMessageActions
+    implements MessageActionCallbacks, RecallReEditCallback {
   final PocketController ctrl;
   final _PocketPalette palette;
   final void Function(BuildContext context, ChatEntry entry) onOpenActions;
   final void Function(BuildContext context) onOpenCommit;
+  final void Function(ChatEntry entry) onReEdit;
 
   const _SessionMessageActions({
     required this.ctrl,
     required this.palette,
     required this.onOpenActions,
     required this.onOpenCommit,
+    required this.onReEdit,
   });
+
+  @override
+  void onReEditRecalled(ChatEntry entry) => onReEdit(entry);
 
   @override
   void onLongPressMessage(BuildContext context, ChatEntry entry) =>
@@ -161,6 +167,7 @@ extension _SessionDetailMessages on _SessionDetailBodyState {
         palette: p,
         onOpenActions: (ctx, entry) => _showMessageActionSheet(ctx, entry, p),
         onOpenCommit: (ctx) => _openQuickCommitDialog(ctx, p),
+        onReEdit: (entry) => _reEditRecalledMessage(context, entry),
       ),
     );
   }
@@ -207,6 +214,8 @@ extension _SessionDetailMessages on _SessionDetailBodyState {
     _dismissKeyboard();
     final l = widget.ctrl.l10n;
     final isUser = m.kind == MessageKind.user;
+    final isSentUser =
+        isUser && (m.status == 2 || m.status == 5 || m.status == 6);
     HapticFeedback.lightImpact();
 
     showModalBottomSheet<void>(
@@ -261,7 +270,7 @@ extension _SessionDetailMessages on _SessionDetailBodyState {
                   widget.ctrl.resendFailedMessage(sess, m);
                 },
               ),
-            if (isUser && m.status == 2)
+            if (isSentUser)
               ListTile(
                 leading: Icon(Icons.edit_outlined, size: 20, color: p.text2),
                 title: Text(l.t('编辑消息', 'Edit message'), style: TextStyle(color: p.text)),
@@ -270,13 +279,13 @@ extension _SessionDetailMessages on _SessionDetailBodyState {
                   _promptEditMessage(context, sess, m, p);
                 },
               ),
-            if (isUser && m.status == 2)
+            if (isSentUser)
               ListTile(
                 leading: Icon(Icons.undo_rounded, size: 20, color: p.warning),
                 title: Text(l.t('撤回消息', 'Recall message'), style: TextStyle(color: p.warning)),
                 onTap: () {
                   Navigator.pop(ctx);
-                  widget.ctrl.recallChatMessage(sess, m);
+                  unawaited(_handleRecallMessage(context, sess, m));
                 },
               ),
             ListTile(
@@ -334,5 +343,94 @@ extension _SessionDetailMessages on _SessionDetailBodyState {
         ],
       ),
     );
+  }
+
+  Future<void> _handleRecallMessage(
+    BuildContext context,
+    PocketSession sess,
+    ChatEntry m,
+  ) async {
+    final l = widget.ctrl.l10n;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final res = await widget.ctrl.recallChatMessage(sess, m);
+    if (!mounted || messenger == null) return;
+    if (res.cancelRequested) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(l.t(
+            '已撤回消息，并已向电脑发送取消请求（是否中止取决于工具支持）',
+            'Message recalled and cancel request sent to computer (stopping depends on tool support)',
+          )),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    } else if (res.cancelSendFailed) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(l.t(
+            '已撤回消息，但向电脑发送取消请求失败',
+            'Message recalled, but failed to send cancel request to computer',
+          )),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    }
+  }
+
+  void _reEditRecalledMessage(BuildContext context, ChatEntry entry) {
+    if (!entry.canReEditRecalled) return;
+    final sid = _currentSessionId;
+    final l = widget.ctrl.l10n;
+    final originalText = entry.recalledOriginalText;
+
+    final restored = <OutgoingAttachment>[];
+    var missingCount = 0;
+    final nowMs = DateTime.now().microsecondsSinceEpoch;
+    for (int i = 0; i < entry.recalledOriginalAttachments.length; i++) {
+      final att = entry.recalledOriginalAttachments[i];
+      final path = att.localPath.trim();
+      if (path.isEmpty || !File(path).existsSync()) {
+        missingCount++;
+        continue;
+      }
+      restored.add(OutgoingAttachment(
+        localId: 'reedit_${nowMs}_$i',
+        kind: PrivateMediaKind.fromWireName(att.kind),
+        localPath: path,
+        name: att.name,
+        mime: att.mime,
+        size: att.size,
+        width: att.width,
+        height: att.height,
+        durationMs: att.durationMs,
+      ));
+    }
+
+    if (originalText.trim().isEmpty && restored.isEmpty) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text(l.t(
+            '原附件本地文件已丢失，无法恢复',
+            'Original local attachment file is missing',
+          )),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+
+    _fillComposerForReEdit(sid, originalText, restored);
+
+    if (missingCount > 0) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text(l.t(
+            '已回填原文，但有 $missingCount 个原附件本地文件已丢失',
+            'Text restored, but $missingCount local attachment(s) could not be found',
+          )),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    }
   }
 }

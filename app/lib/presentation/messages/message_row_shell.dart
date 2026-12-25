@@ -68,6 +68,13 @@ class MessageRowShell extends StatelessWidget {
     );
   }
 
+  String? _outgoingReceiptLabel(bool isOutgoing) {
+    if (!isOutgoing || entry.clientNonce.isEmpty) return null;
+    if (entry.status == 2) return l10n.t('未读', 'Unread');
+    if (entry.status == 5 || entry.status == 6) return l10n.t('已读', 'Read');
+    return null;
+  }
+
   Widget _wrapInteractive(
     BuildContext context,
     IMessageRenderer renderer,
@@ -75,10 +82,17 @@ class MessageRowShell extends StatelessWidget {
     _PocketPalette p,
     bool isOutgoing,
   ) {
-    if (!renderer.supportsLongPressActions && !entry.edited) {
+    final receiptLabel = _outgoingReceiptLabel(isOutgoing);
+    final showFooter = entry.edited || receiptLabel != null;
+    if (!renderer.supportsLongPressActions && !showFooter) {
       return content;
     }
-    final column = entry.edited
+    final footerParts = <String>[
+      if (entry.edited) l10n.t('已编辑', 'Edited'),
+      if (receiptLabel != null) receiptLabel,
+    ];
+    final isUnread = isOutgoing && entry.clientNonce.isNotEmpty && entry.status == 2;
+    final column = showFooter
         ? Column(
             crossAxisAlignment:
                 isOutgoing ? CrossAxisAlignment.end : CrossAxisAlignment.start,
@@ -86,9 +100,20 @@ class MessageRowShell extends StatelessWidget {
               content,
               Padding(
                 padding: const EdgeInsets.only(top: 3, left: 4, right: 4),
-                child: Text(
-                  l10n.t('已编辑', 'Edited'),
-                  style: TextStyle(fontSize: 10.5, color: p.text3),
+                child: Tooltip(
+                  message: isUnread
+                      ? l10n.t(
+                          '已暂存云端，电脑上线后自动接收',
+                          'Queued on relay; desktop will receive once online',
+                        )
+                      : '',
+                  child: Text(
+                    footerParts.join(' · '),
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      color: isUnread ? p.text2 : p.text3,
+                    ),
+                  ),
                 ),
               ),
             ],

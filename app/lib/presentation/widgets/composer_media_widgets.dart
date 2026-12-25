@@ -485,6 +485,26 @@ class _DraftAttachmentThumb extends StatelessWidget {
     required this.onRemove,
   });
 
+  void _openImagePreview(BuildContext context) {
+    _showFullScreenImageViewer(
+      context,
+      ChatAttachment(
+        kind: 'image',
+        clientMsgId: attachment.localId,
+        senderId: '',
+        conversationId: '',
+        peer: '',
+        name: attachment.name,
+        mime: attachment.mime,
+        size: attachment.size,
+        width: attachment.width,
+        height: attachment.height,
+        localPath: attachment.localPath,
+      ),
+      palette,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = palette;
@@ -497,21 +517,30 @@ class _DraftAttachmentThumb extends StatelessWidget {
         clipBehavior: Clip.none,
         children: [
           Positioned.fill(
-            child: Container(
-              margin: const EdgeInsets.only(top: 4, right: 4),
-              decoration: BoxDecoration(
-                color: p.surface2,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: p.border),
+            child: Padding(
+              padding: const EdgeInsets.only(top: 4, right: 4),
+              child: GestureDetector(
+                key: ValueKey('preview_attachment_${attachment.localId}'),
+                behavior: HitTestBehavior.opaque,
+                onTap: attachment.kind == PrivateMediaKind.image
+                    ? () => _openImagePreview(context)
+                    : null,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: p.surface2,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: p.border),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: attachment.isImage && hasFile
+                      ? Image.file(
+                          File(attachment.localPath),
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => _buildFallbackIcon(p),
+                        )
+                      : _buildFallbackIcon(p),
+                ),
               ),
-              clipBehavior: Clip.antiAlias,
-              child: attachment.isImage && hasFile
-                  ? Image.file(
-                      File(attachment.localPath),
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, __, ___) => _buildFallbackIcon(p),
-                    )
-                  : _buildFallbackIcon(p),
             ),
           ),
           if (!uploading)
@@ -520,6 +549,7 @@ class _DraftAttachmentThumb extends StatelessWidget {
               right: 0,
               child: GestureDetector(
                 key: ValueKey('remove_attachment_${attachment.localId}'),
+                behavior: HitTestBehavior.opaque,
                 onTap: onRemove,
                 child: Container(
                   width: 20,

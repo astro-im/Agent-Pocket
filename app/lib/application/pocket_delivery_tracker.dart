@@ -1,12 +1,15 @@
 part of '../src/pocket_controller.dart';
 
-/// Tracks outgoing message delivery confirmation from the desktop Connector
-/// (`task.ack` / `stream.*` / `cli.event` / `session.history`) and protects
-/// unsent, in-flight, or failed local messages from being overwritten on sync.
+/// Tracks desktop read/receipt state for outgoing messages (`task.ack`,
+/// `stream.*`, `cli.event`, `session.history`) with desktop as the source of
+/// truth, and protects unsent, unread, or failed local messages on sync.
 extension PocketDeliveryTrackerExtension on PocketController {
-  /// Starts a timer waiting for the desktop Connector to acknowledge [entry].
-  /// If no acknowledgement arrives before `_deliveryAckTimeout`, marks the
-  /// message as failed (`status = 3`) so the user sees the retry badge.
+  /// Starts a soft wait timer for desktop acknowledgement.
+  /// Unlike send errors (`status = 3`), a sleeping/offline desktop does NOT
+  /// mark the message as failed (the message is already persisted on IM relay
+  /// and will be delivered automatically when the desktop wakes up). Instead,
+  /// it keeps `status = 2` (unread) and stops the local `running` spinner so
+  /// the UI does not appear stuck.
   void _armDeliveryAckTimer(PocketSession sess, ChatEntry entry) {
     final key = entry.clientNonce.trim();
     if (key.isEmpty) return;
@@ -14,7 +17,6 @@ extension PocketDeliveryTrackerExtension on PocketController {
     _deliveryAckTimers[key] = Timer(_deliveryAckTimeout, () {
       _deliveryAckTimers.remove(key);
       if (entry.status != 2) return;
-      entry.status = 3;
       final stillInFlight = sess.messages.any(
         (m) =>
             m.status == 0 ||
@@ -25,8 +27,8 @@ extension PocketDeliveryTrackerExtension on PocketController {
         sess.running = false;
       }
       statusBanner = l10n.t(
-        '电脑暂未响应消息，可能已休眠或离线（点击红色图标可重发）',
-        'Desktop did not acknowledge in time (may be asleep/offline; tap red icon to retry)',
+        '消息已暂存云端，等待电脑上线接收',
+        'Message queued on relay; waiting for desktop to come online',
       );
       _scheduleSaveWorkspaceCache(immediate: true);
       _emitChange();
@@ -46,20 +48,22 @@ extension PocketDeliveryTrackerExtension on PocketController {
     _deliveryAckTimers.clear();
   }
 
-  /// Marks outgoing messages in [sess] that were waiting for desktop confirmation
-  /// as delivered (`status = 5`) and cancels their ack timeout timers.
+  /// Marks outgoing messages in [sess] that were waiting for desktop receipt
+  /// as read by desktop (`status = 6`) and cancels their wait timers.
   void _markSessionOutgoingDelivered(PocketSession sess) {
     bool changed = false;
     for (final m in sess.messages) {
       if (m.kind != MessageKind.user && m.kind != MessageKind.cli) continue;
       final hasTimer =
           m.clientNonce.isNotEmpty && _deliveryAckTimers.containsKey(m.clientNonce);
+      final isLocalUnread = m.clientNonce.isNotEmpty && m.status == 2;
       if (hasTimer) {
         _deliveryAckTimers.remove(m.clientNonce)?.cancel();
-        if (m.status == 0 || m.status == 1 || m.status == 2) {
-          m.status = 5;
-          changed = true;
-        }
+      }
+      if ((hasTimer && (m.status == 0 || m.status == 1 || m.status == 2)) ||
+          isLocalUnread) {
+        m.status = 6; // read by desktop
+        changed = true;
       }
     }
     if (changed) {
@@ -81,10 +85,9 @@ extension PocketDeliveryTrackerExtension on PocketController {
   }
 
   /// Collects local outgoing messages that must survive a `session.history`
-  /// refresh: sending (`0`/`1`), failed (`3`), cancelled (`4`), or awaiting
-  /// desktop acknowledgement (`2` with an active ack timer).
-  /// Any entry already present in the tail of [parsedRemote] is considered
-  /// delivered and its ack timer is cleared instead of duplicating it.
+  /// refresh: sending (`0`/`1`), failed (`3`), cancelled (`4`), or unread by
+  /// desktop (`2` with a clientNonce). Any entry already present in the tail
+  /// of [parsedRemote] is considered read/synced by desktop and deduplicated.
   List<ChatEntry> _collectUnsyncedLocalOutgoing(
     PocketSession sess,
     List<ChatEntry> parsedRemote,
@@ -94,12 +97,10 @@ extension PocketDeliveryTrackerExtension on PocketController {
     final preserved = <ChatEntry>[];
     for (final m in sess.messages) {
       if (m.kind != MessageKind.user && m.kind != MessageKind.cli) continue;
-      final awaitingAck = m.status == 2 &&
-          m.clientNonce.isNotEmpty &&
-          _deliveryAckTimers.containsKey(m.clientNonce);
+      final isLocalUnread = m.status == 2 && m.clientNonce.isNotEmpty;
       final isPendingOrFailed =
           m.status == 0 || m.status == 1 || m.status == 3 || m.status == 4;
-      if (!awaitingAck && !isPendingOrFailed) continue;
+      if (!isLocalUnread && !isPendingOrFailed) continue;
 
       if (_isOutgoingHistoryMatch(m, remoteTail)) {
         _cancelDeliveryAckTimer(m.clientNonce);

@@ -245,6 +245,44 @@ bool ConnectorDispatcher::HandleSessionCommand(const std::string& kind,
     return true;
   }
 
+  if (kind == "task.cancel" || kind == "task.stop" || kind == "session.abort") {
+    std::string client_sid = ExtractJsonStringField(ev.custom_data, "session_id");
+    std::string tool = ExtractJsonStringField(ev.custom_data, "tool");
+    if (tool.empty()) tool = ExtractJsonStringField(ev.custom_data, "tool_id");
+    std::string sid = ExtractJsonStringField(ev.custom_data, "runtime_session_id");
+
+    // Best-effort: if this session is blocked on a remote approval hook, abort it immediately.
+    if (!tool.empty() && !sid.empty()) {
+      auto pending_a = DetectPendingToolApproval(tool, sid);
+      if (pending_a.found && pending_a.can_reply_remotely) {
+        std::string apr_id = ExtractJsonStringField(pending_a.data_json, "approval_id");
+        if (!apr_id.empty()) {
+          auto res = SubmitToolApprovalDecision(tool, sid, apr_id, "abort", "task.cancel");
+          if (res.ok) {
+            ConsumeClearedApproval(tool, sid, nullptr, nullptr);
+            SendReply(owner_user_id_, "task.cancel.ack",
+                      "{\"session_id\":\"" + JsonEscape(client_sid) +
+                          "\",\"tool\":\"" + JsonEscape(tool) +
+                          "\",\"runtime_session_id\":\"" + JsonEscape(sid) +
+                          "\",\"ok\":true,\"mode\":\"approval_abort\","
+                          "\"message\":\"已中止电脑端等待审批的任务\"}",
+                      true, false);
+            return true;
+          }
+        }
+      }
+    }
+
+    SendReply(owner_user_id_, "task.cancel.ack",
+              "{\"session_id\":\"" + JsonEscape(client_sid) +
+                  "\",\"tool\":\"" + JsonEscape(tool) +
+                  "\",\"runtime_session_id\":\"" + JsonEscape(sid) +
+                  "\",\"ok\":false,\"code\":\"CANCEL_UNSUPPORTED\","
+                  "\"message\":\"当前工具暂不支持远程取消正在执行的任务，如需中止请在电脑端手动停止\"}",
+              true, false);
+    return true;
+  }
+
   if (kind == "approval.decision") {
     std::string client_sid = ExtractJsonStringField(ev.custom_data, "session_id");
     std::string tool = ExtractJsonStringField(ev.custom_data, "tool");

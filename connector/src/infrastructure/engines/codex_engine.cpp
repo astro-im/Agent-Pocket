@@ -200,7 +200,8 @@ std::vector<SessionSummary> QueryCodexSqliteSessions(const std::string& tool_id,
       "COALESCE(updated_at_ms, updated_at * 1000, 0), COALESCE(model, '') "
       "FROM threads "
       "WHERE archived = 0 "
-      "AND COALESCE(thread_source, '') NOT IN ('subagent', 'guardian_review') ";
+      "AND COALESCE(thread_source, '') NOT IN ('subagent', 'guardian_review') "
+      "AND COALESCE(source, '') NOT LIKE '%\"subagent\"%' ";
   std::vector<std::string> params;
   if (!norm_filter.empty()) {
     sql += "AND RTRIM(RTRIM(cwd, '/'), '\\') = ? ";
@@ -266,6 +267,7 @@ std::vector<ProjectSummary> CodexEngine::ListProjects() {
         "SELECT cwd, MAX(COALESCE(updated_at_ms, updated_at * 1000, 0)) AS ts "
         "FROM threads WHERE archived = 0 "
         "AND COALESCE(thread_source, '') NOT IN ('subagent', 'guardian_review') "
+        "AND COALESCE(source, '') NOT LIKE '%\"subagent\"%' "
         "AND cwd != '' GROUP BY cwd ORDER BY ts DESC LIMIT 80",
         {}, [&](sqlite3_stmt* stmt) {
           if (out.size() >= 100) return;

@@ -530,18 +530,96 @@ extension PocketSessionActionsExtension on PocketController {
     _emitChange();
   }
 
+  bool _isLatestActiveUserMessage(PocketSession sess, ChatEntry entry) {
+    if (entry.kind != MessageKind.user) return false;
+    for (int i = sess.messages.length - 1; i >= 0; --i) {
+      final m = sess.messages[i];
+      if (m.kind != MessageKind.user || m.recalled) continue;
+      return identical(m, entry);
+    }
+    return false;
+  }
+
   /// Recalls a message via IM SDK `im_sdk_message_recall`.
-  Future<void> recallChatMessage(PocketSession sess, ChatEntry entry) async {
-    if (entry.recalled) return;
+  /// Preserves original user text/attachments for one-tap re-edit, and if the
+  /// recalled message triggered the currently running turn, best-effort sends
+  /// `task.cancel` to the computer without falsely marking the task stopped.
+  Future<RecallMessageResult> recallChatMessage(
+    PocketSession sess,
+    ChatEntry entry,
+  ) async {
+    if (entry.recalled) return const RecallMessageResult();
+
+    final shouldCancelTask =
+        sess.running && _isLatestActiveUserMessage(sess, entry);
+    final recalledNonce = entry.clientNonce;
+
+    if (entry.kind == MessageKind.user) {
+      entry.recalledOriginalText = entry.text;
+      entry.recalledOriginalAttachments =
+          List<ChatAttachment>.from(entry.attachments);
+      entry.attachments = const [];
+    }
+    _cancelDeliveryAckTimer(recalledNonce);
+
     if (entry.messageId.isNotEmpty && relayReady) {
       try {
         await _sdk.recallMessage(entry.messageId);
       } catch (_) {}
     }
+
     entry.recalled = true;
     entry.text = l10n.t('已撤回一条消息', 'Message recalled');
+
+    var cancelRequested = false;
+    var cancelSendFailed = false;
+    if (shouldCancelTask) {
+      final targetNodeUid = _targetNodeUidFor(sess);
+      if (targetNodeUid.isNotEmpty) {
+        try {
+          await _sdk.sendCustom(
+            toUid: targetNodeUid,
+            envelope: {
+              'v': 1,
+              'kind': 'task.cancel',
+              'id': 'cancel_${DateTime.now().millisecondsSinceEpoch}',
+              'session_id': sess.localId,
+              'tool': sess.toolId,
+              'runtime_session_id': sess.runtimeSessionId,
+              if (recalledNonce.isNotEmpty) 'target_command_id': recalledNonce,
+            },
+          );
+          cancelRequested = true;
+          statusBanner = l10n.t(
+            '已向电脑发送取消请求（是否立即中止取决于当前工具支持情况）',
+            'Cancel request sent to computer (stopping depends on tool support)',
+          );
+          sess.messages.add(ChatEntry(
+            kind: MessageKind.status,
+            text: l10n.t(
+              '已向电脑发送取消请求（是否中止取决于当前工具支持情况）',
+              'Cancel request sent to computer (stopping depends on tool support)',
+            ),
+          ));
+        } catch (_) {
+          cancelSendFailed = true;
+          statusBanner = l10n.t(
+            '消息已撤回，但向电脑发送取消请求失败',
+            'Message recalled, but failed to send cancel request to computer',
+          );
+        }
+      } else {
+        cancelSendFailed = true;
+      }
+    }
+
     _scheduleSaveWorkspaceCache(immediate: true);
     _emitChange();
+    return RecallMessageResult(
+      recalled: true,
+      cancelRequested: cancelRequested,
+      cancelSendFailed: cancelSendFailed,
+    );
   }
 
   /// Deletes a message via IM SDK `im_sdk_message_delete_message` and updates local view.

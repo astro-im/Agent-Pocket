@@ -407,6 +407,43 @@ class _SessionDetailBodyState extends State<_SessionDetailBody>
     if (mounted) setState(() {});
   }
 
+  void _fillComposerForReEdit(
+    String sid,
+    String originalText,
+    List<OutgoingAttachment> restoredAttachments,
+  ) {
+    if (!mounted) return;
+    if (originalText.isNotEmpty) {
+      _restoringDraft = true;
+      try {
+        _inputCtrl.value = TextEditingValue(
+          text: originalText,
+          selection: TextSelection.collapsed(offset: originalText.length),
+        );
+      } finally {
+        _restoringDraft = false;
+      }
+      if (sid.isNotEmpty) {
+        widget.ctrl.updateSessionDraft(sid, originalText, immediate: true);
+      }
+    }
+    setState(() {
+      _commandMode = false;
+      _voiceBarMode = false;
+      if (sid.isNotEmpty && restoredAttachments.isNotEmpty) {
+        final list = _draftAttachmentsBySession.putIfAbsent(sid, () => []);
+        for (final att in restoredAttachments) {
+          if (!list.any((e) => e.localPath == att.localPath)) {
+            list.add(att);
+          }
+        }
+      }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _inputFocusNode.requestFocus();
+    });
+  }
+
   Widget _buildKeyboardDismissButton(_PocketPalette p, AppL10n l) {
     return Tooltip(
       message: l.t('收起键盘', 'Hide keyboard'),

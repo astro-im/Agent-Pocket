@@ -368,6 +368,18 @@ String formatQuestionGroupReply(
   return lines.join('\n');
 }
 
+class RecallMessageResult {
+  final bool recalled;
+  final bool cancelRequested;
+  final bool cancelSendFailed;
+
+  const RecallMessageResult({
+    this.recalled = false,
+    this.cancelRequested = false,
+    this.cancelSendFailed = false,
+  });
+}
+
 class ChatEntry {
   final MessageKind kind;
   String text;
@@ -401,7 +413,9 @@ class ChatEntry {
   int status;
   bool recalled;
   bool edited;
-  final List<ChatAttachment> attachments;
+  List<ChatAttachment> attachments;
+  String recalledOriginalText;
+  List<ChatAttachment> recalledOriginalAttachments;
 
   ChatEntry({
     required this.kind,
@@ -433,10 +447,33 @@ class ChatEntry {
     this.recalled = false,
     this.edited = false,
     List<ChatAttachment>? attachments,
+    this.recalledOriginalText = '',
+    List<ChatAttachment>? recalledOriginalAttachments,
     DateTime? at,
   })  : selectedOptions = selectedOptions ?? const [],
         attachments = attachments ?? const [],
+        recalledOriginalAttachments = recalledOriginalAttachments ?? const [],
         at = at ?? DateTime.now();
+
+  /// 仅对用户自己撤回且保留了原文或原附件的消息允许「重新编辑」。
+  bool get canReEditRecalled =>
+      recalled &&
+      kind == MessageKind.user &&
+      (recalledOriginalText.trim().isNotEmpty ||
+          recalledOriginalAttachments.isNotEmpty);
+
+  static List<ChatAttachment> _parseAttachmentList(dynamic raw) {
+    if (raw is! List) return const <ChatAttachment>[];
+    final out = <ChatAttachment>[];
+    for (final item in raw) {
+      if (item is Map<String, dynamic>) {
+        out.add(ChatAttachment.fromJson(item));
+      } else if (item is Map) {
+        out.add(ChatAttachment.fromJson(Map<String, dynamic>.from(item)));
+      }
+    }
+    return out;
+  }
 
   Map<String, dynamic> toJson() => {
         'kind': kind.name,
@@ -468,6 +505,11 @@ class ChatEntry {
         if (edited) 'edited': true,
         if (attachments.isNotEmpty)
           'attachments': attachments.map((a) => a.toJson()).toList(),
+        if (recalledOriginalText.isNotEmpty)
+          'recalled_original_text': recalledOriginalText,
+        if (recalledOriginalAttachments.isNotEmpty)
+          'recalled_original_attachments':
+              recalledOriginalAttachments.map((a) => a.toJson()).toList(),
         'at_ms': at.millisecondsSinceEpoch,
       };
 
@@ -483,19 +525,9 @@ class ChatEntry {
     final selOpts = (j['selected_options'] is List)
         ? (j['selected_options'] as List).map((e) => e.toString()).toList()
         : const <String>[];
-    final rawAttachments = j['attachments'];
-    final parsedAttachments = <ChatAttachment>[];
-    if (rawAttachments is List) {
-      for (final item in rawAttachments) {
-        if (item is Map<String, dynamic>) {
-          parsedAttachments.add(ChatAttachment.fromJson(item));
-        } else if (item is Map) {
-          parsedAttachments.add(
-            ChatAttachment.fromJson(Map<String, dynamic>.from(item)),
-          );
-        }
-      }
-    }
+    final parsedAttachments = _parseAttachmentList(j['attachments']);
+    final parsedRecalledAttachments =
+        _parseAttachmentList(j['recalled_original_attachments']);
     final atMs = (j['at_ms'] as num?)?.toInt();
     return ChatEntry(
       kind: kind,
@@ -527,6 +559,8 @@ class ChatEntry {
       recalled: j['recalled'] == true,
       edited: j['edited'] == true,
       attachments: parsedAttachments,
+      recalledOriginalText: (j['recalled_original_text'] ?? '').toString(),
+      recalledOriginalAttachments: parsedRecalledAttachments,
       at: atMs != null ? DateTime.fromMillisecondsSinceEpoch(atMs) : null,
     );
   }

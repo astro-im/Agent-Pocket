@@ -36,7 +36,7 @@ class PocketController extends ChangeNotifier {
     ImRelaySdk? sdk,
     Future<Directory> Function()? docsDirProvider,
     @visibleForTesting String? clientSecretOverride,
-    @visibleForTesting Duration deliveryAckTimeout = const Duration(seconds: 20),
+    @visibleForTesting Duration deliveryAckTimeout = const Duration(seconds: 12),
   })  : _sdk = sdk ?? ImSdkFfi(),
         _docsDirProvider = docsDirProvider,
         _clientSecretOverride = clientSecretOverride,

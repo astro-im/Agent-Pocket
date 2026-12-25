@@ -411,7 +411,7 @@ void main() {
     ctrl.dispose();
   });
 
-  test('marks message failed if desktop does not ack in time, and upgrades to delivered on task.ack', () async {
+  test('keeps message unread when desktop is asleep and marks read on task.ack', () async {
     SharedPreferences.setMockInitialValues({
       'phone_account': 'alice',
       'phone_password': 'secret',
@@ -447,18 +447,15 @@ void main() {
     ctrl.sessions.add(sess);
     ctrl.activeSession = sess;
 
-    // 1) No desktop ack within timeout -> status transitions 2 -> 3 (failed)
+    // 1) No desktop ack within timeout -> stays unread (status=2, NOT failed=3), stops running spinner
     await ctrl.sendInActiveSession('sent while mac asleep');
-    final timedOutMsg = sess.messages.last;
-    expect(timedOutMsg.status, 2);
+    final unreadMsg = sess.messages.last;
+    expect(unreadMsg.status, 2);
     await Future<void>.delayed(const Duration(milliseconds: 100));
-    expect(timedOutMsg.status, 3);
+    expect(unreadMsg.status, 2);
     expect(sess.running, isFalse);
 
-    // 2) Desktop replies task.ack before timeout -> status transitions 2 -> 5 (delivered)
-    await ctrl.sendInActiveSession('sent while mac awake');
-    final ackedMsg = sess.messages.last;
-    expect(ackedMsg.status, 2);
+    // 2) Desktop wakes up and replies task.ack -> unread message upgrades to read (status=6)
     sdk.emitCustom(CustomMessageEvent(
       messageId: 'ack_1',
       conversationId: 'conv_1',
@@ -478,8 +475,8 @@ void main() {
       serverSeq: 50,
       isPersistent: false,
     ));
-    await Future<void>.delayed(const Duration(milliseconds: 100));
-    expect(ackedMsg.status, 5);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(unreadMsg.status, 6);
 
     ctrl.dispose();
   });

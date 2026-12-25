@@ -139,16 +139,59 @@ std::string GenerateUuidV4() {
 
 SqliteReadOnlyDb::~SqliteReadOnlyDb() { Close(); }
 
+namespace {
+
+std::string MakeImmutableSqliteUri(const std::string& path) {
+  std::string uri = "file:";
+  uri.reserve(path.size() + 32);
+  for (unsigned char c : path) {
+    if (c == '%') {
+      uri += "%25";
+    } else if (c == '?') {
+      uri += "%3f";
+    } else if (c == '#') {
+      uri += "%23";
+    } else {
+      uri.push_back(static_cast<char>(c));
+    }
+  }
+  uri += "?mode=ro&immutable=1";
+  return uri;
+}
+
+bool CanPrepareReadOnly(sqlite3* db) {
+  sqlite3_stmt* stmt = nullptr;
+  int rc = ::sqlite3_prepare_v2(db, "SELECT 1 FROM sqlite_master LIMIT 1", -1, &stmt, nullptr);
+  if (stmt) ::sqlite3_finalize(stmt);
+  return rc == SQLITE_OK;
+}
+
+}  // namespace
+
 bool SqliteReadOnlyDb::Open(const std::string& path) {
   Close();
   if (path.empty() || !PathExists(path)) return false;
   int rc = ::sqlite3_open_v2(path.c_str(), &db_, SQLITE_OPEN_READONLY, nullptr);
-  if (rc != SQLITE_OK) {
+  if (rc == SQLITE_OK) {
+    ::sqlite3_busy_timeout(db_, 1500);
+    if (CanPrepareReadOnly(db_)) return true;
     Close();
-    return false;
+  } else {
+    Close();
   }
-  ::sqlite3_busy_timeout(db_, 1500);
-  return true;
+  // Cleanly checkpointed WAL-mode DBs may return SQLITE_CANTOPEN in strict read-only
+  // mode when no -wal/-shm sidecars exist. Reopen with immutable=1 only in that case
+  // so live WAL databases keep seeing uncheckpointed writes.
+  if (!PathExists(path + "-wal")) {
+    const std::string uri = MakeImmutableSqliteUri(path);
+    if (::sqlite3_open_v2(uri.c_str(), &db_, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nullptr) ==
+        SQLITE_OK) {
+      ::sqlite3_busy_timeout(db_, 1500);
+      if (CanPrepareReadOnly(db_)) return true;
+    }
+    Close();
+  }
+  return false;
 }
 
 void SqliteReadOnlyDb::Close() {

@@ -694,4 +694,71 @@ void main() {
 
     ctrl.dispose();
   });
+
+  testWidgets('REQ-007: tapping pending image thumbnail opens fullscreen preview without breaking remove button', (
+    tester,
+  ) async {
+    final sdk = _MediaSpyRelaySdk();
+    final ctrl = _makeConnectedController(sdk);
+    ctrl.localeMode = AppLocaleMode.zh;
+
+    composerMediaPickerOverride = (source) async => const [
+          OutgoingAttachment(
+            localId: 'draft_img_preview',
+            kind: PrivateMediaKind.image,
+            localPath: '/nonexistent/preview_me.png',
+            name: 'preview_me.png',
+            mime: 'image/png',
+            size: 12345,
+          ),
+          OutgoingAttachment(
+            localId: 'draft_vid_nopreview',
+            kind: PrivateMediaKind.video,
+            localPath: '/nonexistent/clip.mp4',
+            name: 'clip.mp4',
+            mime: 'video/mp4',
+            size: 54321,
+          ),
+        ];
+
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(AgentPocketApp(controllerOverride: ctrl));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('composer_plus_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('plus_menu_gallery')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('composer_attachment_strip')), findsOneWidget);
+
+    // Tapping a video thumbnail must NOT open the fullscreen image viewer
+    await tester.tap(find.byKey(const ValueKey('preview_attachment_draft_vid_nopreview')));
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+
+    // Tapping the pending image thumbnail opens the fullscreen image viewer
+    await tester.tap(find.byKey(const ValueKey('preview_attachment_draft_img_preview')));
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsOneWidget);
+    expect(find.byTooltip('关闭'), findsOneWidget);
+
+    // Close the fullscreen viewer
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+
+    // Tapping the top-right × button removes the image without opening the viewer
+    await tester.tap(find.byKey(const ValueKey('remove_attachment_draft_img_preview')));
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+    expect(find.byKey(const ValueKey('preview_attachment_draft_img_preview')), findsNothing);
+    expect(find.byKey(const ValueKey('preview_attachment_draft_vid_nopreview')), findsOneWidget);
+
+    ctrl.dispose();
+  });
 }

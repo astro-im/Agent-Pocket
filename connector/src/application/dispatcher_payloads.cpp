@@ -14,7 +14,7 @@
 namespace fs = std::filesystem;
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.11"
+#define AGENT_POCKET_VERSION "0.3.12"
 #endif
 #ifndef AGENT_POCKET_GIT_SHA
 #define AGENT_POCKET_GIT_SHA "dev"
@@ -57,7 +57,7 @@ std::string HostName() {
 }
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.11"
+#define AGENT_POCKET_VERSION "0.3.12"
 #endif
 #ifndef AGENT_POCKET_GIT_SHA
 #define AGENT_POCKET_GIT_SHA "dev"

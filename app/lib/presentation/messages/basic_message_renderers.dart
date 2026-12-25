@@ -1,5 +1,10 @@
 part of '../../main.dart';
 
+/// 可选的撤回后重新编辑回调能力（与 MessageActionCallbacks 解耦，不破坏既有实现）。
+abstract interface class RecallReEditCallback {
+  void onReEditRecalled(ChatEntry entry);
+}
+
 /// 已撤回消息拦截器（高优先级：无论原始 kind 为何，只要 recalled == true 均居中胶囊展示）。
 class RecalledMessageRenderer implements IMessageRenderer {
   const RecalledMessageRenderer();
@@ -27,15 +32,49 @@ class RecalledMessageRenderer implements IMessageRenderer {
   Widget buildContent(BuildContext context, MessageRenderContext ctx) {
     final p = ctx.palette;
     final m = ctx.entry;
+    final actions = ctx.actions;
+    final RecallReEditCallback? reEdit =
+        actions is RecallReEditCallback ? actions as RecallReEditCallback : null;
+    final showReEdit = m.canReEditRecalled && reEdit != null;
+    final label =
+        m.text.isEmpty ? ctx.l10n.t('已撤回一条消息', 'Message recalled') : m.text;
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
         color: p.surface2,
         borderRadius: BorderRadius.circular(99),
       ),
-      child: Text(
-        m.text.isEmpty ? ctx.l10n.t('已撤回一条消息', 'Message recalled') : m.text,
-        style: TextStyle(fontSize: 11.5, color: p.text3, fontStyle: FontStyle.italic),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 11.5,
+                color: p.text3,
+                fontStyle: FontStyle.italic,
+              ),
+            ),
+          ),
+          if (showReEdit) ...[
+            const SizedBox(width: 8),
+            GestureDetector(
+              key: const ValueKey('recalled_reedit_btn'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () => reEdit.onReEditRecalled(m),
+              child: Text(
+                ctx.l10n.t('重新编辑', 'Re-edit'),
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: p.accent,
+                ),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }

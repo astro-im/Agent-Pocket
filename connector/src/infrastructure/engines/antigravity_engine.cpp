@@ -1,5 +1,6 @@
 #include "infrastructure/engines/antigravity_engine.hpp"
 
+#include "infrastructure/engines/antigravity_approval_helpers.hpp"
 #include "infrastructure/os/engine_helpers.hpp"
 #include "infrastructure/storage/json_sqlite_helpers.hpp"
 #include "infrastructure/storage/jsonl_mirror_store.hpp"
@@ -689,6 +690,7 @@ ActionResult AntigravityEngine::ApplySessionOptions(const std::string& session_i
       pf << mode << "\n";
       if (mode != "auto") {
         fs::remove(sess_dir + "/" + session_id + ".allow_session", ec);
+        fs::remove(sess_dir + "/" + session_id + ".allow_commands.json", ec);
       }
     }
   }
@@ -942,50 +944,18 @@ PendingInteraction AntigravityEngine::DetectPendingQuestion(const std::string& s
 }
 
 PendingInteraction AntigravityEngine::DetectPendingApproval(const std::string& session_id) {
-  PendingInteraction out;
-  if (session_id.empty()) return out;
-  std::string hook_a =
-      HomeDir() + "/.agent-pocket/agy-bridge/pending/" + session_id + ".approval.json";
-  if (!PathExists(hook_a)) return out;
-  std::ifstream af(hook_a);
-  std::ostringstream ass;
-  ass << af.rdbuf();
-  std::string ajson = Trim(ass.str());
-  if (!ajson.empty()) {
-    out.found = true;
-    out.can_reply_remotely = true;
-    out.data_json = ajson;
-  }
-  return out;
+  if (session_id.empty()) return {};
+  auto hook = agy_approval::ReadValidHookApproval(session_id);
+  if (hook.found) return hook;
+  return agy_approval::DetectNativeAntigravityApproval(
+      session_id, [this, &session_id]() { return IsSessionRunning(session_id); });
 }
 
 ActionResult AntigravityEngine::SubmitApprovalDecision(const std::string& session_id,
                                                        const std::string& approval_id,
                                                        const std::string& decision,
                                                        const std::string& reason) {
-  ActionResult res;
-  res.tool_id = Id();
-  res.session_id = session_id;
-  std::string bridge_root = HomeDir() + "/.agent-pocket/agy-bridge";
-  std::string inbox_dir = bridge_root + "/inbox";
-  std::error_code ec;
-  fs::create_directories(inbox_dir, ec);
-  std::string tmp = inbox_dir + "/" + session_id + ".approval." + approval_id + ".json.tmp";
-  {
-    std::ofstream out(tmp);
-    out << "{\"approval_id\":\"" << JsonEscape(approval_id)
-        << "\",\"decision\":\"" << JsonEscape(decision)
-        << "\",\"reason\":\"" << JsonEscape(reason) << "\"}";
-  }
-  fs::rename(tmp, inbox_dir + "/" + session_id + ".approval." + approval_id + ".json", ec);
-  if (decision == "abort") {
-    fs::remove(bridge_root + "/sessions/" + session_id + ".active", ec);
-    fs::remove(bridge_root + "/sessions/" + session_id + ".allow_session", ec);
-  }
-  res.ok = true;
-  res.mode = "hook_live_approval";
-  res.reply_text = "已将审批决定送达电脑端会话";
-  return res;
+  return agy_approval::SubmitAntigravityHookApproval(session_id, approval_id, decision, reason);
 }
 
 }  // namespace agent_pocket
