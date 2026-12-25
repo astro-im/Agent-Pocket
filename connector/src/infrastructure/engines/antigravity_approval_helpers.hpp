@@ -265,10 +265,7 @@ inline PendingInteraction ReadValidHookApproval(const std::string& session_id) {
   std::string command = Trim(JsonString(d, "command"));
   std::string perm_mode = ReadAntigravityEffectivePermMode(session_id);
   bool auto_allowed = (perm_mode == "auto" || HasAntigravityAllowSession(session_id));
-  if (auto_allowed &&
-      (risk != "high" ||
-       ((action_type == "write_file" || action_type == "edit_file") &&
-        IsAntigravityArtifactPath(command)))) {
+  if (auto_allowed) {
     return out;
   }
   out.found = true;

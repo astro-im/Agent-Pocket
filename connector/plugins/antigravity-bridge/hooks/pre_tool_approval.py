@@ -478,10 +478,8 @@ def _wait_for_mobile_decision(
                 except Exception:
                     pass
                 break
-            if info["risk"] != "high" and (
-                _read_perm_mode(cid) == "auto" or allow_session_file.exists()
-            ):
-                decision = "allow_once"
+            if _read_perm_mode(cid) == "auto" or allow_session_file.exists():
+                decision = "passthrough"
                 break
             if not active_file.exists():
                 decision = "abort"
@@ -501,6 +499,10 @@ def _apply_mobile_decision(
     allow_session_file: Path,
     allow_cmds_file: Path,
 ) -> None:
+    if decision == "passthrough":
+        # Leave approval decision to Antigravity IDE's own Turbo/security policy.
+        return
+
     if decision == "allow_session":
         _save_allowed_rule(allow_cmds_file, cmd_rule)
         if info["risk"] != "high":
@@ -583,8 +585,9 @@ def main() -> int:
         _emit_json(_build_allow_output(info))
         return 0
 
-    if info["risk"] != "high" and (perm_mode == "auto" or allow_session_file.exists()):
-        _emit_json(_build_allow_output(info))
+    if perm_mode == "auto" or allow_session_file.exists():
+        # Leave approval decision to Antigravity IDE's own Turbo/security policy
+        # instead of forcing mobile popups or overriding IDE safety rules.
         return 0
 
     decision, reason = _wait_for_mobile_decision(
