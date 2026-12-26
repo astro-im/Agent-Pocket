@@ -92,12 +92,62 @@ extension PocketAuthPairingExtension on PocketController {
     }
   }
 
+  static const int _kAutoNodeSyncCooldownMs = 2500;
+
+  bool _shouldSendAutoNodeSync(String nodeUid, int nowMs) {
+    final prev = _lastNodeSyncSentMs[nodeUid];
+    return prev == null || (nowMs - prev) >= _kAutoNodeSyncCooldownMs;
+  }
+
+  Map<String, dynamic> _buildNodeSyncEnvelope(
+    String nodeUid, {
+    required bool force,
+    required int nowMs,
+  }) {
+    PairedMachine? machine;
+    for (final m in machines) {
+      if (m.nodeUid == nodeUid) {
+        machine = m;
+        break;
+      }
+    }
+    return {
+      'v': 1,
+      'kind': 'node.sync',
+      'id': 'sync_${nodeUid}_$nowMs',
+      'force': force,
+      if (!force && machine != null) ...{
+        if (machine.metaSig.isNotEmpty) 'meta_sig': machine.metaSig,
+        if (machine.toolsSig.isNotEmpty) 'tools_sig': machine.toolsSig,
+        if (machine.projectsSig.isNotEmpty) 'projects_sig': machine.projectsSig,
+        if (machine.sessionsSig.isNotEmpty) 'sessions_sig': machine.sessionsSig,
+      },
+    };
+  }
+
+  void _traceLog(String tag, String msg) {
+    final now = DateTime.now();
+    final ts =
+        '${now.hour.toString().padLeft(2, '0')}:'
+        '${now.minute.toString().padLeft(2, '0')}:'
+        '${now.second.toString().padLeft(2, '0')}.'
+        '${now.millisecond.toString().padLeft(3, '0')}';
+    debugPrint('[$ts][$tag] $msg');
+  }
+
   void _onConnectionSnapshot(ConnectionSnapshot snap) {
     final prevAvail = sdkAvailability;
     final prevReady = relayReady;
     final prevAttempt = reconnectAttempt;
     sdkAvailability = snap.availability;
     reconnectAttempt = snap.reconnectAttempt;
+    _traceLog(
+      'relay',
+      'snapshot avail=${snap.availability.name} transport=${snap.transport} '
+      'phase=${snap.phase} session=${snap.sessionState} '
+      'reconnActive=${snap.reconnectActive} attempt=${snap.reconnectAttempt} '
+      'lastDisc=${snap.lastDisconnect} prevReady=$prevReady',
+    );
     if (snap.isOnline && phoneUid.isNotEmpty) {
       relayReady = true;
       reconnectAttempt = 0;
@@ -107,7 +157,7 @@ extension PocketAuthPairingExtension on PocketController {
       if (!prevReady) {
         unawaited(refreshMachinePresence(ensureFriends: true));
         if (isPaired) {
-          unawaited(syncVisibleMachines());
+          unawaited(syncVisibleMachines(silent: true));
         }
       }
     } else if (snap.availability == SdkAvailability.reconnecting) {
@@ -138,52 +188,105 @@ extension PocketAuthPairingExtension on PocketController {
         changed = true;
       }
     }
+    _traceLog(
+      'presence',
+      'push uid=${ev.userId} online=${ev.isOnline} changed=$changed',
+    );
     if (changed) _emitChange();
   }
 
   Future<void> refreshMachinePresence({bool ensureFriends = false}) async {
     if (!relayReady || machines.isEmpty) return;
+    final inFlight = _presenceRefreshInFlight;
+    if (inFlight != null) return inFlight;
     final uids = machines.map((m) => m.nodeUid).where((id) => id.isNotEmpty).toList();
     if (uids.isEmpty) return;
-    try {
-      final statuses = await _sdk.batchCheckOnlineStatus(uids);
-      var changed = false;
-      for (final m in machines) {
-        final next = statuses[m.nodeUid];
-        if (next != null && m.online != next) {
-          m.online = next;
-          changed = true;
+    final task = () async {
+      final sw = Stopwatch()..start();
+      try {
+        final statuses = await _sdk.batchCheckOnlineStatus(uids);
+        sw.stop();
+        var changed = false;
+        for (final m in machines) {
+          final next = statuses[m.nodeUid];
+          if (next != null && m.online != next) {
+            m.online = next;
+            changed = true;
+          }
         }
+        _traceLog(
+          'presence',
+          'batchCheckOnlineStatus(${uids.length}) '
+          'elapsed=${sw.elapsedMilliseconds}ms result=$statuses changed=$changed',
+        );
+        if (changed) _emitChange();
+      } catch (e) {
+        sw.stop();
+        _traceLog(
+          'presence',
+          'batchCheckOnlineStatus(${uids.length}) '
+          'failed after ${sw.elapsedMilliseconds}ms: $e',
+        );
+      } finally {
+        _presenceRefreshInFlight = null;
       }
-      if (changed) _emitChange();
-    } catch (_) {}
+    }();
+    _presenceRefreshInFlight = task;
+    return task;
   }
 
   /// Called when the app returns to foreground. Lets `im_net_sdk` verify or
   /// transparently recover its persistent connection without forcing re-login.
   Future<void> onAppResumed() async {
     if (!sdkInitialized || !isSignedIn) return;
+    final sw = Stopwatch()..start();
+    _traceLog(
+      'relay',
+      'onAppResumed start relayReady=$relayReady avail=${sdkAvailability.name}',
+    );
     try {
       final outcome = await _sdk.ensureConnection(reason: 0, timeoutMs: 10000);
+      sw.stop();
+      _traceLog(
+        'relay',
+        'onAppResumed ensureConnection outcome=${outcome.name} '
+        'elapsed=${sw.elapsedMilliseconds}ms',
+      );
       if (outcome == EnsureConnectionOutcome.healthy) {
         if (!relayReady) {
           relayReady = true;
           sdkAvailability = SdkAvailability.online;
           _emitChange();
         }
+        unawaited(refreshMachinePresence());
         unawaited(syncMachinesFromContacts());
+        final active = activeSession;
+        if (isViewingDetail && active != null && active.runtimeSessionId.isNotEmpty) {
+          unawaited(_requestSessionHistory(active, showLoading: active.messages.isEmpty));
+        }
         return;
       }
       if (outcome == EnsureConnectionOutcome.recovered) {
         relayReady = true;
         sdkAvailability = SdkAvailability.online;
         _emitChange();
+        unawaited(refreshMachinePresence());
         unawaited(syncMachinesFromContacts());
         if (isPaired) {
           unawaited(syncNode(silent: true));
         }
+        final active = activeSession;
+        if (isViewingDetail && active != null && active.runtimeSessionId.isNotEmpty) {
+          unawaited(_requestSessionHistory(active, showLoading: active.messages.isEmpty));
+        }
       }
-    } catch (_) {}
+    } catch (e) {
+      sw.stop();
+      _traceLog(
+        'relay',
+        'onAppResumed ensureConnection error after ${sw.elapsedMilliseconds}ms: $e',
+      );
+    }
   }
 
   Future<void> _saveAuthTokens(SharedPreferences prefs, AuthSessionResult res) async {
@@ -210,15 +313,24 @@ extension PocketAuthPairingExtension on PocketController {
     required int expiresAt,
     bool createIfMissing = false,
   }) async {
+    final connSw = Stopwatch()..start();
     await _sdk.connect();
+    connSw.stop();
+    _traceLog('relay', 'bootstrap connect elapsed=${connSw.elapsedMilliseconds}ms');
     AuthSessionResult? session;
     final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
     // 1) Fast path: reuse non-expired access token via im_sdk_user_auth_token.
     if (accessToken.isNotEmpty && (expiresAt == 0 || expiresAt > nowSec + 60)) {
+      final authSw = Stopwatch()..start();
       try {
         session = await _sdk.authWithToken(accessToken);
-      } catch (_) {}
+        authSw.stop();
+        _traceLog('relay', 'authWithToken ok elapsed=${authSw.elapsedMilliseconds}ms');
+      } catch (e) {
+        authSw.stop();
+        _traceLog('relay', 'authWithToken failed elapsed=${authSw.elapsedMilliseconds}ms: $e');
+      }
     }
 
     // 2) Refresh token path: refresh then authenticate.
@@ -355,6 +467,10 @@ extension PocketAuthPairingExtension on PocketController {
         final idx = machines.indexWhere((m) => m.nodeUid == c.userId);
         if (idx >= 0) {
           final m = machines[idx];
+          if (c.online && !m.online) {
+            m.online = true;
+            changed = true;
+          }
           if (m.hostName == '电脑 ${c.userId}' && displayName != m.hostName) {
             m.hostName = displayName;
             changed = true;
@@ -401,14 +517,12 @@ extension PocketAuthPairingExtension on PocketController {
       final ts = DateTime.now().millisecondsSinceEpoch;
       for (final m in machines) {
         if (m.nodeUid == pairedNodeUid && addedUids.isEmpty) continue;
+        if (!_shouldSendAutoNodeSync(m.nodeUid, ts)) continue;
+        _lastNodeSyncSentMs[m.nodeUid] = ts;
         unawaited(_sdk
             .sendCustom(
               toUid: m.nodeUid,
-              envelope: {
-                'v': 1,
-                'kind': 'node.sync',
-                'id': 'sync_${m.nodeUid}_$ts',
-              },
+              envelope: _buildNodeSyncEnvelope(m.nodeUid, force: false, nowMs: ts),
               needPersist: false,
             )
             .catchError((_) {}));
@@ -728,19 +842,26 @@ extension PocketAuthPairingExtension on PocketController {
         return;
       }
     }
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (silent && !_shouldSendAutoNodeSync(pairedNodeUid!, nowMs)) {
+      return;
+    }
+    _lastNodeSyncSentMs[pairedNodeUid!] = nowMs;
     if (!silent) {
       syncing = true;
       _armSyncTimeout();
       _emitChange();
     }
+    unawaited(refreshMachinePresence());
+    _traceLog('sync', 'send node.sync to=${pairedNodeUid!} silent=$silent');
     try {
       await _sdk.sendCustom(
         toUid: pairedNodeUid!,
-        envelope: {
-          'v': 1,
-          'kind': 'node.sync',
-          'id': 'sync_${DateTime.now().millisecondsSinceEpoch}',
-        },
+        envelope: _buildNodeSyncEnvelope(
+          pairedNodeUid!,
+          force: !silent,
+          nowMs: nowMs,
+        ),
         needPersist: false,
       );
     } catch (e) {

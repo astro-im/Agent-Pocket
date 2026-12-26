@@ -24,16 +24,24 @@ extension PocketSessionActionsExtension on PocketController {
       });
     }
     try {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      _historyReqSentAtMs[sess.localId] = nowMs;
+      _traceLog(
+        'sync',
+        'send session.read to=$targetNodeUid tool=${sess.toolId} '
+        'sid=${sess.runtimeSessionId}',
+      );
       await _sdk.sendCustom(
         toUid: targetNodeUid,
         envelope: {
           'v': 1,
           'kind': 'session.read',
-          'id': 'read_${DateTime.now().millisecondsSinceEpoch}',
+          'id': 'read_$nowMs',
           'session_id': sess.localId,
           'tool': sess.toolId,
           'runtime_session_id': sess.runtimeSessionId,
         },
+        needPersist: false,
       );
     } catch (_) {
       _historyTimers.remove(sess.localId)?.cancel();

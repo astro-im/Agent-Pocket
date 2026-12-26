@@ -367,7 +367,7 @@ void main() {
   });
 
   test('openSession fetches history & pending question even when Antigravity session is RUN_STATE_RUNNING', () async {
-    // 1. node.sync reports an Antigravity session paused on ask_question (runState stays RUN_STATE_RUNNING)
+    // 1. node.sessions reports an Antigravity session paused on ask_question (runState stays RUN_STATE_RUNNING)
     sdk.emitCustom(CustomMessageEvent(
       messageId: 'msg_sync_1',
       conversationId: 'c_node_mac_1',
@@ -377,11 +377,9 @@ void main() {
       isPersistent: false,
       customData: jsonEncode({
         'v': 1,
-        'kind': 'node.sync',
+        'kind': 'node.sessions',
         'payload': {
-          'host': 'MacBook Pro',
-          'tools': const [],
-          'projects': const [],
+          'sig': 's1',
           'sessions': [
             {
               'tool_id': 'antigravity',

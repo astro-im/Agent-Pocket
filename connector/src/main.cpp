@@ -29,7 +29,7 @@ namespace fs = std::filesystem;
 using namespace agent_pocket;
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.15"
+#define AGENT_POCKET_VERSION "0.3.16"
 #endif
 #ifndef AGENT_POCKET_DEFAULT_APP_ID
 #define AGENT_POCKET_DEFAULT_APP_ID ""
@@ -544,8 +544,18 @@ int main(int argc, char** argv) {
             friend_req_queue.pop_front();
             has_freq = true;
           } else if (!inbound_queue.empty()) {
-            ev = std::move(inbound_queue.front());
-            inbound_queue.pop_front();
+            // Prioritize interactive commands (session.read, task.submit, approvals)
+            // ahead of heavy background syncs (node.sync / sessions.list).
+            auto pick = inbound_queue.begin();
+            for (auto it = inbound_queue.begin(); it != inbound_queue.end(); ++it) {
+              if (it->custom_data.find("\"node.sync\"") == std::string::npos &&
+                  it->custom_data.find("\"sessions.list\"") == std::string::npos) {
+                pick = it;
+                break;
+              }
+            }
+            ev = std::move(*pick);
+            inbound_queue.erase(pick);
             has_msg = true;
           } else if (inbound_stop.load()) {
             break;

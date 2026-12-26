@@ -145,9 +145,13 @@ class _PairingSpySdk implements ImRelaySdk {
   @override
   Future<List<SentFriendRequestEntry>> listSentFriendRequests({int status = 2}) async =>
       sentRequests.where((r) => r.status == status).toList();
+  int batchOnlineCallCount = 0;
+
   @override
-  Future<Map<String, bool>> batchCheckOnlineStatus(List<String> userIds) async =>
-      Map<String, bool>.from(batchOnlineResult);
+  Future<Map<String, bool>> batchCheckOnlineStatus(List<String> userIds) async {
+    batchOnlineCallCount++;
+    return Map<String, bool>.from(batchOnlineResult);
+  }
   @override
   void dispose() {
     _incoming.close();
@@ -276,18 +280,24 @@ void main() {
 
     sdk.emitCustom(_customEvent('HOST_A', {
       'v': 1,
-      'kind': 'node.sync',
+      'kind': 'node.tools',
       'payload': {
-        'host': 'Mac-A',
+        'sig': 't1',
         'tools': [
           {'id': 'antigravity', 'state': 'ready', 'sessions': 10}
         ],
-        'projects': [],
+      },
+    }, 10));
+    sdk.emitCustom(_customEvent('HOST_A', {
+      'v': 1,
+      'kind': 'node.sessions',
+      'payload': {
+        'sig': 's1',
         'sessions': [
           {'tool_id': 'antigravity', 'runtime_session_id': 's_a', 'title': 'A Session'}
         ],
       },
-    }, 10));
+    }, 11));
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(ctrl.tools.length, 1);
 
@@ -333,6 +343,45 @@ void main() {
     expect(ctrl.connectionState.isConnecting, isTrue);
     expect(ctrl.isMachineOnline('HOST_A'), isFalse);
     expect(ctrl.onlineMachineCount, 0);
+  });
+
+  test('onAppResumed and syncVisibleMachines refresh machine presence and dedupe in-flight calls',
+      () async {
+    ctrl.machines.addAll([
+      PairedMachine(nodeUid: 'HOST_A', hostName: 'Mac-A', online: false),
+      PairedMachine(nodeUid: 'HOST_B', hostName: 'Mac-B', online: true),
+    ]);
+    ctrl.pairedNodeUid = 'HOST_A';
+    ctrl.selectedMachineFilter = 'all';
+
+    // Concurrent calls share a single in-flight RPC.
+    sdk.batchOnlineCallCount = 0;
+    sdk.batchOnlineResult = {'HOST_A': true, 'HOST_B': false};
+    await Future.wait([
+      ctrl.refreshMachinePresence(),
+      ctrl.refreshMachinePresence(),
+    ]);
+    expect(sdk.batchOnlineCallCount, 1);
+    expect(ctrl.isMachineOnline('HOST_A'), isTrue);
+    expect(ctrl.isMachineOnline('HOST_B'), isFalse);
+
+    // Returning to foreground refreshes presence immediately for cached machines.
+    sdk.batchOnlineCallCount = 0;
+    sdk.batchOnlineResult = {'HOST_A': false, 'HOST_B': true};
+    await ctrl.onAppResumed();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(sdk.batchOnlineCallCount, greaterThanOrEqualTo(1));
+    expect(ctrl.isMachineOnline('HOST_A'), isFalse);
+    expect(ctrl.isMachineOnline('HOST_B'), isTrue);
+
+    // Manual syncVisibleMachines also triggers presence check immediately.
+    sdk.batchOnlineCallCount = 0;
+    sdk.batchOnlineResult = {'HOST_A': true, 'HOST_B': true};
+    await ctrl.syncVisibleMachines();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(sdk.batchOnlineCallCount, 1);
+    expect(ctrl.isMachineOnline('HOST_A'), isTrue);
+    expect(ctrl.isMachineOnline('HOST_B'), isTrue);
   });
 
   test('syncMachinesFromContacts imports verified friends and rejected friend request surfaces exact reason',

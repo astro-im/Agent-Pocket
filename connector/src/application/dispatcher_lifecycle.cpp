@@ -211,13 +211,7 @@ bool ConnectorDispatcher::HandleLifecycleCommand(const std::string& kind,
           }
         }
         if (changed) {
-          auto projects = ListToolProjects("all");
-          SendReply(to_uid, "node.sync",
-                    "{\"host\":\"" + JsonEscape(HostName()) + "\"," + BuildVersionFieldsJson() +
-                        ",\"tools\":" + BuildToolsJsonFrom(cur_tools) +
-                        ",\"projects\":" + BuildProjectsJson(projects) +
-                        ",\"sessions\":" + BuildSessionsJson(projects) + "}",
-                    true, true);
+          PushNodeToolsUpdate(to_uid, cur_tools, /*need_persist=*/false);
         }
       }
     }).detach();
@@ -272,13 +266,7 @@ bool ConnectorDispatcher::HandleLifecycleCommand(const std::string& kind,
           }
         }
         if (changed || tool_ready) {
-          auto projects = ListToolProjects("all");
-          SendReply(to_uid, "node.sync",
-                    "{\"host\":\"" + JsonEscape(HostName()) + "\"," + BuildVersionFieldsJson() +
-                        ",\"tools\":" + BuildToolsJsonFrom(cur_tools) +
-                        ",\"projects\":" + BuildProjectsJson(projects) +
-                        ",\"sessions\":" + BuildSessionsJson(projects) + "}",
-                    true, true);
+          PushNodeToolsUpdate(to_uid, cur_tools, /*need_persist=*/false);
           if (tool_ready) return;
         }
       }
@@ -359,15 +347,9 @@ void ConnectorDispatcher::PollDesktopActivity() {
     auto init_tools = RunFourToolDoctor();
     watch_tools_sig_ = BuildToolsSig(init_tools);
     watcher_initialized_ = true;
-    // Push an initial node.sync on connector startup so the phone immediately
-    // reconciles any tool/session state changes that occurred while offline.
-    auto init_projects = ListToolProjects("all");
-    SendReply(owner_user_id_, "node.sync",
-              "{\"host\":\"" + JsonEscape(HostName()) + "\"," + BuildVersionFieldsJson() +
-                  ",\"tools\":" + BuildToolsJsonFrom(init_tools) +
-                  ",\"projects\":" + BuildProjectsJson(init_projects) +
-                  ",\"sessions\":" + BuildSessionsJson(init_projects) + "}",
-              false, true);
+    // Populate 4-topic cache and push initial meta/tools/projects/sessions on startup.
+    RefreshNodeSnapshotCache(true, true, &init_tools);
+    PushAllNodeTopics(cur_owner, /*need_persist=*/false);
     return;
   }
 
@@ -381,14 +363,9 @@ void ConnectorDispatcher::PollDesktopActivity() {
     std::string sig = BuildToolsSig(cur_tools);
     if (sig != watch_tools_sig_) {
       watch_tools_sig_ = sig;
-      auto projects = ListToolProjects("all");
-      SendReply(owner_user_id_, "node.sync",
-                "{\"host\":\"" + JsonEscape(HostName()) + "\"," + BuildVersionFieldsJson() +
-                    ",\"tools\":" + BuildToolsJsonFrom(cur_tools) +
-                    ",\"projects\":" + BuildProjectsJson(projects) +
-                    ",\"sessions\":" + BuildSessionsJson(projects) + "}",
-                false, true);
+      PushNodeToolsUpdate(cur_owner, cur_tools, /*need_persist=*/false);
     }
+    PushNodeProjectsSessionsIfChanged(cur_owner, /*need_persist=*/false);
   }
 
   // Lazy-load projects only if a session actually changed and needs notification.

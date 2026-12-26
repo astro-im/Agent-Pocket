@@ -389,11 +389,9 @@ void main() {
 
     sdk.emitEnvelope({
       'v': 1,
-      'kind': 'node.sync',
+      'kind': 'node.sessions',
       'payload': {
-        'host': 'MacBook Pro',
-        'tools': const [],
-        'projects': const [],
+        'sig': 's1',
         'sessions': [
           {
             'tool_id': 'antigravity',

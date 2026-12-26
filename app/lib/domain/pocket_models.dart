@@ -85,6 +85,10 @@ class PairedMachine {
   bool updating;
   String updateStatus;
   bool unauthorized;
+  String metaSig;
+  String toolsSig;
+  String projectsSig;
+  String sessionsSig;
 
   PairedMachine({
     required this.nodeUid,
@@ -100,6 +104,10 @@ class PairedMachine {
     this.updating = false,
     this.updateStatus = '',
     this.unauthorized = false,
+    this.metaSig = '',
+    this.toolsSig = '',
+    this.projectsSig = '',
+    this.sessionsSig = '',
   });
 
   String get displayName =>
@@ -111,6 +119,10 @@ class PairedMachine {
         if (remark.trim().isNotEmpty) 'remark': remark.trim(),
         if (conversationId.isNotEmpty) 'conversation_id': conversationId,
         if (unauthorized) 'unauthorized': true,
+        if (metaSig.isNotEmpty) 'meta_sig': metaSig,
+        if (toolsSig.isNotEmpty) 'tools_sig': toolsSig,
+        if (projectsSig.isNotEmpty) 'projects_sig': projectsSig,
+        if (sessionsSig.isNotEmpty) 'sessions_sig': sessionsSig,
       };
 
   factory PairedMachine.fromJson(Map<String, dynamic> j) => PairedMachine(
@@ -119,6 +131,10 @@ class PairedMachine {
         remark: (j['remark'] ?? '').toString().trim(),
         conversationId: (j['conversation_id'] ?? '').toString(),
         unauthorized: j['unauthorized'] == true,
+        metaSig: (j['meta_sig'] ?? '').toString(),
+        toolsSig: (j['tools_sig'] ?? '').toString(),
+        projectsSig: (j['projects_sig'] ?? '').toString(),
+        sessionsSig: (j['sessions_sig'] ?? '').toString(),
       );
 }
 

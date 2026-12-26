@@ -65,6 +65,9 @@ class PocketController extends ChangeNotifier {
   StreamSubscription<CustomMessageEvent>? _sub;
   StreamSubscription<ConnectionSnapshot>? _connSub;
   StreamSubscription<ContactPresenceEvent>? _presenceSub;
+  Future<void>? _presenceRefreshInFlight;
+  final Map<String, int> _lastNodeSyncSentMs = <String, int>{};
+  final Map<String, int> _historyReqSentAtMs = <String, int>{};
   int reconnectAttempt = 0;
   final StreamController<PocketNotice> _noticeCtrl =
       StreamController<PocketNotice>.broadcast();
@@ -566,32 +569,41 @@ class PocketController extends ChangeNotifier {
     return false;
   }
 
-  Future<void> syncVisibleMachines() async {
+  Future<void> syncVisibleMachines({bool silent = false}) async {
     if (!await _ensureRelayForManualSync()) return;
+    unawaited(refreshMachinePresence());
     if (selectedMachineFilter == 'all' && machines.length > 1) {
-      syncing = true;
-      _armSyncTimeout();
-      notifyListeners();
+      if (!silent) {
+        syncing = true;
+        _armSyncTimeout();
+        notifyListeners();
+      }
       try {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final futures = <Future<void>>[];
         for (final m in machines) {
-          await _sdk.sendCustom(
+          if (silent && !_shouldSendAutoNodeSync(m.nodeUid, now)) continue;
+          _lastNodeSyncSentMs[m.nodeUid] = now;
+          futures.add(_sdk.sendCustom(
             toUid: m.nodeUid,
-            envelope: {
-              'v': 1,
-              'kind': 'node.sync',
-              'id': 'sync_${m.nodeUid}_${DateTime.now().millisecondsSinceEpoch}',
-            },
-          );
+            envelope: _buildNodeSyncEnvelope(m.nodeUid, force: !silent, nowMs: now),
+            needPersist: false,
+          ));
+        }
+        if (futures.isNotEmpty) {
+          await Future.wait(futures);
         }
       } catch (e) {
-        syncing = false;
-        _syncTimeoutTimer?.cancel();
-        statusBanner = '同步失败: $e';
-        notifyListeners();
+        if (!silent) {
+          syncing = false;
+          _syncTimeoutTimer?.cancel();
+          statusBanner = '同步失败: $e';
+          notifyListeners();
+        }
       }
       return;
     }
-    await syncNode();
+    await syncNode(silent: silent);
   }
 
   PairedMachine? get activeMachine {

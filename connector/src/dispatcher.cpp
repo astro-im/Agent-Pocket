@@ -306,13 +306,7 @@ bool ConnectorDispatcher::HandleIncoming(const IncomingCustomEvent& ev) {
   }
 
   if (kind == "node.sync") {
-    auto projects = ListToolProjects("all");
-    SendReply(cur_owner, "node.sync",
-              "{\"host\":\"" + JsonEscape(HostName()) + "\"," + BuildVersionFieldsJson() +
-                  ",\"tools\":" + BuildToolsJson() +
-                  ",\"projects\":" + BuildProjectsJson(projects) +
-                  ",\"sessions\":" + BuildSessionsJson(projects) + "}",
-              true, false);
+    HandleNodeSync(cur_owner, ev);
     return true;
   }
 
@@ -320,6 +314,216 @@ bool ConnectorDispatcher::HandleIncoming(const IncomingCustomEvent& ev) {
   if (HandleSessionCommand(kind, ev)) return true;
   if (HandleLifecycleCommand(kind, ev)) return true;
   return false;
+}
+
+namespace {
+std::string ComputeDigestHex(const std::string& s) {
+  uint64_t h = 14695981039346656037ULL;
+  for (unsigned char c : s) {
+    h ^= static_cast<uint64_t>(c);
+    h *= 1099511628211ULL;
+  }
+  char buf[17];
+  std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(h));
+  return std::string(buf);
+}
+}  // namespace
+
+void ConnectorDispatcher::RefreshNodeSnapshotCache(
+    bool include_tools,
+    bool include_projects_sessions,
+    const std::vector<ToolCheckResult>* precomputed_tools) {
+  std::string meta_body =
+      "\"host\":\"" + JsonEscape(HostName()) + "\"," + BuildVersionFieldsJson();
+  std::string meta_sig = ComputeDigestHex(meta_body);
+
+  std::string tools_json;
+  std::string tools_sig;
+  if (include_tools) {
+    tools_json = precomputed_tools ? BuildToolsJsonFrom(*precomputed_tools) : BuildToolsJson();
+    tools_sig = ComputeDigestHex(tools_json);
+  }
+
+  std::string projects_json;
+  std::string projects_sig;
+  std::string sessions_json;
+  std::string sessions_sig;
+  if (include_projects_sessions) {
+    auto projects = ListToolProjects("all");
+    projects_json = BuildProjectsJson(projects);
+    projects_sig = ComputeDigestHex(projects_json);
+    sessions_json = BuildSessionsJson(projects);
+    sessions_sig = ComputeDigestHex(sessions_json);
+  }
+
+  const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now().time_since_epoch())
+                             .count();
+  std::lock_guard<std::mutex> slk(sync_mu_);
+  node_cache_.meta_body = std::move(meta_body);
+  node_cache_.meta_sig = std::move(meta_sig);
+  if (include_tools) {
+    node_cache_.tools_json = std::move(tools_json);
+    node_cache_.tools_sig = std::move(tools_sig);
+  }
+  if (include_projects_sessions) {
+    node_cache_.projects_json = std::move(projects_json);
+    node_cache_.projects_sig = std::move(projects_sig);
+    node_cache_.sessions_json = std::move(sessions_json);
+    node_cache_.sessions_sig = std::move(sessions_sig);
+  }
+  node_cache_.updated_ms = now_ms;
+  if (!node_cache_.tools_json.empty() && !node_cache_.projects_json.empty()) {
+    node_cache_.initialized = true;
+  }
+}
+
+void ConnectorDispatcher::PushNodeToolsUpdate(const std::string& to_uid,
+                                              const std::vector<ToolCheckResult>& cur_tools,
+                                              bool need_persist) {
+  RefreshNodeSnapshotCache(/*include_tools=*/true, /*include_projects_sessions=*/false, &cur_tools);
+  std::string tools_json;
+  std::string tools_sig;
+  {
+    std::lock_guard<std::mutex> slk(sync_mu_);
+    tools_json = node_cache_.tools_json;
+    tools_sig = node_cache_.tools_sig;
+  }
+  SendReply(to_uid, "node.tools",
+            "{\"sig\":\"" + tools_sig + "\",\"tools\":" + tools_json + "}",
+            need_persist, true);
+}
+
+void ConnectorDispatcher::PushNodeProjectsSessionsIfChanged(const std::string& to_uid,
+                                                            bool need_persist) {
+  std::string prev_projects_sig;
+  std::string prev_sessions_sig;
+  {
+    std::lock_guard<std::mutex> slk(sync_mu_);
+    prev_projects_sig = node_cache_.projects_sig;
+    prev_sessions_sig = node_cache_.sessions_sig;
+  }
+  RefreshNodeSnapshotCache(/*include_tools=*/false, /*include_projects_sessions=*/true);
+  std::string projects_json;
+  std::string projects_sig;
+  std::string sessions_json;
+  std::string sessions_sig;
+  {
+    std::lock_guard<std::mutex> slk(sync_mu_);
+    projects_json = node_cache_.projects_json;
+    projects_sig = node_cache_.projects_sig;
+    sessions_json = node_cache_.sessions_json;
+    sessions_sig = node_cache_.sessions_sig;
+  }
+  if (projects_sig != prev_projects_sig) {
+    SendReply(to_uid, "node.projects",
+              "{\"sig\":\"" + projects_sig + "\",\"projects\":" + projects_json + "}",
+              need_persist, true);
+  }
+  if (sessions_sig != prev_sessions_sig) {
+    SendReply(to_uid, "node.sessions",
+              "{\"sig\":\"" + sessions_sig + "\",\"sessions\":" + sessions_json + "}",
+              need_persist, true);
+  }
+}
+
+void ConnectorDispatcher::PushAllNodeTopics(const std::string& to_uid, bool need_persist) {
+  NodeSnapshotCache snap;
+  {
+    std::lock_guard<std::mutex> slk(sync_mu_);
+    snap = node_cache_;
+  }
+  if (!snap.initialized) {
+    RefreshNodeSnapshotCache(true, true);
+    std::lock_guard<std::mutex> slk(sync_mu_);
+    snap = node_cache_;
+  }
+  SendReply(to_uid, "node.meta",
+            "{\"sig\":\"" + snap.meta_sig + "\"," + snap.meta_body + "}",
+            need_persist, true);
+  SendReply(to_uid, "node.tools",
+            "{\"sig\":\"" + snap.tools_sig + "\",\"tools\":" + snap.tools_json + "}",
+            need_persist, true);
+  SendReply(to_uid, "node.projects",
+            "{\"sig\":\"" + snap.projects_sig + "\",\"projects\":" + snap.projects_json + "}",
+            need_persist, true);
+  SendReply(to_uid, "node.sessions",
+            "{\"sig\":\"" + snap.sessions_sig + "\",\"sessions\":" + snap.sessions_json + "}",
+            need_persist, true);
+}
+
+void ConnectorDispatcher::HandleNodeSync(const std::string& cur_owner,
+                                         const IncomingCustomEvent& ev) {
+  const auto t0 = std::chrono::steady_clock::now();
+  const bool force = ExtractJsonBoolField(ev.custom_data, "force", false);
+  const std::string req_meta_sig = ExtractJsonStringField(ev.custom_data, "meta_sig");
+  const std::string req_tools_sig = ExtractJsonStringField(ev.custom_data, "tools_sig");
+  const std::string req_projects_sig = ExtractJsonStringField(ev.custom_data, "projects_sig");
+  const std::string req_sessions_sig = ExtractJsonStringField(ev.custom_data, "sessions_sig");
+
+  bool need_refresh = false;
+  {
+    std::lock_guard<std::mutex> slk(sync_mu_);
+    const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               t0.time_since_epoch())
+                               .count();
+    need_refresh = !node_cache_.initialized ||
+                   (force && (now_ms - node_cache_.updated_ms) >= 2000);
+  }
+  int64_t scan_ms = 0;
+  if (need_refresh) {
+    RefreshNodeSnapshotCache(true, true);
+    scan_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::steady_clock::now() - t0)
+                  .count();
+  }
+
+  NodeSnapshotCache snap;
+  {
+    std::lock_guard<std::mutex> slk(sync_mu_);
+    snap = node_cache_;
+  }
+
+  const bool send_meta = force || req_meta_sig.empty() || req_meta_sig != snap.meta_sig;
+  const bool send_tools = force || req_tools_sig.empty() || req_tools_sig != snap.tools_sig;
+  const bool send_projects =
+      force || req_projects_sig.empty() || req_projects_sig != snap.projects_sig;
+  const bool send_sessions =
+      force || req_sessions_sig.empty() || req_sessions_sig != snap.sessions_sig;
+  const bool any_diff = send_meta || send_tools || send_projects || send_sessions;
+
+  std::string sent_topics;
+  if (send_meta || !any_diff) {
+    SendReply(cur_owner, "node.meta",
+              "{\"sig\":\"" + snap.meta_sig + "\"," + snap.meta_body +
+                  ",\"unchanged\":" + (any_diff ? "false" : "true") + "}",
+              false, false);
+    sent_topics += (any_diff ? "meta" : "meta(unchanged)");
+  }
+  if (send_tools) {
+    SendReply(cur_owner, "node.tools",
+              "{\"sig\":\"" + snap.tools_sig + "\",\"tools\":" + snap.tools_json + "}",
+              false, false);
+    if (!sent_topics.empty()) sent_topics += ",";
+    sent_topics += "tools";
+  }
+  if (send_projects) {
+    SendReply(cur_owner, "node.projects",
+              "{\"sig\":\"" + snap.projects_sig + "\",\"projects\":" + snap.projects_json + "}",
+              false, false);
+    if (!sent_topics.empty()) sent_topics += ",";
+    sent_topics += "projects";
+  }
+  if (send_sessions) {
+    SendReply(cur_owner, "node.sessions",
+              "{\"sig\":\"" + snap.sessions_sig + "\",\"sessions\":" + snap.sessions_json + "}",
+              false, false);
+    if (!sent_topics.empty()) sent_topics += ",";
+    sent_topics += "sessions";
+  }
+  std::cout << "[PC perf] node.sync force=" << (force ? 1 : 0)
+            << " scan=" << scan_ms << "ms sent=[" << sent_topics << "]\n"
+            << std::flush;
 }
 
 }  // namespace agent_pocket

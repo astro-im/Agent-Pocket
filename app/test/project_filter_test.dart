@@ -345,14 +345,21 @@ void main() {
 
       sdk.emitIncoming('node_mac_work', {
         'v': 1,
-        'kind': 'node.sync',
+        'kind': 'node.tools',
         'payload': {
-          'host': 'Work MacBook',
+          'sig': 't1',
           'tools': [
             {'id': 'antigravity', 'name': 'Antigravity', 'state': 'ready', 'session_count': 5},
             {'id': 'dsh', 'name': 'DSH', 'state': 'not_installed', 'session_count': 0},
             {'id': 'cursor', 'name': 'Cursor', 'state': 'not_installed', 'session_count': 0},
           ],
+        },
+      });
+      sdk.emitIncoming('node_mac_work', {
+        'v': 1,
+        'kind': 'node.sessions',
+        'payload': {
+          'sig': 's1',
           'sessions': [
             {'tool': 'cursor', 'session_id': 'stale_cursor', 'title': 'Stale cached session'},
           ],
@@ -360,9 +367,9 @@ void main() {
       });
       sdk.emitIncoming('node_mac_home', {
         'v': 1,
-        'kind': 'node.sync',
+        'kind': 'node.tools',
         'payload': {
-          'host': 'Home Mac Studio',
+          'sig': 't2',
           'tools': [
             {'id': 'antigravity', 'name': 'Antigravity', 'state': 'ready', 'session_count': 3},
             {'id': 'dsh', 'name': 'DSH', 'state': 'not_running', 'session_count': 1},
@@ -414,12 +421,12 @@ void main() {
       await ctrl.bootstrap();
       ctrl.relayReady = true;
 
-      // Initial truncated node.sync has only 1 Astro antigravity session + 1 Agent-Pocket session.
+      // Initial truncated node.sessions has only 1 Astro antigravity session + 1 Agent-Pocket session.
       sdk.emitIncoming('node_mac', {
         'v': 1,
-        'kind': 'node.sync',
+        'kind': 'node.sessions',
         'payload': {
-          'host': 'Mac Studio',
+          'sig': 's_init',
           'sessions': [
             {
               'tool_id': 'antigravity',
@@ -505,9 +512,9 @@ void main() {
       sdk.sent.clear();
       sdk.emitIncoming('node_mac', {
         'v': 1,
-        'kind': 'node.sync',
+        'kind': 'node.sessions',
         'payload': {
-          'host': 'Mac Studio',
+          'sig': 's_trunc',
           'sessions': [
             {
               'tool_id': 'antigravity',

@@ -153,7 +153,8 @@ class ImSdkFfi extends _ImSdkBase
     required String clientSecret,
     required String navUrl,
   }) async {
-    _b.setLogLevel(2); // WARN
+    const isRelease = bool.fromEnvironment('dart.vm.product');
+    _b.setLogLevel(isRelease ? 2 : 1); // WARN in release, INFO in debug/profile
     final dirPtr = storageDir.toNativeUtf8();
     final envPtr = 'prod'.toNativeUtf8();
     final navTypePtr = 'http'.toNativeUtf8();

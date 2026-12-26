@@ -224,7 +224,7 @@ void main() {
       // New connector versions come online and push node.sync.
       sdk.emitIncoming('pc_dy', {
         'v': 1,
-        'kind': 'node.sync',
+        'kind': 'node.meta',
         'payload': {
           'host': 'dy.local',
           'os': 'macos',
@@ -239,7 +239,7 @@ void main() {
       });
       sdk.emitIncoming('pc_nio', {
         'v': 1,
-        'kind': 'node.sync',
+        'kind': 'node.meta',
         'payload': {
           'host': 'niodeMacBook-Pro.local',
           'os': 'macos',
@@ -281,7 +281,7 @@ void main() {
       // Stale node.sync from the old process while update is still running.
       sdk.emitIncoming('pc_dy', {
         'v': 1,
-        'kind': 'node.sync',
+        'kind': 'node.meta',
         'payload': {
           'host': 'dy.local',
           'os': 'macos',
@@ -301,7 +301,7 @@ void main() {
       // Even if connector.updated is dropped, receiving the new version clears updating + status.
       sdk.emitIncoming('pc_dy', {
         'v': 1,
-        'kind': 'node.sync',
+        'kind': 'node.meta',
         'payload': {
           'host': 'dy.local',
           'os': 'macos',
@@ -379,7 +379,7 @@ void main() {
       // Periodic node.sync with unchanged version must NOT clear errors (even if update_available is false).
       sdk.emitIncoming('pc_dy', {
         'v': 1,
-        'kind': 'node.sync',
+        'kind': 'node.meta',
         'payload': {
           'host': 'dy.local',
           'os': 'macos',
@@ -398,7 +398,7 @@ void main() {
       // After user manually upgrades dy.local to 0.3.13, node.sync clears the obsolete error.
       sdk.emitIncoming('pc_dy', {
         'v': 1,
-        'kind': 'node.sync',
+        'kind': 'node.meta',
         'payload': {
           'host': 'dy.local',
           'os': 'macos',

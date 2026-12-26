@@ -171,17 +171,15 @@ void main() {
     expect(ctrl.sessions.first.machineName, '公司主力 Mac');
     expect(ctrl.machineDisplayName('pc_1'), '公司主力 Mac');
 
-    // 2. Subsequent node.sync updates hostName but preserves remark
+    // 2. Subsequent node.meta updates hostName but preserves remark
     sdk.emitIncoming('pc_1', {
       'v': 1,
-      'kind': 'node.sync',
+      'kind': 'node.meta',
       'payload': {
+        'sig': 'm1',
         'host': 'MacBook-Pro-2.local',
         'os': 'macos',
         'connector_version': '0.3.4',
-        'tools': [],
-        'projects': [],
-        'sessions': [],
       },
     });
     await Future<void>.delayed(const Duration(milliseconds: 50));

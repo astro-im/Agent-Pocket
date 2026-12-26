@@ -133,10 +133,12 @@ bool ConnectorDispatcher::HandleSessionCommand(const std::string& kind,
   }
 
   if (kind == "session.read") {
+    const auto t0 = std::chrono::steady_clock::now();
     std::string client_sid = ExtractJsonStringField(ev.custom_data, "session_id");
     std::string tool = ExtractJsonStringField(ev.custom_data, "tool");
     std::string sid = ExtractJsonStringField(ev.custom_data, "runtime_session_id");
     auto msgs = ReadToolSession(tool, sid, 30);
+    const auto t1 = std::chrono::steady_clock::now();
     PendingInteraction pending_a;
     PendingInteraction pending_q;
     bool running = false;
@@ -176,6 +178,18 @@ bool ConnectorDispatcher::HandleSessionCommand(const std::string& kind,
          << JsonEscape(msgs[i].text) << "\"}";
     }
     os << "]}";
+    const auto t2 = std::chrono::steady_clock::now();
+    const auto read_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+    const auto meta_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(t2 - t1).count();
+    const auto total_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(t2 - t0).count();
+    std::cout << "[PC perf] session.read tool=" << tool
+              << " msgs=" << msgs.size()
+              << " read=" << read_ms << "ms meta=" << meta_ms
+              << "ms total=" << total_ms << "ms\n"
+              << std::flush;
     SendReply(owner_user_id_, "session.history", os.str(), true, true);
 
     if (!sid.empty()) {

@@ -206,15 +206,24 @@ void main() {
     );
     await ctrl1.bootstrap();
 
-    // Receive node.sync with tools, projects, and an existing remote session
+    // Receive 4-topic updates (meta, tools, projects, sessions)
     sdk1.emitCustom(
       senderUserId: 'mac_1',
-      messageId: 'm1',
+      messageId: 'm1_meta',
       envelope: {
         'v': 1,
-        'kind': 'node.sync',
+        'kind': 'node.meta',
+        'payload': {'sig': 'ms1', 'host': 'MacBook-Pro'},
+      },
+    );
+    sdk1.emitCustom(
+      senderUserId: 'mac_1',
+      messageId: 'm1_tools',
+      envelope: {
+        'v': 1,
+        'kind': 'node.tools',
         'payload': {
-          'host': 'MacBook-Pro',
+          'sig': 'ts1',
           'tools': [
             {
               'id': 'codex',
@@ -226,6 +235,17 @@ void main() {
               'fix_hint': '',
             },
           ],
+        },
+      },
+    );
+    sdk1.emitCustom(
+      senderUserId: 'mac_1',
+      messageId: 'm1_projects',
+      envelope: {
+        'v': 1,
+        'kind': 'node.projects',
+        'payload': {
+          'sig': 'ps1',
           'projects': [
             {
               'tool_id': 'codex',
@@ -234,6 +254,17 @@ void main() {
               'path': '/Users/alice/Agent-Pocket',
             },
           ],
+        },
+      },
+    );
+    sdk1.emitCustom(
+      senderUserId: 'mac_1',
+      messageId: 'm1_sessions',
+      envelope: {
+        'v': 1,
+        'kind': 'node.sessions',
+        'payload': {
+          'sig': 'ss1',
           'sessions': [
             {
               'tool_id': 'codex',
@@ -410,11 +441,9 @@ void main() {
       messageId: 'sync_after_restart',
       envelope: {
         'v': 1,
-        'kind': 'node.sync',
+        'kind': 'node.sessions',
         'payload': {
-          'host': 'MacBook',
-          'tools': [],
-          'projects': [],
+          'sig': 'ss2',
           'sessions': [
             {
               'tool_id': 'codex',

@@ -117,21 +117,83 @@ extension PocketIncomingHandlerExtension on PocketController {
       return;
     }
 
-    if (kind == 'node.sync' && _isPairedMachineUid(ev.senderUserId)) {
+    if (kind == 'node.meta' && _isPairedMachineUid(ev.senderUserId)) {
+      final sig = (payload['sig'] ?? '').toString();
+      final unchanged = payload['unchanged'] == true;
+      _traceLog('sync', 'recv node.meta from=${ev.senderUserId} unchanged=$unchanged');
       final host = (payload['host'] ?? pairedHostName ?? ev.senderUserId).toString();
       for (final m in machines) {
-        if (m.nodeUid == ev.senderUserId && m.unauthorized) {
+        if (m.nodeUid == ev.senderUserId) {
           m.unauthorized = false;
+          m.online = true;
+          if (sig.isNotEmpty) m.metaSig = sig;
         }
       }
       _applyMachineMeta(ev.senderUserId, payload);
       final effectiveName = _machineNameForUid(ev.senderUserId);
       final displayHost = effectiveName.isNotEmpty ? effectiveName : host;
-      _parseTools(payload['tools'], machineUid: ev.senderUserId);
-      _parseProjects(payload['projects'], machineUid: ev.senderUserId);
       if (ev.senderUserId == pairedNodeUid) {
         pairedHostName = displayHost;
       }
+      unawaited(_saveMachinesToPrefs());
+      if (selectedMachineFilter == 'all' || ev.senderUserId == pairedNodeUid) {
+        syncing = false;
+        _syncTimeoutTimer?.cancel();
+        lastSyncLabel = '刚同步';
+        statusBanner = '已在线 · $displayHost';
+      }
+      _emitChange();
+      return;
+    }
+
+    if (kind == 'node.tools' && _isPairedMachineUid(ev.senderUserId)) {
+      final sig = (payload['sig'] ?? '').toString();
+      _traceLog('sync', 'recv node.tools from=${ev.senderUserId}');
+      for (final m in machines) {
+        if (m.nodeUid == ev.senderUserId) {
+          m.unauthorized = false;
+          m.online = true;
+          if (sig.isNotEmpty) m.toolsSig = sig;
+        }
+      }
+      _parseTools(payload['tools'], machineUid: ev.senderUserId);
+      unawaited(_saveMachinesToPrefs());
+      _scheduleSaveWorkspaceCache();
+      _emitChange();
+      return;
+    }
+
+    if (kind == 'node.projects' && _isPairedMachineUid(ev.senderUserId)) {
+      final sig = (payload['sig'] ?? '').toString();
+      _traceLog('sync', 'recv node.projects from=${ev.senderUserId}');
+      for (final m in machines) {
+        if (m.nodeUid == ev.senderUserId) {
+          m.unauthorized = false;
+          m.online = true;
+          if (sig.isNotEmpty) m.projectsSig = sig;
+        }
+      }
+      _parseProjects(payload['projects'], machineUid: ev.senderUserId);
+      unawaited(_saveMachinesToPrefs());
+      _scheduleSaveWorkspaceCache();
+      _emitChange();
+      return;
+    }
+
+    if (kind == 'node.sessions' && _isPairedMachineUid(ev.senderUserId)) {
+      final sig = (payload['sig'] ?? '').toString();
+      _traceLog('sync', 'recv node.sessions from=${ev.senderUserId}');
+      for (final m in machines) {
+        if (m.nodeUid == ev.senderUserId) {
+          m.unauthorized = false;
+          m.online = true;
+          if (sig.isNotEmpty) m.sessionsSig = sig;
+        }
+      }
+      final effectiveName = _machineNameForUid(ev.senderUserId);
+      final displayHost = effectiveName.isNotEmpty
+          ? effectiveName
+          : (pairedHostName ?? ev.senderUserId);
       _mergeRemoteSessions(payload['sessions'], ev.senderUserId, displayHost, true);
       unawaited(_saveMachinesToPrefs());
       _scheduleSaveWorkspaceCache();
@@ -180,6 +242,15 @@ extension PocketIncomingHandlerExtension on PocketController {
       final target = _findSession(payload, senderUid: ev.senderUserId);
       final rawMsgs = payload['messages'];
       if (target != null) {
+        final sentAt = _historyReqSentAtMs.remove(target.localId);
+        final elapsedStr = sentAt != null
+            ? '${DateTime.now().millisecondsSinceEpoch - sentAt}ms'
+            : 'n/a';
+        _traceLog(
+          'sync',
+          'recv session.history from=${ev.senderUserId} tool=${target.toolId} '
+          'msgs=${rawMsgs is List ? rawMsgs.length : 0} elapsed=$elapsedStr',
+        );
         _historyTimers.remove(target.localId)?.cancel();
         target.loadingHistory = false;
         final metaChanged = _applySessionMetaFromPayload(target, payload);

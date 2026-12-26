@@ -2,6 +2,7 @@
 
 #include "application/attachment_resolver.hpp"
 #include "relay_client.hpp"
+#include "tools.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -118,6 +119,15 @@ class ConnectorDispatcher {
   bool HandleTurnCommand(const std::string& kind, const IncomingCustomEvent& ev);
   bool HandleSessionCommand(const std::string& kind, const IncomingCustomEvent& ev);
   bool HandleLifecycleCommand(const std::string& kind, const IncomingCustomEvent& ev);
+  void RefreshNodeSnapshotCache(bool include_tools = true,
+                                bool include_projects_sessions = true,
+                                const std::vector<ToolCheckResult>* precomputed_tools = nullptr);
+  void PushNodeToolsUpdate(const std::string& to_uid,
+                           const std::vector<ToolCheckResult>& cur_tools,
+                           bool need_persist);
+  void PushNodeProjectsSessionsIfChanged(const std::string& to_uid, bool need_persist);
+  void PushAllNodeTopics(const std::string& to_uid, bool need_persist);
+  void HandleNodeSync(const std::string& cur_owner, const IncomingCustomEvent& ev);
 
   std::string state_dir_;
   std::string owner_file_;
@@ -135,7 +145,21 @@ class ConnectorDispatcher {
   FriendActions friend_actions_;
   MediaDownloadFn media_download_fn_;
 
-  // Desktop activity watcher state
+  // Cached 4-topic node snapshot (meta / tools / projects / sessions) with content digests
+  struct NodeSnapshotCache {
+    bool initialized = false;
+    int64_t updated_ms = 0;
+    std::string meta_body;
+    std::string meta_sig;
+    std::string tools_json;
+    std::string tools_sig;
+    std::string projects_json;
+    std::string projects_sig;
+    std::string sessions_json;
+    std::string sessions_sig;
+  };
+  std::mutex sync_mu_;
+  NodeSnapshotCache node_cache_;
   std::mutex watch_mu_;
   bool watcher_initialized_ = false;
   std::unordered_map<std::string, std::string> watch_updated_;
