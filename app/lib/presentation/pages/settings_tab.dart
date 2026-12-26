@@ -186,6 +186,21 @@ class _SettingsTab extends StatelessWidget {
                             if (!m.unauthorized) ...[
                               const SizedBox(width: 2),
                               IconButton(
+                                tooltip: l.t('远程更新 Connector', 'Update Connector Remotely'),
+                                icon: Icon(
+                                  Icons.system_update_alt_rounded,
+                                  size: 17,
+                                  color: m.updateAvailable ? p.warning : p.text2,
+                                ),
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(minWidth: 30, minHeight: 32),
+                                onPressed: m.updating
+                                    ? null
+                                    : () => ctrl.triggerConnectorUpdate(m.nodeUid),
+                              ),
+                              const SizedBox(width: 2),
+                              IconButton(
                                 tooltip: l.t('重命名电脑', 'Rename Computer'),
                                 icon: Icon(Icons.edit_outlined, size: 17, color: p.text2),
                                 visualDensity: VisualDensity.compact,

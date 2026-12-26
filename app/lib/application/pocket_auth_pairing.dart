@@ -440,6 +440,7 @@ extension PocketAuthPairingExtension on PocketController {
 
     unawaited(syncMachinesFromContacts());
     unawaited(refreshMachinePresence());
+    unawaited(checkLatestConnectorRelease());
 
     if (isPaired) {
       unawaited(syncNode(silent: true));

@@ -62,6 +62,52 @@ extension PocketMachineUpdateExtension on PocketController {
     return verChanged || commitChanged;
   }
 
+  static const String _kConnectorLatestUrl =
+      'https://agent-pocket-9h6wm4-public-bj.oss-cn-beijing.aliyuncs.com/releases/connector-latest.json';
+
+  /// Fetches the published OSS `connector-latest.json` manifest so the App can
+  /// independently flag outdated Connectors even across protocol upgrades.
+  Future<void> checkLatestConnectorRelease() async {
+    if (machines.isEmpty) return;
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    try {
+      final req = await client
+          .getUrl(Uri.parse(_kConnectorLatestUrl))
+          .timeout(const Duration(seconds: 5));
+      final resp = await req.close().timeout(const Duration(seconds: 5));
+      if (resp.statusCode != 200) return;
+      final body = await resp.transform(utf8.decoder).join();
+      final json = jsonDecode(body);
+      if (json is! Map<String, dynamic>) return;
+      final latestTag = (json['tag'] ?? '').toString().trim().replaceFirst(RegExp(r'^v'), '');
+      final latestCommit = (json['commit'] ?? '').toString().trim();
+      if (latestTag.isEmpty && latestCommit.isEmpty) return;
+      var changed = false;
+      for (final m in machines) {
+        if (m.unauthorized) continue;
+        if (latestCommit.isNotEmpty && m.latestCommit != latestCommit) {
+          m.latestCommit = latestCommit;
+          changed = true;
+        }
+        final verMismatch =
+            latestTag.isNotEmpty && (m.connectorVersion.isEmpty || m.connectorVersion != latestTag);
+        final commitMismatch = latestCommit.isNotEmpty &&
+            m.connectorCommit.isNotEmpty &&
+            m.connectorCommit != latestCommit;
+        final needsUpdate = verMismatch || commitMismatch;
+        if (needsUpdate && !m.updateAvailable) {
+          m.updateAvailable = true;
+          changed = true;
+        }
+      }
+      if (changed) _emitChange();
+    } catch (_) {
+      // Non-fatal: keep existing update state when OSS check is unreachable.
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   Future<void> triggerConnectorUpdate(String nodeUid) async {
     PairedMachine? target;
     for (final m in machines) {
@@ -76,13 +122,8 @@ extension PocketMachineUpdateExtension on PocketController {
       version: target.connectorVersion,
       commit: target.connectorCommit,
     );
-    if (target.connectorVersion.isEmpty) {
-      target.updating = false;
-      target.updateStatus =
-          '当前电脑运行的是旧版 Connector，暂不支持远程自更新。请点右侧「复制更新命令」在电脑终端执行一次，升级到 v0.2.0 后即可一键远程更新。';
-      _emitChange();
-      return;
-    }
+    // Always dispatch the frozen v1 `connector.update` control command even when
+    // `connectorVersion` is unknown/empty (e.g. after a business protocol upgrade).
     target.updating = true;
     target.updateStatus = '已下发更新指令，正在电脑端更新并自动重启（约 5~15 秒）…';
     _emitChange();
