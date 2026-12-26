@@ -51,6 +51,7 @@ class OfflineAsrEngine {
 
   bool _downloading = false;
   bool _downloadCancelled = false;
+  bool _legacyMigrated = false;
   HttpClient? _activeHttpClient;
 
   String? get lastError => _lastError;
@@ -59,12 +60,46 @@ class OfflineAsrEngine {
   bool get isDownloading => _downloading;
 
   Future<Directory> _modelDir() async {
-    final supportDir = await getApplicationSupportDirectory();
-    final dir = Directory('${supportDir.path}/asr/sense-voice');
+    final docsDir = await getApplicationDocumentsDirectory();
+    final dir = Directory('${docsDir.path}/agent_pocket_asr/sense-voice');
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
+    if (!_legacyMigrated) {
+      _legacyMigrated = true;
+      await _migrateLegacyModelIfNeeded(dir);
+    }
     return dir;
+  }
+
+  /// Migrates any previously downloaded model or `.part` resume file from the
+  /// legacy `Application Support/asr/sense-voice` directory into persistent
+  /// `Documents/agent_pocket_asr/sense-voice` so app updates never lose weights.
+  Future<void> _migrateLegacyModelIfNeeded(Directory targetDir) async {
+    try {
+      final supportDir = await getApplicationSupportDirectory();
+      final legacyDir = Directory('${supportDir.path}/asr/sense-voice');
+      if (!await legacyDir.exists()) return;
+      for (final name in <String>[
+        _modelFileName,
+        '$_modelFileName.part',
+        _tokensFileName,
+        '$_tokensFileName.part',
+      ]) {
+        final src = File('${legacyDir.path}/$name');
+        final dst = File('${targetDir.path}/$name');
+        if (await src.exists() && !await dst.exists()) {
+          try {
+            await src.rename(dst.path);
+          } catch (_) {
+            await src.copy(dst.path);
+            await src.delete();
+          }
+        }
+      }
+    } catch (_) {
+      // Non-fatal: keep using targetDir cleanly.
+    }
   }
 
   /// Returns true if SenseVoice int8 weights and tokens are already stored locally.

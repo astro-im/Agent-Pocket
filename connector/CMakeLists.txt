@@ -88,6 +88,8 @@ add_executable(agent-pocket
   src/infrastructure/os/autostart_service.cpp
   src/infrastructure/os/daemon_manager.cpp
   src/infrastructure/os/engine_helpers.cpp
+  src/infrastructure/os/image_preview_util.cpp
+  src/interfaces/selftest_command.cpp
   src/infrastructure/qr/qr_encoder.cpp
   src/infrastructure/qr/pairing_qr.cpp
   src/infrastructure/storage/jsonl_mirror_store.cpp
@@ -136,7 +138,7 @@ execute_process(
 if(_ap_git_tag)
   string(REGEX REPLACE "^v" "" AGENT_POCKET_VERSION "${_ap_git_tag}")
 else()
-  set(AGENT_POCKET_VERSION "0.3.17")
+  set(AGENT_POCKET_VERSION "0.3.18")
 endif()
 get_filename_component(AGENT_POCKET_REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 

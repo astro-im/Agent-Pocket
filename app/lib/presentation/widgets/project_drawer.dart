@@ -215,7 +215,17 @@ class _ProjectDrawerState extends State<_ProjectDrawer> {
       padding: const EdgeInsets.fromLTRB(16, 12, 10, 10),
       child: Row(
         children: [
-          _BrandLogoMark(size: 24, p: p),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(7),
+            child: Image.asset(
+              'assets/brand/project_icon.png',
+              width: 26,
+              height: 26,
+              fit: BoxFit.cover,
+              filterQuality: FilterQuality.medium,
+              errorBuilder: (_, __, ___) => _BrandLogoMark(size: 26, p: p),
+            ),
+          ),
           const SizedBox(width: 9),
           Expanded(
             child: Column(

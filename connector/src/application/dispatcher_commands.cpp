@@ -2,6 +2,7 @@
 
 #include "application/dispatcher_payloads.hpp"
 #include "application/turn_approval_watcher.hpp"
+#include "infrastructure/os/image_preview_util.hpp"
 #include "infrastructure/storage/jsonl_mirror_store.hpp"
 #include "shell_util.hpp"
 #include "tools.hpp"
@@ -82,6 +83,23 @@ std::string BuildFsReadPayload(const std::string& req_id,
            JsonEscape(target.string()) + "\",\"error\":\"目标路径不是普通文件\"}";
   }
   auto size_bytes = fs::file_size(target, ec);
+
+  if (!DetectImageMimeType(target).empty()) {
+    auto img = BuildImagePreviewData(target, ec ? 0 : size_bytes);
+    if (img.ok) {
+      std::ostringstream os;
+      os << "{\"req_id\":\"" << JsonEscape(req_id) << "\",\"ok\":true,\"path\":\""
+         << JsonEscape(target.string()) << "\",\"name\":\"" << JsonEscape(target.filename().string())
+         << "\",\"size_bytes\":" << (ec ? 0 : size_bytes)
+         << ",\"truncated\":false,\"is_binary\":true"
+         << ",\"mime\":\"" << JsonEscape(img.mime) << "\""
+         << ",\"preview_compressed\":" << (img.compressed ? "true" : "false")
+         << ",\"content_base64\":\"" << img.base64 << "\""
+         << ",\"content\":\"\"}";
+      return os.str();
+    }
+  }
+
   std::ifstream in(target, std::ios::binary);
   if (!in.is_open()) {
     return "{\"req_id\":\"" + JsonEscape(req_id) + "\",\"ok\":false,\"path\":\"" +

@@ -247,6 +247,9 @@ class RemoteFileContent {
   final int sizeBytes;
   final bool truncated;
   final bool isBinary;
+  final String mime;
+  final String contentBase64;
+  final bool previewCompressed;
   final String content;
   final String error;
 
@@ -257,9 +260,14 @@ class RemoteFileContent {
     this.sizeBytes = 0,
     this.truncated = false,
     this.isBinary = false,
+    this.mime = '',
+    this.contentBase64 = '',
+    this.previewCompressed = false,
     this.content = '',
     this.error = '',
   });
+
+  bool get isImage => mime.startsWith('image/') && contentBase64.isNotEmpty;
 }
 
 class ProjectItem {

@@ -3,6 +3,7 @@
 #include "infrastructure/os/engine_helpers.hpp"
 #include "infrastructure/qr/pairing_qr.hpp"
 #include "infrastructure/qr/qr_encoder.hpp"
+#include "interfaces/selftest_command.hpp"
 #include "relay_client.hpp"
 #include "shell_util.hpp"
 #include "tools.hpp"
@@ -29,7 +30,7 @@ namespace fs = std::filesystem;
 using namespace agent_pocket;
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.17"
+#define AGENT_POCKET_VERSION "0.3.18"
 #endif
 #ifndef AGENT_POCKET_DEFAULT_APP_ID
 #define AGENT_POCKET_DEFAULT_APP_ID ""
@@ -787,140 +788,7 @@ int main(int argc, char** argv) {
   }
 
   if (cmd == "selftest") {
-    std::string tmp_dir = "/tmp/agent-pocket-selftest";
-    std::error_code ec;
-    fs::remove_all(tmp_dir, ec);
-
-    std::vector<OutgoingEnvelope> sent;
-    std::vector<int64_t> accepted_reqs;
-    std::vector<std::string> rejected_reasons;
-    std::vector<std::string> removed_friends;
-    bool shutdown_called = false;
-    bool uninstall_requested = false;
-    auto initial_pair = RelayClient::GeneratePairingCode("104829");
-    std::string orig_code = initial_pair.one_time_code;
-
-    ConnectorDispatcher d(
-        tmp_dir, initial_pair,
-        [&](const OutgoingEnvelope& out) {
-          sent.push_back(out);
-          return true;
-        },
-        [&](bool uninstall) {
-          shutdown_called = true;
-          uninstall_requested = uninstall;
-        },
-        nullptr,
-        FriendActions{
-            [&](int64_t id) {
-              accepted_reqs.push_back(id);
-              return true;
-            },
-            [&](int64_t /*id*/, const std::string& reason) {
-              rejected_reasons.push_back(reason);
-              return true;
-            },
-            [&](const std::string& uid) { removed_friends.push_back(uid); },
-        });
-
-    auto fail = [&](const char* name) {
-      std::cerr << "✗ selftest failed: " << name << "\n";
-      fs::remove_all(tmp_dir, ec);
-      return 1;
-    };
-
-    // 0. QR encoding & pairing artifact files lifecycle
-    auto qr_mat = EncodeQrCode(BuildPairingQrUri(initial_pair));
-    if (qr_mat.size != 25 || !qr_mat.At(0, 0) || qr_mat.At(1, 1) || !qr_mat.At(2, 2)) {
-      return fail("QR Version-2 matrix encoding");
-    }
-    if (!PathExists(tmp_dir + "/pairing.json")) {
-      return fail("pairing.json generated on startup");
-    }
-
-    // 0b. Attachment resolver & offline DownloadPrivateMedia safety
-    if (std::string att_err; !RunAttachmentResolverSelfTest(&att_err)) return fail(att_err.c_str());
-
-    // 1. 3 wrong friend-request pairing attempts must rotate code & reject with reason
-    for (int i = 0; i < 3; ++i) {
-      if (d.HandleFriendRequest({100 + i, "phone_1", "WRONG0", 0})) {
-        return fail("wrong friend request unexpectedly accepted");
-      }
-    }
-    if (d.ActivePairingCode().one_time_code == orig_code) return fail("3-strike code rotation");
-    if (rejected_reasons.size() != 3 || rejected_reasons.back() != "PAIR_CODE_ROTATED") {
-      return fail("friend request reject reasons");
-    }
-    PairingCode loaded_rotated;
-    if (!TryLoadActivePairingCode(tmp_dir, &loaded_rotated) ||
-        loaded_rotated.one_time_code != d.ActivePairingCode().one_time_code) {
-      return fail("pairing.json updated on rotation");
-    }
-
-    // 2. Valid friend request accepts, locks owner_user_id, sends pair.ack & cleans QR files
-    std::string valid_code = d.ActivePairingCode().one_time_code;
-    if (!d.HandleFriendRequest({200, "phone_owner", valid_code, 0})) {
-      return fail("valid friend request pairing");
-    }
-    if (!d.IsPaired() || d.OwnerUserId() != "phone_owner" || accepted_reqs.size() != 1) {
-      return fail("owner lock & friend accept");
-    }
-    if (sent.empty() || ExtractJsonStringField(sent.back().json, "kind") != "pair.ack") {
-      return fail("pair.ack after friend accept");
-    }
-    if (PathExists(tmp_dir + "/pairing.json")) {
-      return fail("pairing.json removed after accept");
-    }
-    // Another account's friend request after pairing must be rejected with ALREADY_PAIRED
-    if (d.HandleFriendRequest({201, "phone_other", valid_code, 0}) ||
-        rejected_reasons.back() != "ALREADY_PAIRED") {
-      return fail("already-paired friend request rejection");
-    }
-
-    // 2b. Self-echoed outgoing messages must be ignored without replying
-    size_t sent_before_echo = sent.size();
-    if (d.HandleIncoming({"m11b", "104829", "phone_owner",
-                          "{\"v\":1,\"kind\":\"pair.meta\",\"ts\":1}", "", 0, true, ""}) ||
-        sent.size() != sent_before_echo) return fail("self-echo suppression");
-
-    // 3. Stranger command must be dropped
-    if (d.HandleIncoming({"m12", "stranger", "pc_1",
-                          "{\"v\":1,\"kind\":\"node.sync\",\"id\":\"s1\"}", "", 12, true, ""})) {
-      return fail("stranger rejection");
-    }
-
-    // 4. Owner node.sync + duplicate id dedup
-    if (!d.HandleIncoming({"m13", "phone_owner", "pc_1",
-                           "{\"v\":1,\"kind\":\"node.sync\",\"id\":\"sync_1\"}", "", 13, true, ""})) {
-      return fail("owner node.sync");
-    }
-    if (d.HandleIncoming({"m14", "phone_owner", "pc_1",
-                          "{\"v\":1,\"kind\":\"node.sync\",\"id\":\"sync_1\"}", "", 14, true, ""})) {
-      return fail("client_msg_id dedup");
-    }
-
-    // 5. Owner cli.exec
-    if (!d.HandleIncoming({"m15", "phone_owner", "pc_1",
-                           "{\"v\":1,\"kind\":\"cli.exec\",\"id\":\"cli_1\",\"cwd\":\"/tmp\",\"cmd\":\"echo pocket_ok\"}",
-                           "", 15, true, ""})) return fail("cli.exec");
-    if (sent.empty() || sent.back().json.find("pocket_ok") == std::string::npos) {
-      return fail("cli.exec output");
-    }
-
-    // 6. Owner pair.revoke (with uninstall:true) clears owner & invokes shutdown
-    if (!d.HandleIncoming({"m16", "phone_owner", "pc_1",
-                           "{\"v\":1,\"kind\":\"pair.revoke\",\"id\":\"rev_1\",\"uninstall\":true}", "", 16, true, ""})) {
-      return fail("pair.revoke");
-    }
-    if (!d.IsRevoked() || d.IsPaired() || !shutdown_called || !uninstall_requested ||
-        removed_friends.size() != 1 || removed_friends.front() != "phone_owner") {
-      return fail("revoke shutdown/uninstall/remove_friend");
-    }
-
-    fs::remove_all(tmp_dir, ec);
-    std::cout << "✓ selftest 全部通过（6/6：配对错3次换码 / 公钥锁主 / 陌生人拦截 / 幂等去重 / cli.exec / pair.revoke 停机），共发出 "
-              << sent.size() << " 条协议回执。\n";
-    return 0;
+    return RunConnectorSelfTest();
   }
 
   if (cmd == "sessions") {

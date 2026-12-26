@@ -198,7 +198,14 @@ void main() {
 
   tearDown(() async {
     if (await tempDir.exists()) {
-      await tempDir.delete(recursive: true);
+      try {
+        await tempDir.delete(recursive: true);
+      } on FileSystemException {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
     }
   });
 

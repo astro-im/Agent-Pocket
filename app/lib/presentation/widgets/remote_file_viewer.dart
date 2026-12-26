@@ -85,6 +85,7 @@ class _RemoteFileViewerPage extends StatefulWidget {
 
 class _RemoteFileViewerPageState extends State<_RemoteFileViewerPage> {
   RemoteFileContent? _file;
+  Uint8List? _decodedImageBytes;
   bool _loading = true;
   bool _renderMarkdown = true;
 
@@ -107,8 +108,15 @@ class _RemoteFileViewerPageState extends State<_RemoteFileViewerPage> {
       machineUid: widget.machineUid,
     );
     if (!mounted) return;
+    Uint8List? imgBytes;
+    if (res.ok && res.isImage) {
+      try {
+        imgBytes = base64Decode(res.contentBase64);
+      } catch (_) {}
+    }
     setState(() {
       _file = res;
+      _decodedImageBytes = imgBytes;
       _loading = false;
     });
   }
@@ -209,6 +217,9 @@ class _RemoteFileViewerPageState extends State<_RemoteFileViewerPage> {
         ),
       );
     }
+    if (f.isImage) {
+      return _buildImageView(f, p, l);
+    }
     if (f.isBinary) {
       return Center(
         child: Padding(
@@ -235,6 +246,65 @@ class _RemoteFileViewerPageState extends State<_RemoteFileViewerPage> {
           ),
         Expanded(
           child: (_isMarkdown && _renderMarkdown) ? _buildMarkdownView(f, p) : _buildCodeView(f, p),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildImageView(RemoteFileContent f, _PocketPalette p, AppL10n l) {
+    final bytes = _decodedImageBytes;
+    if (bytes == null || bytes.isEmpty) {
+      return Center(
+        child: Text(
+          l.t('图片解码失败', 'Failed to decode image'),
+          style: TextStyle(fontSize: 13.5, color: p.text2),
+        ),
+      );
+    }
+    final sizeLabel = f.sizeBytes >= 1024 * 1024
+        ? '${(f.sizeBytes / (1024 * 1024)).toStringAsFixed(2)} MB'
+        : '${(f.sizeBytes / 1024).toStringAsFixed(1)} KB';
+    return Column(
+      children: [
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+          color: p.surface2,
+          child: Text(
+            f.previewCompressed
+                ? l.t(
+                    '原图 $sizeLabel · 已压缩预览（双指可缩放）',
+                    'Original $sizeLabel · Compressed preview (pinch to zoom)',
+                  )
+                : l.t(
+                    '图片预览 · $sizeLabel（双指可缩放）',
+                    'Image preview · $sizeLabel (pinch to zoom)',
+                  ),
+            style: TextStyle(fontSize: 11.5, color: p.text2),
+          ),
+        ),
+        Expanded(
+          child: Container(
+            color: p.isDark ? const Color(0xFF0E1016) : const Color(0xFFF2F4F8),
+            child: InteractiveViewer(
+              minScale: 0.5,
+              maxScale: 5.0,
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Image.memory(
+                    bytes,
+                    fit: BoxFit.contain,
+                    gaplessPlayback: true,
+                    errorBuilder: (_, __, ___) => Text(
+                      l.t('无法渲染该图片', 'Unable to render image'),
+                      style: TextStyle(fontSize: 13.5, color: p.text2),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
         ),
       ],
     );

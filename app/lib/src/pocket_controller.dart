@@ -19,10 +19,12 @@ export '../domain/pairing_qr_parser.dart';
 
 part '../domain/pocket_models.dart';
 part '../application/pocket_auth_pairing.dart';
+part '../application/pocket_remote_ops.dart';
 part '../application/pocket_session_actions.dart';
 part '../application/pocket_media_actions.dart';
 part '../application/pocket_interaction_sync.dart';
 part '../application/pocket_incoming_handler.dart';
+part '../application/pocket_workspace_sync_parser.dart';
 part '../application/pocket_delivery_tracker.dart';
 part '../application/pocket_machine_update.dart';
 

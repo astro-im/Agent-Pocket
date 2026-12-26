@@ -464,6 +464,8 @@ class _HomeShellState extends State<_HomeShell> {
                             },
                           ),
                           const SizedBox(width: 9),
+                          _BrandLogoMark(size: 24, p: p),
+                          const SizedBox(width: 7),
                           Expanded(
                             child: Text(
                               l.appName,
@@ -639,7 +641,9 @@ class _HomeShellState extends State<_HomeShell> {
               size: 34,
               onTap: () => _scaffoldKey.currentState?.openDrawer(),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: 9),
+            _BrandLogoMark(size: 24, p: p),
+            const SizedBox(width: 7),
             Text(
               l.appName,
               style: TextStyle(
