@@ -458,6 +458,10 @@ std::vector<ProjectSummary> WorkBuddyEngine::ListProjects() {
       });
     }
   }
+  for (const auto& [wp, ts] : JsonlMirrorStore::ListMirroredWorkspaces(Id())) {
+    auto it = seen.find(wp);
+    if (it == seen.end() || ts > it->second) seen[wp] = ts;
+  }
   std::vector<std::pair<std::string, int64_t>> sorted(seen.begin(), seen.end());
   std::sort(sorted.begin(), sorted.end(),
             [](const auto& a, const auto& b) { return a.second > b.second; });

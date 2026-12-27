@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace agent_pocket {
@@ -49,7 +50,13 @@ class JsonlMirrorStore {
   static std::vector<SessionMessage> ParseMessageJsonLines(const std::string& stdout_text,
                                                            int max_messages);
   static std::string ExtractStreamJsonAssistantText(const std::string& line);
+  static std::string NormalizeWorkspacePath(const std::string& cwd);
+  static bool EnsureWorkspaceDir(const std::string& cwd,
+                                 std::string* out_effective_cwd,
+                                 std::string* out_error = nullptr);
   static std::string ResolveWorkspaceDir(const std::string& cwd);
+  static std::vector<std::pair<std::string, int64_t>> ListMirroredWorkspaces(
+      const std::string& tool_id);
 };
 
 }  // namespace agent_pocket

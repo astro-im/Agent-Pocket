@@ -210,6 +210,7 @@ class _RemoteDirBrowserSheetState extends State<_RemoteDirBrowserSheet> {
   RemoteDirListing? _listing;
   bool _loading = true;
   String _error = '';
+  String _mkdirError = '';
 
   @override
   void initState() {
@@ -221,6 +222,7 @@ class _RemoteDirBrowserSheetState extends State<_RemoteDirBrowserSheet> {
     setState(() {
       _loading = true;
       _error = '';
+      _mkdirError = '';
     });
     try {
       final res = await widget.ctrl.listRemoteDir(
@@ -232,6 +234,11 @@ class _RemoteDirBrowserSheetState extends State<_RemoteDirBrowserSheet> {
       setState(() {
         _listing = res;
         _loading = false;
+        if (createDir && !res.ok) {
+          _mkdirError = res.error.isNotEmpty
+              ? res.error
+              : '新建文件夹失败，请检查目录权限或文件夹名称';
+        }
       });
     } catch (e) {
       if (!mounted) return;
@@ -242,36 +249,63 @@ class _RemoteDirBrowserSheetState extends State<_RemoteDirBrowserSheet> {
     }
   }
 
+  String _validateNewFolderName(String raw, String os) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '请输入文件夹名称';
+    if (trimmed == '.' || trimmed == '..') return '文件夹名称不能为 . 或 ..';
+    if (trimmed.contains('/') || trimmed.contains(r'\')) {
+      return '请输入单级文件夹名称（不含 / 或 \\）';
+    }
+    if (os == 'windows' && RegExp(r'[<>:"|?*]').hasMatch(trimmed)) {
+      return '名称不能包含 Windows 非法字符 (< > : " | ? *)';
+    }
+    return '';
+  }
+
   Future<void> _promptNewFolder() async {
     final cur = _listing;
     if (cur == null || cur.path.isEmpty || cur.path == '__roots__') return;
     final p = widget.p;
     final nameCtrl = TextEditingController();
+    String inputErr = '';
     final name = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: p.sheetBg,
-        title: Text('在此新建文件夹', style: TextStyle(color: p.text, fontSize: 16)),
-        content: TextField(
-          controller: nameCtrl,
-          autofocus: true,
-          style: TextStyle(color: p.text),
-          decoration: InputDecoration(
-            hintText: '输入文件夹名称，如 my-app',
-            hintStyle: TextStyle(color: p.text3),
-            filled: true,
-            fillColor: p.surface2,
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          backgroundColor: p.sheetBg,
+          title: Text('在此新建文件夹', style: TextStyle(color: p.text, fontSize: 16)),
+          content: TextField(
+            controller: nameCtrl,
+            autofocus: true,
+            onChanged: (_) {
+              if (inputErr.isNotEmpty) setDlg(() => inputErr = '');
+            },
+            style: TextStyle(color: p.text),
+            decoration: InputDecoration(
+              hintText: '输入文件夹名称，如 my-app',
+              hintStyle: TextStyle(color: p.text3),
+              errorText: inputErr.isEmpty ? null : inputErr,
+              filled: true,
+              fillColor: p.surface2,
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+            ),
           ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+            FilledButton(
+              onPressed: () {
+                final err = _validateNewFolderName(nameCtrl.text, cur.os);
+                if (err.isNotEmpty) {
+                  setDlg(() => inputErr = err);
+                  return;
+                }
+                Navigator.pop(ctx, nameCtrl.text.trim());
+              },
+              style: FilledButton.styleFrom(backgroundColor: p.accent),
+              child: const Text('创建'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, nameCtrl.text.trim()),
-            style: FilledButton.styleFrom(backgroundColor: p.accent),
-            child: const Text('创建'),
-          ),
-        ],
       ),
     );
     if (name != null && name.isNotEmpty) {
@@ -378,6 +412,33 @@ class _RemoteDirBrowserSheetState extends State<_RemoteDirBrowserSheet> {
                 ],
               ),
             ),
+            if (_mkdirError.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: p.danger.withValues(alpha: p.isDark ? 0.16 : 0.09),
+                  borderRadius: BorderRadius.circular(9),
+                  border: Border.all(color: p.danger.withValues(alpha: 0.45)),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.error_outline_rounded, size: 15, color: p.danger),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        _mkdirError,
+                        style: TextStyle(fontSize: 12, color: p.danger),
+                      ),
+                    ),
+                    GestureDetector(
+                      onTap: () => setState(() => _mkdirError = ''),
+                      child: Icon(Icons.close_rounded, size: 15, color: p.danger),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 10),
             Expanded(
               child: _loading

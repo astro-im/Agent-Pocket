@@ -89,6 +89,7 @@ add_executable(agent-pocket
   src/infrastructure/os/daemon_manager.cpp
   src/infrastructure/os/engine_helpers.cpp
   src/infrastructure/os/image_preview_util.cpp
+  src/infrastructure/os/remote_fs_service.cpp
   src/interfaces/selftest_command.cpp
   src/infrastructure/qr/qr_encoder.cpp
   src/infrastructure/qr/pairing_qr.cpp
@@ -97,8 +98,11 @@ add_executable(agent-pocket
   src/infrastructure/storage/session_config_store.cpp
   src/infrastructure/engines/stream_cli_engine_base.cpp
   src/infrastructure/engines/antigravity_engine.cpp
+  src/infrastructure/engines/antigravity_project_store.cpp
+  src/infrastructure/engines/antigravity_project_rpc.cpp
   src/infrastructure/engines/codex_engine.cpp
   src/infrastructure/engines/codex_model_resolver.cpp
+  src/infrastructure/engines/codex_project_sync.cpp
   src/infrastructure/engines/dsh_engine.cpp
   src/infrastructure/engines/dsh_approval_helpers.cpp
   src/infrastructure/engines/cursor_engine.cpp
@@ -138,7 +142,7 @@ execute_process(
 if(_ap_git_tag)
   string(REGEX REPLACE "^v" "" AGENT_POCKET_VERSION "${_ap_git_tag}")
 else()
-  set(AGENT_POCKET_VERSION "0.3.18")
+  set(AGENT_POCKET_VERSION "0.3.19")
 endif()
 get_filename_component(AGENT_POCKET_REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 
@@ -146,7 +150,7 @@ get_filename_component(AGENT_POCKET_REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." AB
 # -DAGENT_POCKET_DEFAULT_*, environment variables, or local untracked ../.env).
 set(_ap_app_id "")
 set(_ap_secret "")
-set(_ap_nav "https://nav.astro-talk.org")
+set(_ap_nav "https://web.astro.codepixel.top,https://nav.astro-talk.org")
 
 set(_ap_env_file "${AGENT_POCKET_REPO_DIR}/.env")
 if(EXISTS "${_ap_env_file}")

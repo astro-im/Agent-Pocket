@@ -17,7 +17,7 @@ class EnvConfig {
 
   static const String imNavUrl = String.fromEnvironment(
     'IM_NAV_URL',
-    defaultValue: 'https://nav.astro-talk.org',
+    defaultValue: 'https://web.astro.codepixel.top,https://nav.astro-talk.org',
   );
 
   static bool get hasCredentials =>

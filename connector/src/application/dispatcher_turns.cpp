@@ -50,7 +50,7 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
       send_fn({to_uid, os.str(), need_persist, need_push});
     };
 
-    std::thread([this, ev, client_sid, tool, cwd, project_id, prompt, title, options, emit]() {
+    std::thread([this, ev, to_uid, client_sid, tool, cwd, project_id, prompt, title, options, emit]() {
       std::string effective_prompt = prompt;
       SessionOptions effective_options = options;
       std::string att_err, att_hint;
@@ -110,6 +110,13 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
                  "\",\"status\":\"running\",\"runtime_session_id\":\"" +
                  JsonEscape(res.session_id) + "\"}",
              true, false);
+      }
+
+      if (!cwd.empty()) {
+        std::thread([this, to_uid]() {
+          if (revoked_.load()) return;
+          PushNodeProjectsSessionsIfChanged(to_uid, /*need_persist=*/false);
+        }).detach();
       }
 
       // For async desktop_live tools (Antigravity & DSH bridge), poll & stream real assistant replies.

@@ -103,9 +103,16 @@ extension PocketIncomingHandlerExtension on PocketController {
       pairedHostName = effectiveName.isNotEmpty ? effectiveName : host;
       lastPairedHostName = pairedHostName!;
       pairSuccessSeq++;
-      _parseTools(payload['tools'], machineUid: ev.senderUserId);
-      _parseProjects(payload['projects'], machineUid: ev.senderUserId);
-      _mergeRemoteSessions(payload['sessions'], ev.senderUserId, pairedHostName!, true);
+      final hasEmbeddedTools = payload['tools'] is List;
+      if (hasEmbeddedTools) {
+        _parseTools(payload['tools'], machineUid: ev.senderUserId);
+      }
+      if (payload['projects'] is List) {
+        _parseProjects(payload['projects'], machineUid: ev.senderUserId);
+      }
+      if (payload['sessions'] is List) {
+        _mergeRemoteSessions(payload['sessions'], ev.senderUserId, pairedHostName!, true);
+      }
       await _saveMachinesToPrefs();
       busy = false;
       syncing = false;
@@ -114,25 +121,57 @@ extension PocketIncomingHandlerExtension on PocketController {
       statusBanner = '已连接 $pairedHostName';
       _scheduleSaveWorkspaceCache(immediate: true);
       _emitChange();
+      if (!hasEmbeddedTools) {
+        unawaited(syncNode(silent: true));
+      }
       return;
     }
 
-    if (kind == 'node.meta' && _isPairedMachineUid(ev.senderUserId)) {
+    if (kind == 'node.meta' &&
+        (_isPairedMachineUid(ev.senderUserId) || ev.senderUserId == _pendingPairUid)) {
+      final completedPendingPair = ev.senderUserId == _pendingPairUid;
       final sig = (payload['sig'] ?? '').toString();
       final unchanged = payload['unchanged'] == true;
       _traceLog('sync', 'recv node.meta from=${ev.senderUserId} unchanged=$unchanged');
       final host = (payload['host'] ?? pairedHostName ?? ev.senderUserId).toString();
+      if (completedPendingPair) {
+        _pairTimer?.cancel();
+        _pairTimer = null;
+        _pairRejectPollTimer?.cancel();
+        _pairRejectPollTimer = null;
+        _pendingPairUid = null;
+        pairState = PairState.idle;
+        pairMessage = '';
+        busy = false;
+        if (!_isPairedMachineUid(ev.senderUserId)) {
+          machines.add(PairedMachine(
+            nodeUid: ev.senderUserId,
+            hostName: host,
+            conversationId: ev.conversationId,
+            online: true,
+          ));
+        }
+      }
       for (final m in machines) {
         if (m.nodeUid == ev.senderUserId) {
           m.unauthorized = false;
           m.online = true;
+          if (ev.conversationId.isNotEmpty && m.conversationId.isEmpty) {
+            m.conversationId = ev.conversationId;
+          }
           if (sig.isNotEmpty) m.metaSig = sig;
         }
       }
       _applyMachineMeta(ev.senderUserId, payload);
       final effectiveName = _machineNameForUid(ev.senderUserId);
       final displayHost = effectiveName.isNotEmpty ? effectiveName : host;
-      if (ev.senderUserId == pairedNodeUid) {
+      if (completedPendingPair) {
+        pairedNodeUid = ev.senderUserId;
+        pairedHostName = displayHost;
+        lastPairedHostName = displayHost;
+        pairSuccessSeq++;
+        statusBanner = '已连接 $displayHost';
+      } else if (ev.senderUserId == pairedNodeUid) {
         pairedHostName = displayHost;
       }
       unawaited(_saveMachinesToPrefs());
@@ -320,6 +359,9 @@ extension PocketIncomingHandlerExtension on PocketController {
               ..addAll(parsed)
               ..addAll(preservedPending)
               ..addAll(preservedLocalOutgoing);
+            if (preservedLocalOutgoing.isEmpty) {
+              _markSessionOutgoingDelivered(target);
+            }
             target.needsAttention = preservedPending.isNotEmpty;
             if (payload.containsKey('running') &&
                 preservedPending.isEmpty &&
@@ -659,6 +701,8 @@ extension PocketIncomingHandlerExtension on PocketController {
         path: (payload['path'] ?? '').toString(),
         parent: (payload['parent'] ?? '').toString(),
         dirs: dirs,
+        ok: payload['ok'] != false,
+        error: (payload['error'] ?? '').toString(),
       );
       final waiter = _fsPending.remove(reqId);
       if (waiter != null && !waiter.isCompleted) {

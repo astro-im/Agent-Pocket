@@ -1,6 +1,8 @@
 #include "infrastructure/engines/antigravity_engine.hpp"
 
 #include "infrastructure/engines/antigravity_approval_helpers.hpp"
+#include "infrastructure/engines/antigravity_project_rpc.hpp"
+#include "infrastructure/engines/antigravity_project_store.hpp"
 #include "infrastructure/os/engine_helpers.hpp"
 #include "infrastructure/storage/json_sqlite_helpers.hpp"
 #include "infrastructure/storage/jsonl_mirror_store.hpp"
@@ -8,6 +10,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -15,6 +18,7 @@
 #include <mutex>
 #include <regex>
 #include <sstream>
+#include <thread>
 #include <unordered_set>
 
 namespace fs = std::filesystem;
@@ -33,29 +37,12 @@ std::string AntigravityEndpointFile() {
   return HomeDir() + "/.agent-pocket/agy-bridge/endpoint.json";
 }
 
-void PersistAntigravityEndpoint(const std::string& ls_addr, const std::string& csrf) {
-  if (ls_addr.empty() || csrf.empty()) return;
-  std::string path = AntigravityEndpointFile();
-  std::error_code ec;
-  fs::create_directories(fs::path(path).parent_path(), ec);
-  std::string tmp = path + ".tmp";
-  {
-    std::ofstream out(tmp);
-    if (!out.is_open()) return;
-    out << "{\"ls_address\":\"" << JsonEscape(ls_addr)
-        << "\",\"csrf_token\":\"" << JsonEscape(csrf) << "\"}\n";
-  }
-  RestrictPermissions(tmp, false);
-  fs::rename(tmp, path, ec);
-}
-
 AntigravityEndpoint ResolveEndpoint() {
   AntigravityEndpoint ep;
   ep.ls_addr = GetEnvString("ANTIGRAVITY_LS_ADDRESS");
   ep.csrf = GetEnvString("ANTIGRAVITY_CSRF_TOKEN");
   if (!ep.ls_addr.empty() && !ep.csrf.empty()) {
     ep.from_env = true;
-    PersistAntigravityEndpoint(ep.ls_addr, ep.csrf);
     return ep;
   }
   std::ifstream in(AntigravityEndpointFile());
@@ -311,78 +298,7 @@ ActionResult AntigravityEngine::LaunchDesktopApp() {
       {"Antigravity"}, {"antigravity"});
 }
 
-std::string UrlDecodePath(const std::string& in) {
-  std::string out;
-  out.reserve(in.size());
-  for (size_t i = 0; i < in.size(); ++i) {
-    if (in[i] == '%' && i + 2 < in.size() &&
-        std::isxdigit(static_cast<unsigned char>(in[i + 1])) &&
-        std::isxdigit(static_cast<unsigned char>(in[i + 2]))) {
-      int hi = std::isdigit(static_cast<unsigned char>(in[i + 1]))
-                   ? (in[i + 1] - '0')
-                   : (std::tolower(static_cast<unsigned char>(in[i + 1])) - 'a' + 10);
-      int lo = std::isdigit(static_cast<unsigned char>(in[i + 2]))
-                   ? (in[i + 2] - '0')
-                   : (std::tolower(static_cast<unsigned char>(in[i + 2])) - 'a' + 10);
-      out.push_back(static_cast<char>((hi << 4) | lo));
-      i += 2;
-    } else {
-      out.push_back(in[i]);
-    }
-  }
-  return out;
-}
-
 namespace {
-
-struct AntigravityProjectLookup {
-  std::map<std::string, std::pair<std::string, std::string>> pid_info;
-  std::map<std::string, std::pair<std::string, std::string>> conv_info;
-};
-
-AntigravityProjectLookup LoadAntigravityProjectLookup() {
-  AntigravityProjectLookup lk;
-  SqliteReadOnlyDb db;
-  if (db.Open(HomeDir() + "/.gemini/antigravity/conversation_summaries.db")) {
-    db.ForEachRow(
-        "SELECT conversation_id, project_id, workspace_uris FROM conversation_summaries "
-        "WHERE workspace_uris != '' AND workspace_uris != '[]' "
-        "ORDER BY last_modified_time DESC",
-        {}, [&](sqlite3_stmt* stmt) {
-          std::string cid = SqliteReadOnlyDb::ColText(stmt, 0);
-          std::string pid = SqliteReadOnlyDb::ColText(stmt, 1);
-          nlohmann::json uris;
-          if (!ParseJsonText(SqliteReadOnlyDb::ColText(stmt, 2), &uris) ||
-              !uris.is_array() || uris.empty() || !uris[0].is_string()) {
-            return;
-          }
-          std::string u = uris[0].get<std::string>();
-          std::string p = u.rfind("file://", 0) == 0 ? UrlDecodePath(u.substr(7)) : u;
-          p = StripTrailingSlash(p);
-          if (p.empty()) return;
-          auto entry = std::make_pair(BasenameOfPath(p), p);
-          if (!pid.empty() && lk.pid_info.count(pid) == 0) lk.pid_info[pid] = entry;
-          if (!cid.empty() && lk.conv_info.count(cid) == 0) lk.conv_info[cid] = entry;
-        });
-  }
-  nlohmann::json cache;
-  if (LoadJsonFile(HomeDir() + "/.gemini/antigravity/plugin_data/agy-powertools/db-events-cache.json",
-                   &cache) &&
-      cache.is_object() && cache.contains("files") && cache["files"].is_object()) {
-    for (const auto& [_, fobj] : cache["files"].items()) {
-      if (!fobj.is_object() || !fobj.contains("events") || !fobj["events"].is_array()) continue;
-      for (const auto& ev : fobj["events"]) {
-        if (!ev.is_object()) continue;
-        std::string cid = JsonString(ev, "conversationId");
-        std::string ppath = StripTrailingSlash(JsonString(ev, "projectPath"));
-        if (!cid.empty() && !ppath.empty() && lk.conv_info.count(cid) == 0) {
-          lk.conv_info[cid] = {JsonString(ev, "projectName"), ppath};
-        }
-      }
-    }
-  }
-  return lk;
-}
 
 std::vector<nlohmann::json> FetchAntigravityConversations(const AntigravityEndpoint& ep,
                                                           int max_items,
@@ -415,7 +331,7 @@ std::vector<nlohmann::json> FetchAntigravityConversations(const AntigravityEndpo
 
 SessionSummary AntigravityConvToSummary(const std::string& tool_id,
                                         const nlohmann::json& c,
-                                        const AntigravityProjectLookup& lk) {
+                                        const agy_projects::ProjectLookup& lk) {
   SessionSummary s;
   s.tool_id = tool_id;
   s.session_id = JsonString(c, "id");
@@ -451,41 +367,71 @@ SessionSummary AntigravityConvToSummary(const std::string& tool_id,
 
 std::vector<ProjectSummary> AntigravityEngine::ListProjects() {
   std::vector<ProjectSummary> out;
+  std::unordered_set<std::string> emitted_pids;
+  std::vector<ProjectSummary> authoritative;
+  bool live_ok = false;
+
   auto ep = ResolveEndpoint();
-  if (ep.ls_addr.empty() || ep.csrf.empty()) return out;
+  if (!ep.ls_addr.empty() && !ep.csrf.empty()) {
+    authoritative = agy_projects::ListLiveProjects(ep.ls_addr, ep.csrf, Id(), &live_ok);
+  }
+  if (!live_ok) {
+    authoritative = agy_projects::LoadConfiguredProjects(Id());
+  }
 
-  auto convs = FetchAntigravityConversations(ep, 300);
-  if (convs.empty()) return out;
-  auto lk = LoadAntigravityProjectLookup();
+  std::map<std::string, ProjectSummary> by_pid;
+  for (const auto& p : authoritative) {
+    if (!p.id.empty()) by_pid[p.id] = p;
+  }
 
-  std::vector<std::string> pids_order;
-  std::unordered_set<std::string> seen_pids;
-  for (const auto& c : convs) {
-    std::string pid = (c.contains("metadata") && c["metadata"].is_object())
-                          ? JsonString(c["metadata"], "projectId")
-                          : "";
-    std::string cid = JsonString(c, "id");
-    if (pid.empty() || pid == "outside-of-project") continue;
-    if (seen_pids.insert(pid).second) pids_order.push_back(pid);
-    auto cit = lk.conv_info.find(cid);
-    if (cit != lk.conv_info.end() && lk.pid_info.count(pid) == 0) {
-      lk.pid_info[pid] = cit->second;
+  if (!ep.ls_addr.empty() && !ep.csrf.empty()) {
+    auto convs = FetchAntigravityConversations(ep, 300);
+    if (!convs.empty()) {
+      auto lk = agy_projects::LoadProjectLookup();
+      std::vector<std::string> pids_order;
+      std::unordered_set<std::string> seen_pids;
+      for (const auto& c : convs) {
+        std::string pid = (c.contains("metadata") && c["metadata"].is_object())
+                              ? JsonString(c["metadata"], "projectId")
+                              : "";
+        std::string cid = JsonString(c, "id");
+        if (pid.empty() || pid == "outside-of-project") continue;
+        if (seen_pids.insert(pid).second) pids_order.push_back(pid);
+        auto cit = lk.conv_info.find(cid);
+        if (cit != lk.conv_info.end() && lk.pid_info.count(pid) == 0) {
+          lk.pid_info[pid] = cit->second;
+        }
+      }
+
+      for (const auto& pid : pids_order) {
+        auto live_it = by_pid.find(pid);
+        if (live_it != by_pid.end()) {
+          emitted_pids.insert(pid);
+          out.push_back(live_it->second);
+          continue;
+        }
+        if (live_ok) continue;
+        auto it = lk.pid_info.find(pid);
+        if (it == lk.pid_info.end()) continue;
+        std::string name = it->second.first;
+        std::string path = StripTrailingSlash(it->second.second);
+        if (name.empty()) name = BasenameOfPath(path);
+        if (name.empty()) name = pid.substr(0, 8);
+        ProjectSummary ps;
+        ps.tool_id = Id();
+        ps.id = pid;
+        ps.name = SanitizeInlineText(name);
+        ps.path = SanitizeInlineText(path);
+        emitted_pids.insert(pid);
+        out.push_back(std::move(ps));
+      }
     }
   }
 
-  for (const auto& pid : pids_order) {
-    auto it = lk.pid_info.find(pid);
-    if (it == lk.pid_info.end()) continue;
-    std::string name = it->second.first;
-    std::string path = StripTrailingSlash(it->second.second);
-    if (name.empty()) name = BasenameOfPath(path);
-    if (name.empty()) name = pid.substr(0, 8);
-    ProjectSummary ps;
-    ps.tool_id = Id();
-    ps.id = pid;
-    ps.name = SanitizeInlineText(name);
-    ps.path = SanitizeInlineText(path);
-    out.push_back(std::move(ps));
+  for (auto& cp : authoritative) {
+    if (emitted_pids.insert(cp.id).second) {
+      out.push_back(std::move(cp));
+    }
   }
   return out;
 }
@@ -499,7 +445,7 @@ std::vector<SessionSummary> AntigravityEngine::ListSessions(int limit) {
   std::unordered_set<std::string> pending_set(pending_vec.begin(), pending_vec.end());
 
   auto convs = FetchAntigravityConversations(ep, limit);
-  auto lk = LoadAntigravityProjectLookup();
+  auto lk = agy_projects::LoadProjectLookup();
   for (const auto& c : convs) {
     SessionSummary s = AntigravityConvToSummary(Id(), c, lk);
     if (!s.session_id.empty() && pending_set.find(s.session_id) == pending_set.end()) {
@@ -513,7 +459,7 @@ std::vector<SessionSummary> AntigravityEngine::ListSessions(int limit) {
 std::vector<SessionSummary> AntigravityEngine::ListSessionsForProject(
     const std::string& project_path, int limit) {
   std::vector<SessionSummary> out;
-  std::string target = StripTrailingSlash(Trim(project_path));
+  std::string target = agy_projects::NormalizeDirectoryPath(project_path);
   if (target.empty() || limit <= 0) return out;
   auto ep = ResolveEndpoint();
   if (ep.ls_addr.empty() || ep.csrf.empty()) return out;
@@ -521,10 +467,10 @@ std::vector<SessionSummary> AntigravityEngine::ListSessionsForProject(
   auto pending_vec = JsonlMirrorStore::ListPendingDeletes(Id());
   std::unordered_set<std::string> pending_set(pending_vec.begin(), pending_vec.end());
 
-  auto lk = LoadAntigravityProjectLookup();
+  auto lk = agy_projects::LoadProjectLookup();
   std::vector<std::string> matched_pids;
   for (const auto& [pid, info] : lk.pid_info) {
-    if (StripTrailingSlash(info.second) == target) matched_pids.push_back(pid);
+    if (agy_projects::NormalizeDirectoryPath(info.second) == target) matched_pids.push_back(pid);
   }
   std::unordered_set<std::string> seen_sids;
   if (!matched_pids.empty()) {
@@ -545,7 +491,7 @@ std::vector<SessionSummary> AntigravityEngine::ListSessionsForProject(
   for (const auto& c : FetchAntigravityConversations(ep, 300)) {
     SessionSummary s = AntigravityConvToSummary(Id(), c, lk);
     if (s.session_id.empty() || pending_set.count(s.session_id) > 0) continue;
-    if (StripTrailingSlash(s.project_path) == target) {
+    if (agy_projects::NormalizeDirectoryPath(s.project_path) == target) {
       out.push_back(std::move(s));
       if (static_cast<int>(out.size()) >= limit) break;
     }
@@ -634,27 +580,59 @@ ActionResult AntigravityEngine::CreateSession(const std::string& cwd,
     res.fix_hint = "请打开 Antigravity 桌面端并进入任意会话，连接器会自动同步端点";
     return res;
   }
-  std::string resolved_pid = project_id;
-  if (resolved_pid.empty() && !cwd.empty()) {
-    for (const auto& p : ListProjects()) {
-      if (p.path == cwd || p.name == cwd || p.id == cwd) {
-        resolved_pid = p.id;
-        break;
-      }
+  std::string resolved_pid = Trim(project_id);
+  std::string effective_cwd = Trim(cwd);
+  agy_projects::EnsureProjectResult ensured;
+  if (!resolved_pid.empty() || !effective_cwd.empty()) {
+    ensured = agy_projects::ResolveExistingLiveProject(ep.ls_addr, ep.csrf, resolved_pid,
+                                                       effective_cwd);
+    if (!ensured.ok) {
+      res.error_code = ensured.error_code;
+      res.error_message = ensured.error_message;
+      res.fix_hint = ensured.fix_hint;
+      return res;
     }
+    resolved_pid = ensured.project_id;
+    if (!ensured.project_path.empty()) effective_cwd = ensured.project_path;
   }
-  std::string pid_field =
-      resolved_pid.empty() ? "" : ("\"projectId\":\"" + JsonEscape(resolved_pid) + "\",");
+
   std::string safe_title = title.empty() ? JsonlMirrorStore::TruncateUtf8Safe(prompt, 48) : title;
   std::string eff_model = options.model.empty() ? "flash" : options.model;
-  std::string body = "{" + pid_field + "\"title\":\"" + JsonEscape(safe_title) +
-                     "\",\"model\":\"" + JsonEscape(eff_model) +
-                     "\",\"tags\":[\"agent-pocket\"],\"prompt\":[{\"text\":\"" +
-                     JsonEscape(prompt) + "\"}]}";
-  auto r = RunCommand(RpcCurl(ep, "CreateConversation", body, 10), cwd, 12000);
+  nlohmann::json req = {
+      {"title", safe_title},
+      {"model", eff_model},
+      {"tags", nlohmann::json::array({"agent-pocket"})},
+      {"prompt", nlohmann::json::array({nlohmann::json{{"text", prompt}}})},
+  };
+  if (!resolved_pid.empty()) req["projectId"] = resolved_pid;
+  const std::string body = req.dump();
+
+  ExecResult r = RunCommand(RpcCurl(ep, "CreateConversation", body, 10), effective_cwd, 12000);
+
   if (r.exit_code == 0) {
-    res.session_id = ExtractJsonStringField(r.stdout_text, "id");
+    nlohmann::json resp;
+    std::string actual_pid;
+    if (ParseJsonText(r.stdout_text, &resp) && resp.is_object()) {
+      const nlohmann::json conv =
+          (resp.contains("conversation") && resp["conversation"].is_object())
+              ? resp["conversation"]
+              : resp;
+      res.session_id = JsonString(conv, "id");
+      if (conv.contains("metadata") && conv["metadata"].is_object()) {
+        actual_pid = JsonString(conv["metadata"], "projectId");
+      }
+    } else {
+      res.session_id = ExtractJsonStringField(r.stdout_text, "id");
+    }
+
     if (!res.session_id.empty()) {
+      if (!resolved_pid.empty() && actual_pid != resolved_pid) {
+        res.error_code = "PROJECT_BIND_FAILED";
+        res.error_message = "Antigravity 会话未能绑定到目标项目（期望 " + resolved_pid +
+                            "，实际 " + (actual_pid.empty() ? "空" : actual_pid) + "）";
+        res.fix_hint = "请确认 Antigravity 桌面端已加载 ~/.gemini/config/projects 配置后重试";
+        return res;
+      }
       std::string sess_dir = HomeDir() + "/.agent-pocket/agy-bridge/sessions";
       std::error_code ec;
       fs::create_directories(sess_dir, ec);
@@ -664,7 +642,10 @@ ActionResult AntigravityEngine::CreateSession(const std::string& cwd,
         ApplySessionOptions(res.session_id, options);
       }
       res.ok = true;
-      res.reply_text = "已在 Antigravity 创建会话并启动执行（桌面侧边栏实时可见）";
+      res.reply_text = !ensured.project_name.empty()
+                           ? ("已在 Antigravity 项目（" + ensured.project_name +
+                              "）创建会话并启动执行（桌面侧边栏实时可见）")
+                           : "已在 Antigravity 创建会话并启动执行（桌面侧边栏实时可见）";
       return res;
     }
   }

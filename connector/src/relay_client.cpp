@@ -280,16 +280,31 @@ bool RelayClient::Initialize(const RelayConfig& cfg,
     }
   }
   im_sdk_client_clear_nav_sources();
-  if (im_sdk_client_add_nav_source(cfg.nav_type.c_str(), cfg.nav_host.c_str(), cfg.nav_port) != 0) {
-    if (err) *err = "im_sdk_client_add_nav_source failed (check nav_type/host/port)";
-    return false;
-  }
-  if (cfg.nav_host.rfind("https://", 0) == 0) {
-    std::string ws_url = "wss://" + cfg.nav_host.substr(8) + "/nav-ws/";
-    im_sdk_client_add_nav_source("ws", ws_url.c_str(), 0);
-  } else if (cfg.nav_host.rfind("http://", 0) == 0) {
-    std::string ws_url = "ws://" + cfg.nav_host.substr(7) + "/nav-ws/";
-    im_sdk_client_add_nav_source("ws", ws_url.c_str(), 0);
+  {
+    int added = 0;
+    size_t start = 0;
+    while (start <= cfg.nav_host.size()) {
+      size_t comma = cfg.nav_host.find(',', start);
+      std::string item = comma == std::string::npos
+                             ? cfg.nav_host.substr(start)
+                             : cfg.nav_host.substr(start, comma - start);
+      while (!item.empty() && (item.front() == ' ' || item.front() == '\t')) item.erase(item.begin());
+      while (!item.empty() && (item.back() == ' ' || item.back() == '\t')) item.pop_back();
+      if (!item.empty()) {
+        int port_or_prio = (cfg.nav_type == "http") ? added : cfg.nav_port;
+        if (im_sdk_client_add_nav_source(cfg.nav_type.c_str(), item.c_str(), port_or_prio) != 0) {
+          if (err) *err = "im_sdk_client_add_nav_source failed: " + item;
+          return false;
+        }
+        ++added;
+      }
+      if (comma == std::string::npos) break;
+      start = comma + 1;
+    }
+    if (added == 0) {
+      if (err) *err = "im_sdk_client_add_nav_source failed (empty nav_host)";
+      return false;
+    }
   }
   if (im_sdk_client_init(cfg.app_id.c_str(), cfg.client_secret.c_str()) != 0) {
     if (err) *err = "im_sdk_client_init failed";
@@ -311,7 +326,30 @@ bool RelayClient::Initialize(const RelayConfig& cfg,
       return false;
     }
   }
+  im_sdk_client_watch_connection(
+      client_,
+      reinterpret_cast<im_sdk_connection_watch_callback_t>(&RelayClient::OnConnectionWatch),
+      this,
+      &conn_watch_listen_);
   return true;
+}
+
+void RelayClient::OnConnectionWatch(const void* raw_snapshot, void* user_data) {
+  auto* self = static_cast<RelayClient*>(user_data);
+  const auto* snap = static_cast<const im_sdk_connection_snapshot_t*>(raw_snapshot);
+  if (!self || !snap) return;
+  const bool is_online = (snap->availability == 2 || snap->availability == 3);
+  if (is_online) {
+    if (self->conn_had_online_ && self->conn_was_disconnected_) {
+      self->conn_was_disconnected_ = false;
+      if (self->on_reconnected_) {
+        self->on_reconnected_();
+      }
+    }
+    self->conn_had_online_ = true;
+  } else if (self->conn_had_online_) {
+    self->conn_was_disconnected_ = true;
+  }
 }
 
 bool RelayClient::ConnectAndAuthenticate(const std::string& state_dir,
@@ -579,6 +617,10 @@ void RelayClient::RemoveContact(const std::string& target_uid) {
 }
 
 void RelayClient::Shutdown() {
+  if (conn_watch_listen_) {
+    im_sdk_client_unlisten(client_, conn_watch_listen_);
+    conn_watch_listen_ = nullptr;
+  }
   if (friend_req_listen_) {
     im_sdk_client_unlisten(client_, friend_req_listen_);
     friend_req_listen_ = nullptr;

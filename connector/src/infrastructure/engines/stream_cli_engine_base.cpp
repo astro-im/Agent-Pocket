@@ -13,7 +13,17 @@ ActionResult StreamCliEngineBase::CreateSession(const std::string& cwd,
                                                 const std::string& /*project_id*/,
                                                 const ToolProgressFn& on_progress,
                                                 const SessionOptions& options) {
-  std::string effective_cwd = JsonlMirrorStore::ResolveWorkspaceDir(cwd);
+  std::string effective_cwd;
+  std::string dir_err;
+  if (!JsonlMirrorStore::EnsureWorkspaceDir(cwd, &effective_cwd, &dir_err)) {
+    ActionResult err_res;
+    err_res.tool_id = Id();
+    err_res.mode = "summary_handoff";
+    err_res.error_code = "WORKDIR_CREATE_FAILED";
+    err_res.error_message = dir_err;
+    err_res.fix_hint = "请检查目录路径与读写权限，或通过「浏览」选择有效目录后重试";
+    return err_res;
+  }
   ActionResult sr = SendMessage("", effective_cwd, prompt, "", on_progress, options);
   if (sr.ok && !sr.session_id.empty() && !title.empty()) {
     JsonlMirrorStore::AppendTurn(Id(), sr.session_id, sr.session_id, effective_cwd, title,

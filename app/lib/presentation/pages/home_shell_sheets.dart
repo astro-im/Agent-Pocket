@@ -185,12 +185,19 @@ extension _HomeShellSheets on _HomeShellState {
                 ? installedTools.first.id
                 : (c.tools.isNotEmpty ? c.tools.first.id : 'antigravity')));
 
-    // Never match stale projects from a different machine when we just switched machines.
-    final initialProjects = switchedMachine
-        ? const <ProjectItem>[]
-        : c.projectsForTool(selectedTool);
+    final initialProjects = c.projectsForTool(selectedTool, machineUid: selectedMachineUid);
+    final bool activeMatchesSelectedMachine = !switchedMachine ||
+        (activeProj != null &&
+            activeProj.machineUid.isNotEmpty &&
+            activeProj.machineUid == selectedMachineUid);
+    final String sameMachineActivePath = (activeMatchesSelectedMachine &&
+            activeProj != null &&
+            !activeProj.isUnassigned &&
+            activeProj.path.isNotEmpty)
+        ? activeProj.path
+        : '';
     ProjectItem? matchedInitial;
-    if (activeProj != null && !activeProj.isUnassigned) {
+    if (activeMatchesSelectedMachine && activeProj != null && !activeProj.isUnassigned) {
       for (final item in initialProjects) {
         final normItemPath = ProjectFilterGroup.normalizePath(item.path);
         if ((activeProj.path.isNotEmpty && normItemPath == activeProj.path) ||
@@ -203,16 +210,13 @@ extension _HomeShellSheets on _HomeShellState {
     String selectedProjectId = matchedInitial?.id ??
         (initialProjects.isNotEmpty ? initialProjects.first.id : '');
     final defaultPath = matchedInitial?.path ??
-        (activeProj != null && !activeProj.isUnassigned && activeProj.path.isNotEmpty
-            ? activeProj.path
-            : (initialProjects.isNotEmpty
-                ? initialProjects.first.path
-                : '/Users/dylan/workspace/promotion'));
+        (sameMachineActivePath.isNotEmpty
+            ? sameMachineActivePath
+            : (initialProjects.isNotEmpty ? initialProjects.first.path : ''));
     final cwdCtrl = TextEditingController(text: defaultPath);
-    bool useNewDir = switchedMachine ||
-        (matchedInitial == null &&
-            (initialProjects.isEmpty ||
-                (activeProj != null && !activeProj.isUnassigned && activeProj.path.isNotEmpty)));
+    String dirError = '';
+    bool useNewDir = matchedInitial == null &&
+        (initialProjects.isEmpty || sameMachineActivePath.isNotEmpty);
     final initialToolBadge = _findToolBadge(c, selectedTool);
     String selectedModel = initialToolBadge?.defaultModel ??
         (initialToolBadge != null && initialToolBadge.models.isNotEmpty
@@ -241,6 +245,7 @@ extension _HomeShellSheets on _HomeShellState {
           useNewDir = false;
           selectedProjectId = picked.id;
           cwdCtrl.text = picked.path;
+          dirError = '';
         });
       }
     }
@@ -253,9 +258,7 @@ extension _HomeShellSheets on _HomeShellState {
         builder: (ctx, setSheet) => AnimatedBuilder(
           animation: c,
           builder: (ctx, _) {
-          final toolProjects = selectedMachineUid == c.pairedNodeUid
-              ? c.projectsForTool(selectedTool)
-              : const <ProjectItem>[];
+          final toolProjects = c.projectsForTool(selectedTool, machineUid: selectedMachineUid);
           if (selectedProjectId.isNotEmpty &&
               !toolProjects.any((item) => item.id == selectedProjectId)) {
             selectedProjectId = '';
@@ -325,8 +328,17 @@ extension _HomeShellSheets on _HomeShellState {
                             if (selectedMachineUid == m.nodeUid) return;
                             setSheet(() {
                               selectedMachineUid = m.nodeUid;
-                              selectedProjectId = '';
-                              useNewDir = true;
+                              final mProjects = c.projectsForTool(selectedTool, machineUid: m.nodeUid);
+                              if (mProjects.isNotEmpty) {
+                                useNewDir = false;
+                                selectedProjectId = mProjects.first.id;
+                                cwdCtrl.text = mProjects.first.path;
+                              } else {
+                                selectedProjectId = '';
+                                useNewDir = true;
+                                cwdCtrl.text = '';
+                              }
+                              dirError = '';
                             });
                             if (m.nodeUid != c.pairedNodeUid) {
                               c.selectMachine(m.nodeUid);
@@ -492,15 +504,28 @@ extension _HomeShellSheets on _HomeShellState {
                                 (nextBadge != null && nextBadge.permissionModes.isNotEmpty
                                     ? nextBadge.permissionModes.first
                                     : '');
-                            final nextProjects = c.projectsForTool(id);
+                            final prevProjects = toolProjects;
+                            final nextProjects = c.projectsForTool(id, machineUid: selectedMachineUid);
                             if (nextProjects.isNotEmpty) {
                               useNewDir = false;
                               selectedProjectId = nextProjects.first.id;
                               cwdCtrl.text = nextProjects.first.path;
                             } else {
+                              final wasPrevProjectPath =
+                                  prevProjects.any((item) => item.path == cwdCtrl.text.trim());
                               useNewDir = true;
                               selectedProjectId = '';
+                              if (activeProj != null &&
+                                  !activeProj.isUnassigned &&
+                                  activeProj.path.isNotEmpty &&
+                                  (activeProj.machineUid.isEmpty ||
+                                      activeProj.machineUid == selectedMachineUid)) {
+                                cwdCtrl.text = activeProj.path;
+                              } else if (wasPrevProjectPath) {
+                                cwdCtrl.text = '';
+                              }
                             }
+                            dirError = '';
                           });
                         },
                         child: Container(
@@ -582,6 +607,7 @@ extension _HomeShellSheets on _HomeShellState {
                                           selectedProjectId = toolProjects.first.id;
                                           cwdCtrl.text = toolProjects.first.path;
                                         }
+                                        dirError = '';
                                       }),
                               child: Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
@@ -688,14 +714,21 @@ extension _HomeShellSheets on _HomeShellState {
                     }),
                   ] else ...[
                     Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Expanded(
                           child: TextField(
                             controller: cwdCtrl,
+                            onChanged: (_) {
+                              if (dirError.isNotEmpty) {
+                                setSheet(() => dirError = '');
+                              }
+                            },
                             style: TextStyle(fontSize: 12.5, fontFamily: 'Menlo', color: p.text),
                             decoration: InputDecoration(
                               labelText: '工作目录路径（支持 Mac / Windows）',
                               hintText: '/Users/... 或 C:\\Users\\...',
+                              errorText: dirError.isEmpty ? null : dirError,
                               labelStyle: TextStyle(color: p.text2, fontSize: 12),
                               hintStyle: TextStyle(color: p.text3, fontSize: 12),
                               filled: true,
@@ -709,6 +742,14 @@ extension _HomeShellSheets on _HomeShellState {
                               focusedBorder: OutlineInputBorder(
                                 borderRadius: BorderRadius.circular(10),
                                 borderSide: BorderSide(color: p.accent),
+                              ),
+                              errorBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                borderSide: BorderSide(color: p.danger),
+                              ),
+                              focusedErrorBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                borderSide: BorderSide(color: p.danger),
                               ),
                             ),
                           ),
@@ -730,6 +771,7 @@ extension _HomeShellSheets on _HomeShellState {
                               if (pickedPath != null && pickedPath.isNotEmpty) {
                                 setSheet(() {
                                   cwdCtrl.text = pickedPath;
+                                  dirError = '';
                                 });
                               }
                             },
@@ -745,6 +787,33 @@ extension _HomeShellSheets on _HomeShellState {
                         ),
                       ],
                     ),
+                    if (selectedTool == 'antigravity') ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: p.warningSoft,
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(color: p.warning.withValues(alpha: 0.4)),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(Icons.info_outline_rounded, size: 15, color: p.warning),
+                            const SizedBox(width: 7),
+                            Expanded(
+                              child: Text(
+                                c.l10n.t(
+                                  '提示：受 Antigravity 官方安全权限限制，新项目需先在电脑端 Antigravity 左侧 Projects 点 + 创建；此处仅支持填入已在 Antigravity 创建过的项目目录（或切回「复用工区」直接选择）。',
+                                  'Note: Antigravity restricts external apps from creating new projects. Add new folders in Antigravity Desktop (Projects -> +) first, then pick them under Existing Workspace.',
+                                ),
+                                style: TextStyle(fontSize: 11.5, color: p.warning, height: 1.35),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ],
                   const SizedBox(height: 12),
                   _SessionConfigPickerRow(
@@ -785,12 +854,22 @@ extension _HomeShellSheets on _HomeShellState {
                     onPressed: (!c.connectionState.isOnline || !c.isMachineOnline(selectedMachineUid))
                         ? null
                         : () async {
+                      final effectiveCwd = cwdCtrl.text.trim();
+                      if (useNewDir && effectiveCwd.isEmpty) {
+                        setSheet(() {
+                          dirError = c.l10n.t(
+                            '请选择或输入工作目录路径',
+                            'Please select or enter a working directory',
+                          );
+                        });
+                        return;
+                      }
                       if (promptCtrl.text.trim().isEmpty) return;
                       Navigator.pop(ctx);
                       final sess = await c.createSession(
                         toolId: selectedTool,
                         projectId: useNewDir ? '' : selectedProjectId,
-                        cwd: cwdCtrl.text.trim(),
+                        cwd: effectiveCwd,
                         prompt: promptCtrl.text.trim(),
                         machineUid: selectedMachineUid,
                         model: selectedModel,

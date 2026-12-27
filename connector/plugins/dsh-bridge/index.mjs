@@ -74,56 +74,63 @@ function findWorkspaceIdByPath(workspaceRegistry, targetPath) {
   return undefined
 }
 
+function expandHome(targetPath) {
+  if (!targetPath || typeof targetPath !== 'string') return ''
+  const t = targetPath.trim()
+  if (t === '~') return os.homedir()
+  if (t.startsWith('~/') || t.startsWith('~\\')) return path.join(os.homedir(), t.slice(2))
+  return t
+}
+
 async function handleCreate(ctx, req, res, signal) {
   const body = await readJsonBody(req)
-  const rawCwd = typeof body.cwd === 'string' ? body.cwd.trim() : ''
-  if (rawCwd && rawCwd !== '/' && rawCwd !== '\\' && !isExistingDir(rawCwd)) {
-    return sendJson(res, 400, {
-      ok: false,
-      code: 'WORKDIR_NOT_FOUND',
-      error: `工作目录不存在：${rawCwd}`,
-      fixHint: '请选择本机仍存在的项目目录，或先恢复该目录后再创建 DSH 会话。',
-    })
+  const rawCwd = expandHome(typeof body.cwd === 'string' ? body.cwd : '')
+  let cwd = os.homedir()
+  if (rawCwd && rawCwd !== '/' && rawCwd !== '\\') {
+    cwd = path.resolve(rawCwd)
+    if (!isExistingDir(cwd)) {
+      try { fs.mkdirSync(cwd, { recursive: true }) } catch (err) {
+        return sendJson(res, 400, {
+          ok: false, code: 'WORKDIR_CREATE_FAILED',
+          error: `无法创建工作目录：${cwd}（${err instanceof Error ? err.message : String(err)}）`,
+          fixHint: '请检查目录路径与读写权限后重试。',
+        })
+      }
+      if (!isExistingDir(cwd)) {
+        return sendJson(res, 400, { ok: false, code: 'WORKDIR_CREATE_FAILED', error: `目标路径不是有效目录：${cwd}`, fixHint: '请检查目录路径与读写权限后重试。' })
+      }
+    }
+  } else if (!isExistingDir(cwd)) {
+    return sendJson(res, 400, { ok: false, code: 'WORKDIR_CREATE_FAILED', error: `工作目录不存在：${cwd}`, fixHint: '请确认本机目录有效后再创建 DSH 会话。' })
   }
-  const cwd = rawCwd && rawCwd !== '/' && rawCwd !== '\\' ? rawCwd : os.homedir()
-  if (!isExistingDir(cwd)) {
-    return sendJson(res, 400, {
-      ok: false,
-      code: 'WORKDIR_NOT_FOUND',
-      error: `工作目录不存在：${cwd}`,
-      fixHint: '请确认本机目录有效后再创建 DSH 会话。',
-    })
+  const registry = ctx.workspaceRegistry
+  let workspaceId = findWorkspaceIdByPath(registry, cwd)
+  let workspaceCreated = false
+  if (!workspaceId && typeof registry?.resolveByPath === 'function') {
+    try { workspaceId = (await registry.resolveByPath(cwd))?.id } catch {}
   }
-  const workspaceId = findWorkspaceIdByPath(ctx.workspaceRegistry, cwd)
-  const createReq = workspaceId ? { workspaceId } : { cwd }
-  const created = await ctx.sessionController.create(createReq)
+  if (!workspaceId && typeof registry?.create === 'function') {
+    try {
+      const ws = await registry.create(cwd)
+      if (ws?.id) { workspaceId = ws.id; workspaceCreated = true }
+    } catch {}
+  }
+  const created = await ctx.sessionController.create(workspaceId ? { workspaceId } : { cwd })
   const sessionId = created?.sessionId
   if (sessionId && body.prompt && String(body.prompt).trim().length > 0) {
     const promptRes = await ctx.sessionController.prompt(
-      {
-        sessionId,
-        requestId: crypto.randomUUID(),
-        content: [{ type: 'text', text: String(body.prompt) }],
-      },
+      { sessionId, requestId: crypto.randomUUID(), content: [{ type: 'text', text: String(body.prompt) }] },
       signal,
     )
     if (promptRes && promptRes.accepted === false) {
       return sendJson(res, 409, {
-        ok: false,
-        sessionId,
-        accepted: false,
-        code: 'PROMPT_REJECTED',
+        ok: false, sessionId, accepted: false, code: 'PROMPT_REJECTED',
         error: 'DSH 会话已创建，但首条消息未被桌面端接受。',
         fixHint: '请在 DeepSeek Harness 桌面端检查该会话状态后重试。',
       })
     }
   }
-  return sendJson(res, 200, {
-    ok: true,
-    sessionId,
-    workspaceId: workspaceId || null,
-    mode: 'desktop_live',
-  })
+  return sendJson(res, 200, { ok: true, sessionId, workspaceId: workspaceId || null, workspaceCreated, mode: 'desktop_live' })
 }
 
 async function handlePrompt(ctx, req, res, signal) {

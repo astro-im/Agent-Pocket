@@ -229,6 +229,8 @@ class RemoteDirListing {
   final String path;
   final String parent;
   final List<RemoteDirEntry> dirs;
+  final bool ok;
+  final String error;
 
   RemoteDirListing({
     required this.os,
@@ -237,6 +239,8 @@ class RemoteDirListing {
     required this.path,
     required this.parent,
     required this.dirs,
+    this.ok = true,
+    this.error = '',
   });
 }
 

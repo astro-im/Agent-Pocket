@@ -56,7 +56,7 @@ extension PocketDeliveryTrackerExtension on PocketController {
       if (m.kind != MessageKind.user && m.kind != MessageKind.cli) continue;
       final hasTimer =
           m.clientNonce.isNotEmpty && _deliveryAckTimers.containsKey(m.clientNonce);
-      final isLocalUnread = m.clientNonce.isNotEmpty && m.status == 2;
+      final isLocalUnread = m.status == 2;
       if (hasTimer) {
         _deliveryAckTimers.remove(m.clientNonce)?.cancel();
       }

@@ -248,12 +248,10 @@ bool ConnectorDispatcher::HandleFriendRequest(const FriendRequestEvent& req) {
   }
 
   std::cout << "\n  ✓ 好友配对验证通过，已绑定主人账号: " << req.requester_id << "\n" << std::flush;
-  auto projects = ListToolProjects("all");
+  // Send a tiny, instant pair.ack first so the mobile sheet closes immediately
+  // without waiting for a full tool/session scan or risking single-packet size limits.
   SendReply(req.requester_id, "pair.ack",
-            "{\"host\":\"" + JsonEscape(HostName()) + "\"," + BuildVersionFieldsJson() +
-                ",\"tools\":" + BuildToolsJson() +
-                ",\"projects\":" + BuildProjectsJson(projects) +
-                ",\"sessions\":" + BuildSessionsJson(projects) + "}",
+            "{\"host\":\"" + JsonEscape(HostName()) + "\"," + BuildVersionFieldsJson() + "}",
             true, true);
   return true;
 }
@@ -450,6 +448,26 @@ void ConnectorDispatcher::PushAllNodeTopics(const std::string& to_uid, bool need
   SendReply(to_uid, "node.sessions",
             "{\"sig\":\"" + snap.sessions_sig + "\",\"sessions\":" + snap.sessions_json + "}",
             need_persist, true);
+}
+
+void ConnectorDispatcher::OnRelayReconnected() {
+  if (revoked_.load()) return;
+  std::string cur_owner = OwnerUserId();
+  if (cur_owner.empty()) return;
+  NodeSnapshotCache snap;
+  {
+    std::lock_guard<std::mutex> slk(sync_mu_);
+    snap = node_cache_;
+  }
+  if (snap.meta_body.empty()) {
+    snap.meta_body = "\"host\":\"" + JsonEscape(HostName()) + "\"," + BuildVersionFieldsJson();
+    snap.meta_sig = ComputeDigestHex(snap.meta_body);
+  }
+  std::cout << "[PC relay] reconnected -> pushing node.meta to " << cur_owner << "\n"
+            << std::flush;
+  SendReply(cur_owner, "node.meta",
+            "{\"sig\":\"" + snap.meta_sig + "\"," + snap.meta_body + ",\"unchanged\":true}",
+            false, true);
 }
 
 void ConnectorDispatcher::HandleNodeSync(const std::string& cur_owner,

@@ -50,6 +50,7 @@ class RelayClient {
  public:
   using CustomMessageHandler = std::function<void(const IncomingCustomEvent&)>;
   using FriendRequestHandler = std::function<void(const FriendRequestEvent&)>;
+  using ReconnectHandler = std::function<void()>;
 
   RelayClient() = default;
   ~RelayClient();
@@ -119,14 +120,24 @@ class RelayClient {
                            std::string* err = nullptr);
   void RemoveContact(const std::string& target_uid);
 
+  void SetReconnectHandler(ReconnectHandler on_reconnected) {
+    on_reconnected_ = std::move(on_reconnected);
+  }
+
   void Shutdown();
 
  private:
+  static void OnConnectionWatch(const void* snapshot, void* user_data);
+
   im_sdk_client* client_ = nullptr;
   im_sdk_listen* custom_listen_ = nullptr;
   im_sdk_listen* friend_req_listen_ = nullptr;
+  im_sdk_listen* conn_watch_listen_ = nullptr;
+  bool conn_had_online_ = false;
+  bool conn_was_disconnected_ = false;
   CustomMessageHandler on_custom_;
   FriendRequestHandler on_friend_req_;
+  ReconnectHandler on_reconnected_;
 };
 
 }  // namespace agent_pocket

@@ -1,10 +1,14 @@
 #include "infrastructure/storage/jsonl_mirror_store.hpp"
 
+#include "infrastructure/storage/json_sqlite_helpers.hpp"
 #include "shell_util.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <set>
 #include <sstream>
 
 namespace fs = std::filesystem;
@@ -252,14 +256,122 @@ std::string JsonlMirrorStore::ExtractStreamJsonAssistantText(const std::string& 
   return ExtractJsonStringField(line, "text");
 }
 
+std::string JsonlMirrorStore::NormalizeWorkspacePath(const std::string& cwd) {
+  std::string p = Trim(cwd);
+  if (p.empty()) return "";
+  if (p == "~") {
+    p = HomeDir();
+  } else if (p.rfind("~/", 0) == 0 || p.rfind("~\\", 0) == 0) {
+    p = HomeDir() + "/" + p.substr(2);
+  }
+  std::error_code ec;
+  fs::path fp(p);
+  if (fs::exists(fp, ec)) {
+    fs::path canon = fs::weakly_canonical(fp, ec);
+    if (!ec && !canon.empty()) p = canon.string();
+  }
+  return StripTrailingSlash(p);
+}
+
+bool JsonlMirrorStore::EnsureWorkspaceDir(const std::string& cwd,
+                                          std::string* out_effective_cwd,
+                                          std::string* out_error) {
+  std::string raw = Trim(cwd);
+  if (raw.empty() || raw == "/" || raw == "\\") {
+    std::string fallback = ResolveWorkspaceDir("");
+    if (out_effective_cwd) *out_effective_cwd = fallback;
+    return !fallback.empty();
+  }
+  std::string norm = NormalizeWorkspacePath(raw);
+  fs::path target(norm);
+  if (!target.is_absolute()) {
+    if (out_error) *out_error = "工作目录必须是本地绝对路径: " + norm;
+    return false;
+  }
+  std::error_code ec;
+  if (!fs::is_directory(target, ec)) {
+    if (fs::exists(target, ec)) {
+      if (out_error) *out_error = "目标工作目录路径已存在且不是文件夹: " + norm;
+      return false;
+    }
+    fs::create_directories(target, ec);
+    if (ec || !fs::is_directory(target, ec)) {
+      if (out_error) *out_error = "无法在电脑上创建目标项目目录: " + norm;
+      return false;
+    }
+  }
+  if (out_effective_cwd) *out_effective_cwd = NormalizeWorkspacePath(norm);
+  return true;
+}
+
 std::string JsonlMirrorStore::ResolveWorkspaceDir(const std::string& cwd) {
-  std::string dir = Trim(cwd);
-  if (dir.empty() || dir == "/" || dir == "\\" || !PathExists(dir)) {
+  std::string dir = NormalizeWorkspacePath(cwd);
+  std::error_code ec;
+  if (dir.empty() || dir == "/" || dir == "\\" || !fs::is_directory(fs::path(dir), ec)) {
     std::string home = HomeDir();
     if (!home.empty() && PathExists(home)) return home;
     return "";
   }
   return dir;
+}
+
+std::vector<std::pair<std::string, int64_t>> JsonlMirrorStore::ListMirroredWorkspaces(
+    const std::string& tool_id) {
+  if (tool_id.empty()) return {};
+  std::error_code ec;
+  std::set<std::string> deleted_ids;
+  fs::path trash_dir(TrashDir(tool_id));
+  if (fs::is_directory(trash_dir, ec)) {
+    for (const auto& entry : fs::directory_iterator(trash_dir, ec)) {
+      std::string fn = entry.path().filename().string();
+      if (fn.size() > 8 && fn.compare(fn.size() - 8, 8, ".deleted") == 0) {
+        deleted_ids.insert(fn.substr(0, fn.size() - 8));
+      } else if (fn.size() > 6 && fn.compare(fn.size() - 6, 6, ".jsonl") == 0) {
+        deleted_ids.insert(fn.substr(0, fn.size() - 6));
+      }
+    }
+  }
+
+  std::map<std::string, int64_t> seen;
+  fs::path mirror_dir(MirrorDir(tool_id));
+  if (fs::is_directory(mirror_dir, ec)) {
+    for (const auto& entry : fs::directory_iterator(mirror_dir, ec)) {
+      if (!entry.is_regular_file(ec)) continue;
+      std::string fn = entry.path().filename().string();
+      if (fn.size() <= 6 || fn.compare(fn.size() - 6, 6, ".jsonl") != 0) continue;
+      std::string stem = fn.substr(0, fn.size() - 6);
+      if (deleted_ids.count(stem) > 0) continue;
+
+      std::ifstream in(entry.path());
+      std::string line, sid = stem, cwd;
+      int64_t ts_ms = 0;
+      bool has_meta = false;
+      while (std::getline(in, line)) {
+        nlohmann::json d;
+        if (!ParseJsonText(line, &d) || !d.is_object() || JsonString(d, "type") != "meta") {
+          continue;
+        }
+        has_meta = true;
+        std::string s = Trim(JsonString(d, "session_id"));
+        if (!s.empty()) sid = s;
+        std::string c = Trim(JsonString(d, "cwd"));
+        if (!c.empty()) cwd = c;
+        int64_t t = JsonInt64(d, "updated_at_ms", 0);
+        if (t > ts_ms) ts_ms = t;
+      }
+      if (!has_meta || deleted_ids.count(sid) > 0) continue;
+      if (ts_ms <= 0) ts_ms = FileMtimeMs(entry.path().string());
+      std::string wp = NormalizeWorkspacePath(cwd);
+      if (wp.empty() || wp == "/" || wp == "\\" || !fs::is_directory(fs::path(wp), ec)) continue;
+      auto it = seen.find(wp);
+      if (it == seen.end() || ts_ms > it->second) seen[wp] = ts_ms;
+    }
+  }
+
+  std::vector<std::pair<std::string, int64_t>> out(seen.begin(), seen.end());
+  std::sort(out.begin(), out.end(),
+            [](const auto& a, const auto& b) { return a.second > b.second; });
+  return out;
 }
 
 }  // namespace agent_pocket

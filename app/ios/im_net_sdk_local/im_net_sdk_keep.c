@@ -1,11 +1,16 @@
+#include <os/log.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
+#include <time.h>
 
 // Keep required C ABI symbols from libim_net_sdk.a visible to Dart DynamicLibrary.process().
 extern int im_sdk_client_version(char*, uint32_t);
 extern int im_sdk_client_set_log_level(int32_t);
+extern int im_sdk_client_set_log_callback(void*, void*);
 extern int im_sdk_client_set_storage_directory(const char*, const char*);
 extern int im_sdk_client_clear_nav_sources(void);
 extern int im_sdk_client_add_nav_source(const char*, const char*, int);
@@ -568,10 +573,118 @@ void agent_pocket_free_presence_event(ap_contact_presence_t* heap_ev) {
   free(heap_ev);
 }
 
+static pthread_mutex_t g_sdk_log_mu = PTHREAD_MUTEX_INITIALIZER;
+static FILE* g_sdk_log_fp = NULL;
+static char g_sdk_log_path[1024] = {0};
+static long g_sdk_log_max_bytes = 512 * 1024;
+
+static int ap_is_sensitive_log_line(const char* message) {
+  if (!message) return 1;
+  return strstr(message, "access_token") != NULL ||
+         strstr(message, "refresh_token") != NULL ||
+         strstr(message, "client_secret") != NULL ||
+         strstr(message, "password") != NULL ||
+         strstr(message, "eyJ") != NULL;
+}
+
+static int ap_should_persist_sdk_log(int32_t level, const char* message) {
+  if (!message || !message[0] || ap_is_sensitive_log_line(message)) return 0;
+  if (level >= 2) return 1;  // WARN / ERROR always persisted
+  return strstr(message, "[nav]") != NULL ||
+         strstr(message, "[ensure]") != NULL ||
+         strstr(message, "[KEEPALIVE]") != NULL ||
+         strstr(message, "stale wall clock") != NULL ||
+         strstr(message, "handshake") != NULL ||
+         strstr(message, "Connection Status") != NULL;
+}
+
+static void ap_write_relay_log_locked(const char* prefix, const char* message) {
+  if (g_sdk_log_path[0] == '\0' || !message || !message[0]) return;
+  if (!g_sdk_log_fp) {
+    g_sdk_log_fp = fopen(g_sdk_log_path, "ab");
+  }
+  if (!g_sdk_log_fp) return;
+  long pos = ftell(g_sdk_log_fp);
+  if (pos > g_sdk_log_max_bytes) {
+    fclose(g_sdk_log_fp);
+    g_sdk_log_fp = NULL;
+    char backup[1040];
+    snprintf(backup, sizeof(backup), "%s.1", g_sdk_log_path);
+    remove(backup);
+    rename(g_sdk_log_path, backup);
+    g_sdk_log_fp = fopen(g_sdk_log_path, "ab");
+  }
+  if (!g_sdk_log_fp) return;
+  if (prefix && prefix[0]) {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    struct tm tm_buf;
+    localtime_r(&tv.tv_sec, &tm_buf);
+    fprintf(
+        g_sdk_log_fp,
+        "%04d-%02d-%02d %02d:%02d:%02d.%03d %s %s\n",
+        tm_buf.tm_year + 1900,
+        tm_buf.tm_mon + 1,
+        tm_buf.tm_mday,
+        tm_buf.tm_hour,
+        tm_buf.tm_min,
+        tm_buf.tm_sec,
+        (int)(tv.tv_usec / 1000),
+        prefix,
+        message);
+  } else {
+    fprintf(g_sdk_log_fp, "%s\n", message);
+  }
+  fflush(g_sdk_log_fp);
+}
+
+static void ap_sdk_file_log_sink(int32_t level, const char* message, void* user_data) {
+  (void)user_data;
+  if (!message || !message[0]) return;
+  os_log_with_type(
+      OS_LOG_DEFAULT,
+      level >= 2 ? OS_LOG_TYPE_DEFAULT : OS_LOG_TYPE_INFO,
+      "%{public}s",
+      message);
+  if (!ap_should_persist_sdk_log(level, message)) return;
+  char tag[16];
+  snprintf(tag, sizeof(tag), "[sdk:L%d]", (int)level);
+  pthread_mutex_lock(&g_sdk_log_mu);
+  ap_write_relay_log_locked(tag, message);
+  pthread_mutex_unlock(&g_sdk_log_mu);
+}
+
+void agent_pocket_append_relay_log(const char* line) {
+  if (!line || !line[0] || ap_is_sensitive_log_line(line)) return;
+  pthread_mutex_lock(&g_sdk_log_mu);
+  ap_write_relay_log_locked(NULL, line);
+  pthread_mutex_unlock(&g_sdk_log_mu);
+}
+
+int agent_pocket_install_sdk_file_log(const char* log_path, int32_t max_bytes) {
+  pthread_mutex_lock(&g_sdk_log_mu);
+  if (g_sdk_log_fp) {
+    fclose(g_sdk_log_fp);
+    g_sdk_log_fp = NULL;
+  }
+  if (log_path && log_path[0]) {
+    snprintf(g_sdk_log_path, sizeof(g_sdk_log_path), "%s", log_path);
+    g_sdk_log_max_bytes = max_bytes > 65536 ? (long)max_bytes : (512 * 1024);
+  } else {
+    g_sdk_log_path[0] = '\0';
+  }
+  pthread_mutex_unlock(&g_sdk_log_mu);
+  if (!log_path || !log_path[0]) {
+    return im_sdk_client_set_log_callback(NULL, NULL);
+  }
+  return im_sdk_client_set_log_callback((void*)&ap_sdk_file_log_sink, NULL);
+}
+
 __attribute__((used)) void* agent_pocket_keep_im_sdk_symbols(void) {
   static void* const syms[] = {
       (void*)&im_sdk_client_version,
       (void*)&im_sdk_client_set_log_level,
+      (void*)&im_sdk_client_set_log_callback,
       (void*)&im_sdk_client_set_storage_directory,
       (void*)&im_sdk_client_clear_nav_sources,
       (void*)&im_sdk_client_add_nav_source,
@@ -636,6 +749,8 @@ __attribute__((used)) void* agent_pocket_keep_im_sdk_symbols(void) {
       (void*)&agent_pocket_free_conn_snapshot,
       (void*)&agent_pocket_listen_presence,
       (void*)&agent_pocket_free_presence_event,
+      (void*)&agent_pocket_install_sdk_file_log,
+      (void*)&agent_pocket_append_relay_log,
   };
   return (void*)syms;
 }

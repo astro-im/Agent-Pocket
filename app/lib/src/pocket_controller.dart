@@ -11,7 +11,9 @@ import 'app_l10n.dart';
 import 'completion_feedback.dart';
 import 'env_config.dart';
 import 'im_sdk_ffi.dart';
+import '../application/relay_lifecycle_monitor.dart';
 import '../domain/pairing_qr_parser.dart';
+import '../infrastructure/logging/app_diag_logger.dart';
 
 export '../domain/im_relay_port.dart'
     show ChatAttachment, MediaSendResult, MediaUploadProgress, MediaUploadStatus, OutgoingAttachment, PrivateMediaKind;
@@ -25,6 +27,7 @@ part '../application/pocket_media_actions.dart';
 part '../application/pocket_interaction_sync.dart';
 part '../application/pocket_incoming_handler.dart';
 part '../application/pocket_workspace_sync_parser.dart';
+part '../application/pocket_project_filter.dart';
 part '../application/pocket_delivery_tracker.dart';
 part '../application/pocket_machine_update.dart';
 
@@ -67,6 +70,9 @@ class PocketController extends ChangeNotifier {
   StreamSubscription<CustomMessageEvent>? _sub;
   StreamSubscription<ConnectionSnapshot>? _connSub;
   StreamSubscription<ContactPresenceEvent>? _presenceSub;
+  final AppDiagLogger _diagLogger = AppDiagLogger();
+  RelayLifecycleMonitor? _relayLifecycle;
+  int? _backgroundedAtMs;
   Future<void>? _presenceRefreshInFlight;
   final Map<String, int> _lastNodeSyncSentMs = <String, int>{};
   final Map<String, int> _historyReqSentAtMs = <String, int>{};
@@ -168,7 +174,9 @@ class PocketController extends ChangeNotifier {
   bool get isSignedIn => phoneUid.isNotEmpty;
 
   RelayConnectionState get connectionState {
-    if (relayReady && sdkAvailability == SdkAvailability.online) {
+    if (relayReady &&
+        (sdkAvailability == SdkAvailability.online ||
+            sdkAvailability == SdkAvailability.degraded)) {
       return RelayConnectionState(
         status: RelayConnStatus.online,
         detail: statusBanner,
@@ -323,210 +331,6 @@ class PocketController extends ChangeNotifier {
   final List<PocketSession> sessions = [];
   PocketSession? activeSession;
 
-  String get machineFilterLabel {
-    if (selectedMachineFilter == 'all') {
-      if (machines.length > 1) return l10n.t('全部电脑 (${machines.length})', 'All computers (${machines.length})');
-      return pairedHostName ?? l10n.t('我的电脑', 'My computer');
-    }
-    for (final m in machines) {
-      if (m.nodeUid == selectedMachineFilter) return m.displayName;
-    }
-    return pairedHostName ?? l10n.t('我的电脑', 'My computer');
-  }
-
-  List<PocketSession> get sessionsForSelectedMachine {
-    if (selectedMachineFilter == 'all') return sessions;
-    return sessions
-        .where((s) => s.machineUid.isEmpty || s.machineUid == selectedMachineFilter)
-        .toList();
-  }
-
-  static int _toolStateRank(String state) {
-    switch (state) {
-      case 'ready':
-        return 3;
-      case 'not_running':
-        return 2;
-      case 'needs_setup':
-        return 1;
-      default:
-        return 0;
-    }
-  }
-
-  /// Installed tools for the currently selected machine (or aggregated across all
-  /// paired machines when viewing "All computers"). Tools reported as
-  /// `not_installed` are always excluded.
-  List<ToolBadge> get toolsForSelectedContext {
-    if (selectedMachineFilter != 'all') {
-      final list = _toolsByMachine[selectedMachineFilter] ??
-          (selectedMachineFilter == pairedNodeUid ? tools : const <ToolBadge>[]);
-      return list.where((t) => !t.isNotInstalled).toList();
-    }
-    if (_toolsByMachine.isEmpty) {
-      return tools.where((t) => !t.isNotInstalled).toList();
-    }
-    final merged = <String, ToolBadge>{};
-    final order = <String>[];
-    final sources = machines.isNotEmpty
-        ? machines.map((m) => _toolsByMachine[m.nodeUid]).whereType<List<ToolBadge>>()
-        : _toolsByMachine.values;
-    for (final list in sources) {
-      for (final t in list) {
-        if (t.isNotInstalled) continue;
-        final prev = merged[t.id];
-        if (prev == null) {
-          order.add(t.id);
-          merged[t.id] = t;
-        } else if (_toolStateRank(t.state) > _toolStateRank(prev.state)) {
-          merged[t.id] = t;
-        }
-      }
-    }
-    if (order.isEmpty) {
-      return tools.where((t) => !t.isNotInstalled).toList();
-    }
-    return order.map((id) => merged[id]!).toList();
-  }
-
-  bool get isAllMachinesMultiView =>
-      selectedMachineFilter == 'all' && machines.length > 1;
-
-  String machineDisplayName(String uid, {String fallback = ''}) {
-    final trimmed = uid.trim();
-    if (trimmed.isNotEmpty) {
-      for (final m in machines) {
-        if (m.nodeUid == trimmed && m.displayName.trim().isNotEmpty) {
-          return m.displayName.trim();
-        }
-      }
-    }
-    final fb = fallback.trim();
-    if (fb.isNotEmpty) return fb;
-    return trimmed;
-  }
-
-  List<ProjectFilterGroup> get projectFilterGroups {
-    final source = sessionsForSelectedMachine;
-    final order = <String>[];
-    final names = <String, String>{};
-    final paths = <String, String>{};
-    final machineUids = <String, String>{};
-    final machineNames = <String, String>{};
-    final counts = <String, int>{};
-    final needs = <String, int>{};
-    final runnings = <String, int>{};
-
-    for (final s in source) {
-      final key = s.projectGroupKey;
-      final isUnassigned = key == ProjectFilterGroup.unassignedKey;
-      if (!counts.containsKey(key)) {
-        order.add(key);
-        counts[key] = 0;
-        needs[key] = 0;
-        runnings[key] = 0;
-        names[key] = isUnassigned
-            ? l10n.t('未归属项目', 'Unassigned')
-            : (s.effectiveProjectName.isNotEmpty ? s.effectiveProjectName : key);
-        paths[key] = s.normalizedProjectPath;
-        machineUids[key] = isUnassigned ? '' : s.machineUid.trim();
-        machineNames[key] = isUnassigned
-            ? ''
-            : machineDisplayName(s.machineUid, fallback: s.machineName);
-      } else {
-        if ((paths[key] ?? '').isEmpty && s.normalizedProjectPath.isNotEmpty) {
-          paths[key] = s.normalizedProjectPath;
-        }
-        if (!isUnassigned && (machineNames[key] ?? '').isEmpty) {
-          machineNames[key] = machineDisplayName(s.machineUid, fallback: s.machineName);
-        }
-      }
-      counts[key] = (counts[key] ?? 0) + 1;
-      if (s.hasUnansweredQuestion) {
-        needs[key] = (needs[key] ?? 0) + 1;
-      } else if (s.running) {
-        runnings[key] = (runnings[key] ?? 0) + 1;
-      }
-    }
-
-    final indexMap = <String, int>{
-      for (var i = 0; i < order.length; i++) order[i]: i,
-    };
-    final groups = order
-        .map(
-          (k) => ProjectFilterGroup(
-            key: k,
-            name: names[k] ?? k,
-            path: paths[k] ?? '',
-            machineUid: machineUids[k] ?? '',
-            machineName: machineNames[k] ?? '',
-            sessionCount: counts[k] ?? 0,
-            needCount: needs[k] ?? 0,
-            runningCount: runnings[k] ?? 0,
-            isUnassigned: k == ProjectFilterGroup.unassignedKey,
-          ),
-        )
-        .toList();
-
-    groups.sort((a, b) {
-      if (a.isUnassigned != b.isUnassigned) return a.isUnassigned ? 1 : -1;
-      if (a.needCount != b.needCount) return b.needCount.compareTo(a.needCount);
-      if (a.runningCount != b.runningCount) return b.runningCount.compareTo(a.runningCount);
-      return (indexMap[a.key] ?? 0).compareTo(indexMap[b.key] ?? 0);
-    });
-    return groups;
-  }
-
-  String get activeProjectFilterKey {
-    if (selectedProjectFilter == ProjectFilterGroup.allKey) {
-      return ProjectFilterGroup.allKey;
-    }
-    final exists = sessionsForSelectedMachine.any((s) => s.projectGroupKey == selectedProjectFilter);
-    return exists ? selectedProjectFilter : ProjectFilterGroup.allKey;
-  }
-
-  ProjectFilterGroup? get activeProjectFilterGroup {
-    final key = activeProjectFilterKey;
-    if (key == ProjectFilterGroup.allKey) return null;
-    for (final g in projectFilterGroups) {
-      if (g.key == key) return g;
-    }
-    return null;
-  }
-
-  List<PocketSession> get sessionsForSelectedContext {
-    final machineSessions = sessionsForSelectedMachine;
-    final key = activeProjectFilterKey;
-    if (key == ProjectFilterGroup.allKey) return machineSessions;
-    return machineSessions.where((s) => s.projectGroupKey == key).toList();
-  }
-
-  void setProjectFilter(String value) {
-    if (selectedProjectFilter == value) return;
-    selectedProjectFilter = value;
-    _scheduleSaveWorkspaceCache();
-    notifyListeners();
-    unawaited(_fetchSessionsForActiveProject());
-  }
-
-  Future<void> setMachineFilter(String value) async {
-    selectedMachineFilter = value;
-    selectedProjectFilter = ProjectFilterGroup.allKey;
-    if (value != 'all') {
-      if (value != pairedNodeUid) {
-        await selectMachine(value);
-        return;
-      }
-      _scheduleSaveWorkspaceCache();
-      notifyListeners();
-      await syncNode();
-      return;
-    }
-    _scheduleSaveWorkspaceCache();
-    notifyListeners();
-    await syncVisibleMachines();
-  }
-
   void _armSyncTimeout() {
     _syncTimeoutTimer?.cancel();
     _syncTimeoutTimer = Timer(const Duration(seconds: 10), () {
@@ -548,25 +352,44 @@ class PocketController extends ChangeNotifier {
   }
 
   Future<bool> _ensureRelayForManualSync() async {
-    if (relayReady) return true;
+    if (relayReady &&
+        (sdkAvailability == SdkAvailability.online ||
+            sdkAvailability == SdkAvailability.degraded)) {
+      return true;
+    }
     if (!sdkInitialized || !isSignedIn) return false;
     syncing = true;
     _armSyncTimeout();
     notifyListeners();
+    final sw = Stopwatch()..start();
     try {
-      final outcome = await _sdk.ensureConnection(reason: 1, timeoutMs: 8000);
+      // IM_CHECK_MANUAL_RETRY (2) interrupts SDK nav/reconnect backoff immediately.
+      final outcome = await _sdk.ensureConnection(reason: 2, timeoutMs: 10000);
+      sw.stop();
+      _traceLog(
+        'relay',
+        'manualEnsure outcome=${outcome.name} elapsed=${sw.elapsedMilliseconds}ms',
+      );
       if (outcome == EnsureConnectionOutcome.healthy ||
           outcome == EnsureConnectionOutcome.recovered) {
         relayReady = true;
         sdkAvailability = SdkAvailability.online;
+        _relayLifecycle?.onOnlineStateChanged(true);
         notifyListeners();
         return true;
       }
-    } catch (_) {}
+    } catch (e) {
+      sw.stop();
+      _traceLog(
+        'relay',
+        'manualEnsure error after ${sw.elapsedMilliseconds}ms: $e',
+      );
+    }
     syncing = false;
     _syncTimeoutTimer?.cancel();
     lastSyncLabel = '中转连接已断开';
     statusBanner = '中转连接已断开，请检查网络后重试';
+    _relayLifecycle?.scheduleRecoveryIfNeeded();
     notifyListeners();
     return false;
   }
@@ -864,38 +687,6 @@ class PocketController extends ChangeNotifier {
     await syncNode();
   }
 
-  List<ToolBadge> toolsForMachine(String? nodeUid) {
-    final uid = nodeUid?.trim() ?? '';
-    if (uid.isNotEmpty) {
-      final cached = _toolsByMachine[uid];
-      if (cached != null) return cached;
-      if (uid == pairedNodeUid) return tools;
-      return const <ToolBadge>[];
-    }
-    return tools;
-  }
-
-  ToolBadge? toolBadgeFor(String toolId, {String machineUid = ''}) {
-    final uid = machineUid.trim();
-    if (uid.isNotEmpty) {
-      for (final t in toolsForMachine(uid)) {
-        if (t.id == toolId) return t;
-      }
-    }
-    for (final t in tools) {
-      if (t.id == toolId) return t;
-    }
-    for (final list in _toolsByMachine.values) {
-      for (final t in list) {
-        if (t.id == toolId) return t;
-      }
-    }
-    return null;
-  }
-
-  List<ProjectItem> projectsForTool(String toolId) =>
-      projects.where((p) => p.toolId == toolId).toList();
-
   /// Persists the unsent composer draft for a specific session without triggering
   /// a full controller notification on every keystroke.
   void updateSessionDraft(String localId, String text, {bool immediate = false}) {
@@ -958,6 +749,9 @@ class PocketController extends ChangeNotifier {
     _sub?.cancel();
     _connSub?.cancel();
     _presenceSub?.cancel();
+    _relayLifecycle?.dispose();
+    _relayLifecycle = null;
+    _diagLogger.dispose();
     _noticeCtrl.close();
     _sdk.dispose();
     super.dispose();

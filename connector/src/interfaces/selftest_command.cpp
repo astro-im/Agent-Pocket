@@ -2,10 +2,13 @@
 
 #include "application/attachment_resolver.hpp"
 #include "dispatcher.hpp"
+#include "infrastructure/engines/antigravity_project_rpc.hpp"
 #include "infrastructure/os/engine_helpers.hpp"
+#include "infrastructure/os/remote_fs_service.hpp"
 #include "infrastructure/qr/pairing_qr.hpp"
 #include "infrastructure/qr/qr_encoder.hpp"
 #include "infrastructure/storage/json_sqlite_helpers.hpp"
+#include "infrastructure/storage/jsonl_mirror_store.hpp"
 #include "relay_client.hpp"
 
 #include <filesystem>
@@ -71,6 +74,39 @@ int RunConnectorSelfTest() {
 
   // 0b. Attachment resolver & offline DownloadPrivateMedia safety
   if (std::string att_err; !RunAttachmentResolverSelfTest(&att_err)) return fail(att_err.c_str());
+
+  // 0c. Workspace directory auto-create & non-directory rejection
+  {
+    std::string nested = tmp_dir + "/ws_nested/sub";
+    std::string eff, dir_err;
+    if (!JsonlMirrorStore::EnsureWorkspaceDir(nested, &eff, &dir_err) ||
+        !fs::is_directory(eff, ec)) {
+      return fail("EnsureWorkspaceDir auto-create nested dir");
+    }
+    std::string file_path = tmp_dir + "/pairing.json";
+    if (JsonlMirrorStore::EnsureWorkspaceDir(file_path, &eff, &dir_err)) {
+      return fail("EnsureWorkspaceDir must reject existing regular file");
+    }
+    std::string mkdir_ok = BuildFsEntriesPayload("req_ok", tmp_dir + "/mkdir_ok", true);
+    if (mkdir_ok.find("\"ok\":true") == std::string::npos ||
+        !fs::is_directory(tmp_dir + "/mkdir_ok", ec)) {
+      return fail("BuildFsEntriesPayload mkdir success");
+    }
+    std::string mkdir_fail = BuildFsEntriesPayload("req_bad", file_path, true);
+    fs::path expected_parent = fs::weakly_canonical(fs::path(tmp_dir), ec);
+    if (mkdir_fail.find("\"ok\":false") == std::string::npos ||
+        mkdir_fail.find("\"path\":\"" + expected_parent.string() + "\"") == std::string::npos) {
+      return fail("BuildFsEntriesPayload mkdir failure preserves parent & reports error");
+    }
+    if (!agy_projects::SameDirectoryPath("/tmp/ws/demo/", "/tmp/ws/demo")) {
+      return fail("agy_projects::SameDirectoryPath trailing slash normalization");
+    }
+    std::string uri = agy_projects::PathToFileUri("/tmp/my app/demo");
+    if (uri != "file:///tmp/my%20app/demo" ||
+        agy_projects::FileUriToPath(uri) != "/tmp/my app/demo") {
+      return fail("agy_projects PathToFileUri / FileUriToPath round-trip");
+    }
+  }
 
   // 1. 3 wrong friend-request pairing attempts must rotate code & reject with reason
   for (int i = 0; i < 3; ++i) {

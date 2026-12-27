@@ -90,12 +90,35 @@ void WritePairingQrFiles(const std::string& state_dir, const PairingCode& pair) 
      << "  \"expires_at_sec\": " << pair.expires_at_sec << "\n"
      << "}\n";
   WriteAtomicRestricted(state_dir + "/pairing.json", js.str());
+
+  auto qr = EncodeQrCode(uri);
+  if (qr.size > 0) {
+    const int quiet = 4;
+    const int scale = 8;
+    const int dim = (qr.size + quiet * 2) * scale;
+    std::ostringstream svg;
+    svg << "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 " << dim << " " << dim
+        << "\" width=\"" << dim << "\" height=\"" << dim << "\" shape-rendering=\"crispEdges\">\n"
+        << "<rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\n"
+        << "<path fill=\"#000000\" d=\"";
+    for (int r = 0; r < qr.size; ++r) {
+      for (int c = 0; c < qr.size; ++c) {
+        if (qr.At(r, c)) {
+          svg << "M" << ((c + quiet) * scale) << "," << ((r + quiet) * scale)
+              << "h" << scale << "v" << scale << "h-" << scale << "z";
+        }
+      }
+    }
+    svg << "\"/>\n</svg>\n";
+    WriteAtomicRestricted(state_dir + "/pairing_qr.svg", svg.str());
+  }
 }
 
 void RemovePairingQrFiles(const std::string& state_dir) {
   if (state_dir.empty()) return;
   std::error_code ec;
   fs::remove(state_dir + "/pairing.json", ec);
+  fs::remove(state_dir + "/pairing_qr.svg", ec);
 }
 
 bool TryLoadActivePairingCode(const std::string& state_dir, PairingCode* out_pair) {

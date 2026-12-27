@@ -1,6 +1,7 @@
 #include "infrastructure/engines/codex_engine.hpp"
 
 #include "infrastructure/engines/codex_model_resolver.hpp"
+#include "infrastructure/engines/codex_project_sync.hpp"
 #include "infrastructure/os/engine_helpers.hpp"
 #include "infrastructure/storage/json_sqlite_helpers.hpp"
 #include "infrastructure/storage/jsonl_mirror_store.hpp"
@@ -236,6 +237,14 @@ std::vector<SessionSummary> QueryCodexSqliteSessions(const std::string& tool_id,
 std::vector<ProjectSummary> CodexEngine::ListProjects() {
   std::vector<ProjectSummary> out;
   std::set<std::string> seen_paths;
+  std::error_code ec;
+  for (auto& p : LoadCodexSqliteProjects(Id(), HomeDir() + "/.codex")) {
+    std::string wp = JsonlMirrorStore::NormalizeWorkspacePath(p.path);
+    if (wp.empty() || !seen_paths.insert(NormalizeCodexPathKey(wp)).second) continue;
+    p.path = wp;
+    out.push_back(std::move(p));
+    if (out.size() >= 100) return out;
+  }
   nlohmann::json root;
   if (LoadJsonFile(HomeDir() + "/.codex/.codex-global-state.json", &root) &&
       root.is_object() && root.contains("local-projects") &&
@@ -245,9 +254,12 @@ std::vector<ProjectSummary> CodexEngine::ListProjects() {
       std::string wpath;
       if (info.contains("rootPaths") && info["rootPaths"].is_array() &&
           !info["rootPaths"].empty() && info["rootPaths"][0].is_string()) {
-        wpath = StripTrailingSlash(Trim(info["rootPaths"][0].get<std::string>()));
+        wpath = JsonlMirrorStore::NormalizeWorkspacePath(info["rootPaths"][0].get<std::string>());
       }
-      if (wpath.empty() || !seen_paths.insert(wpath).second) continue;
+      if (wpath.empty() || !fs::is_directory(fs::path(wpath), ec) ||
+          !seen_paths.insert(NormalizeCodexPathKey(wpath)).second) {
+        continue;
+      }
       std::string wname = JsonString(info, "name");
       if (wname.empty()) wname = BasenameOfPath(wpath);
       if (wname.empty()) wname = pid.substr(0, 8);
@@ -261,7 +273,6 @@ std::vector<ProjectSummary> CodexEngine::ListProjects() {
     }
   }
   SqliteReadOnlyDb db;
-  std::error_code ec;
   if (db.Open(HomeDir() + "/.codex/state_5.sqlite")) {
     db.ForEachRow(
         "SELECT cwd, MAX(COALESCE(updated_at_ms, updated_at * 1000, 0)) AS ts "
@@ -272,8 +283,8 @@ std::vector<ProjectSummary> CodexEngine::ListProjects() {
         {}, [&](sqlite3_stmt* stmt) {
           if (out.size() >= 100) return;
           std::string wp = StripTrailingSlash(Trim(SqliteReadOnlyDb::ColText(stmt, 0)));
-          if (wp.empty() || seen_paths.count(wp) > 0 || !fs::is_directory(fs::path(wp), ec)) return;
-          seen_paths.insert(wp);
+          if (wp.empty() || !fs::is_directory(fs::path(wp), ec)) return;
+          if (!seen_paths.insert(NormalizeCodexPathKey(wp)).second) return;
           ProjectSummary ps;
           ps.tool_id = Id();
           ps.id = wp;
@@ -451,7 +462,7 @@ std::string CodexEngine::DetectSessionModel(const std::string& session_id) {
 ActionResult CodexEngine::CreateSession(const std::string& cwd,
                                         const std::string& prompt,
                                         const std::string& /*title*/,
-                                        const std::string& /*project_id*/,
+                                        const std::string& project_id,
                                         const ToolProgressFn& /*on_progress*/,
                                         const SessionOptions& options) {
   ActionResult res;
@@ -464,7 +475,14 @@ ActionResult CodexEngine::CreateSession(const std::string& cwd,
     res.fix_hint = "执行: npm i -g @openai/codex";
     return res;
   }
-  std::string effective_cwd = JsonlMirrorStore::ResolveWorkspaceDir(cwd);
+  std::string effective_cwd;
+  std::string dir_err;
+  if (!JsonlMirrorStore::EnsureWorkspaceDir(cwd, &effective_cwd, &dir_err)) {
+    res.error_code = "WORKDIR_CREATE_FAILED";
+    res.error_message = dir_err;
+    res.fix_hint = "请检查目录路径与读写权限后重试";
+    return res;
+  }
   std::string perm_flag = (options.permission_mode == "plan") ? " -s read-only" : "";
   std::string img_flags = CodexModelResolver::BuildImageFlags(options.image_paths);
   auto run_exec = [&](const std::string& mflag) {
@@ -477,6 +495,8 @@ ActionResult CodexEngine::CreateSession(const std::string& cwd,
   res.session_id = ExtractJsonStringField(r.stdout_text, "thread_id");
   std::string msg = CodexModelResolver::ExtractExecReply(r.stdout_text);
   if (r.exit_code == 0 && !res.session_id.empty()) {
+    SyncCodexProjectForThread(cmd_bin, HomeDir() + "/.codex", effective_cwd, res.session_id,
+                              project_id);
     res.ok = true;
     res.reply_text = msg.empty() ? r.stdout_text : msg;
     return res;

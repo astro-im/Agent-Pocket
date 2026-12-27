@@ -7,6 +7,9 @@ class _ImSdkBindings {
 
   late final int Function(Pointer<Utf8>, int) clientVersion;
   late final int Function(int) setLogLevel;
+  late final int Function(Pointer<Utf8>, int) installSdkFileLog;
+  late final void Function(Pointer<Utf8>) appendRelayLog;
+  late final int Function(Pointer<Void>, int) setSystemNetworkAvailable;
   late final int Function(Pointer<Utf8>, Pointer<Utf8>) setStorageDir;
   late final int Function() clearNavSources;
   late final int Function(Pointer<Utf8>, Pointer<Utf8>, int) addNavSource;
@@ -185,6 +188,15 @@ class _ImSdkBindings {
         int Function(Pointer<Utf8>, int)>('im_sdk_client_version');
     setLogLevel = _lib.lookupFunction<Int32 Function(Int32), int Function(int)>(
         'im_sdk_client_set_log_level');
+    installSdkFileLog = _bridgeLib.lookupFunction<
+        Int32 Function(Pointer<Utf8>, Int32),
+        int Function(Pointer<Utf8>, int)>('agent_pocket_install_sdk_file_log');
+    appendRelayLog = _bridgeLib.lookupFunction<
+        Void Function(Pointer<Utf8>),
+        void Function(Pointer<Utf8>)>('agent_pocket_append_relay_log');
+    setSystemNetworkAvailable = _lib.lookupFunction<
+        Int32 Function(Pointer<Void>, Int32),
+        int Function(Pointer<Void>, int)>('im_sdk_client_set_system_network_available');
     setStorageDir = _lib.lookupFunction<
         Int32 Function(Pointer<Utf8>, Pointer<Utf8>),
         int Function(Pointer<Utf8>, Pointer<Utf8>)>('im_sdk_client_set_storage_directory');

@@ -581,5 +581,164 @@ void main() {
       );
       expect(ctrl.sessions.any((s) => s.runtimeSessionId == 'agy_ap_1'), isTrue);
     });
+
+    test('merges 0-session node.projects into projectFilterGroups above unassigned and fetches sessions.list on tap', () async {
+      final futureExp = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600;
+      SharedPreferences.setMockInitialValues({
+        'phone_account': 'owner@example.com',
+        'phone_password': 'secret',
+        'phone_uid': 'u_owner',
+        'im_access_token': 'at_cached',
+        'im_refresh_token': 'rt_cached',
+        'im_token_expires_at': futureExp,
+        'im_allow_everyone_done_u_owner': true,
+        'paired_machines_u_owner': jsonEncode([
+          {'node_uid': 'node_mac', 'host_name': 'Mac Studio'},
+        ]),
+        'paired_node_uid_u_owner': 'node_mac',
+      });
+      final tmpDir = await Directory.systemTemp.createTemp('ap_zero_proj_test_');
+      addTearDown(() async {
+        if (await tmpDir.exists()) await tmpDir.delete(recursive: true);
+      });
+
+      final sdk = _DummyRelaySdk();
+      final ctrl = PocketController(
+        sdk: sdk,
+        docsDirProvider: () async => tmpDir,
+        clientSecretOverride: 'test-secret',
+      );
+      addTearDown(ctrl.dispose);
+      await ctrl.bootstrap();
+      ctrl.relayReady = true;
+
+      sdk.emitIncoming('node_mac', {
+        'v': 1,
+        'kind': 'node.projects',
+        'payload': {
+          'sig': 'p_1',
+          'projects': [
+            {
+              'tool_id': 'antigravity',
+              'id': 'pid_active',
+              'name': 'ActiveRepo',
+              'path': '/Users/dylan/workspace/ActiveRepo',
+            },
+            {
+              'tool_id': 'codex',
+              'id': 'pid_empty',
+              'name': 'BrandNewRepo',
+              'path': '/Users/dylan/workspace/BrandNewRepo/',
+            },
+          ],
+        },
+      });
+      sdk.emitIncoming('node_mac', {
+        'v': 1,
+        'kind': 'node.sessions',
+        'payload': {
+          'sig': 's_1',
+          'sessions': [
+            {
+              'tool_id': 'antigravity',
+              'runtime_session_id': 'rs_active',
+              'title': 'Active task',
+              'project_name': 'ActiveRepo',
+              'project_path': '/Users/dylan/workspace/ActiveRepo',
+              'updated_at': '2026-12-26T10:00:00Z',
+              'status': 'RUN_STATE_IDLE',
+            },
+            {
+              'tool_id': 'antigravity',
+              'runtime_session_id': 'rs_unassigned',
+              'title': 'Loose chat',
+              'project_name': 'outside-of-project',
+              'project_path': '',
+              'updated_at': '2026-12-26T09:00:00Z',
+              'status': 'RUN_STATE_IDLE',
+            },
+          ],
+        },
+      });
+      await Future<void>.delayed(Duration.zero);
+
+      final groups = ctrl.projectFilterGroups;
+      expect(groups.length, 3);
+      expect(groups[0].name, 'ActiveRepo');
+      expect(groups[0].sessionCount, 1);
+      expect(groups[1].name, 'BrandNewRepo');
+      expect(groups[1].key, 'node_mac::/Users/dylan/workspace/BrandNewRepo');
+      expect(groups[1].sessionCount, 0);
+      expect(groups[2].isUnassigned, isTrue);
+
+      sdk.sent.clear();
+      ctrl.setProjectFilter('node_mac::/Users/dylan/workspace/BrandNewRepo');
+      await Future<void>.delayed(Duration.zero);
+
+      expect(ctrl.activeProjectFilterKey, 'node_mac::/Users/dylan/workspace/BrandNewRepo');
+      expect(ctrl.sessionsForSelectedContext, isEmpty);
+      final reqs = sdk.sent.where((e) => e.envelope['kind'] == 'sessions.list').toList();
+      expect(reqs.length, 1);
+      expect(reqs.first.envelope['project_path'], '/Users/dylan/workspace/BrandNewRepo');
+    });
+
+    test('listRemoteDir surfaces fs.mkdir failure error and keeps parent path', () async {
+      final futureExp = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600;
+      SharedPreferences.setMockInitialValues({
+        'phone_account': 'owner@example.com',
+        'phone_password': 'secret',
+        'phone_uid': 'u_owner',
+        'im_access_token': 'at_cached',
+        'im_refresh_token': 'rt_cached',
+        'im_token_expires_at': futureExp,
+        'im_allow_everyone_done_u_owner': true,
+        'paired_machines_u_owner': jsonEncode([
+          {'node_uid': 'node_mac', 'host_name': 'Mac Studio'},
+        ]),
+        'paired_node_uid_u_owner': 'node_mac',
+      });
+      final tmpDir = await Directory.systemTemp.createTemp('ap_mkdir_err_test_');
+      addTearDown(() async {
+        if (await tmpDir.exists()) await tmpDir.delete(recursive: true);
+      });
+
+      final sdk = _DummyRelaySdk();
+      final ctrl = PocketController(
+        sdk: sdk,
+        docsDirProvider: () async => tmpDir,
+        clientSecretOverride: 'test-secret',
+      );
+      addTearDown(ctrl.dispose);
+      await ctrl.bootstrap();
+      ctrl.relayReady = true;
+
+      final fut = ctrl.listRemoteDir(
+        path: '/System/readonly_dir',
+        machineUid: 'node_mac',
+        createDir: true,
+      );
+      await Future<void>.delayed(Duration.zero);
+      final sentMkdir = sdk.sent.last.envelope;
+      expect(sentMkdir['kind'], 'fs.mkdir');
+      sdk.emitIncoming('node_mac', {
+        'v': 1,
+        'kind': 'fs.entries',
+        'payload': {
+          'req_id': sentMkdir['id'],
+          'ok': false,
+          'error': '无法创建文件夹 (Read-only file system)',
+          'os': 'macos',
+          'sep': '/',
+          'home': '/Users/demo',
+          'path': '/System',
+          'parent': '/',
+          'dirs': const [],
+        },
+      });
+      final listing = await fut;
+      expect(listing.ok, isFalse);
+      expect(listing.error, contains('Read-only file system'));
+      expect(listing.path, '/System');
+    });
   });
 }

@@ -1,5 +1,6 @@
 #include "infrastructure/engines/cursor_engine.hpp"
 
+#include "infrastructure/engines/cursor_mirror_helpers.hpp"
 #include "infrastructure/engines/grok_daemon_client.hpp"
 #include "infrastructure/engines/grok_daemon_interactions.hpp"
 #include "infrastructure/os/engine_helpers.hpp"
@@ -16,6 +17,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <set>
 #include <sstream>
 
 namespace fs = std::filesystem;
@@ -244,6 +246,7 @@ ActionResult RunCursorCliTurn(IGrokInteractionAdapter& interactions,
                               const std::string& agent_bin,
                               const std::string& session_id,
                               const std::string& effective_cwd,
+                              const std::string& mirror_title,
                               const std::string& prompt,
                               const ToolProgressFn& on_progress,
                               const SessionOptions& options) {
@@ -312,8 +315,8 @@ ActionResult RunCursorCliTurn(IGrokInteractionAdapter& interactions,
   }
   CompleteGrokTrackedTurn(session_id, turn_seq, res.reply_text);
   if (!runtime_sid.empty()) {
-    JsonlMirrorStore::AppendTurn("cursor", runtime_sid, runtime_sid, effective_cwd, "", false,
-                                 prompt, res.reply_text);
+    JsonlMirrorStore::AppendTurn("cursor", runtime_sid, runtime_sid, effective_cwd, mirror_title,
+                                 false, prompt, res.reply_text);
   }
   return res;
 }
@@ -509,6 +512,10 @@ std::vector<ProjectSummary> CursorEngine::ListProjects() {
     }
   }
 
+  for (const auto& [wp, ts] : JsonlMirrorStore::ListMirroredWorkspaces(Id())) {
+    record_wp(wp, ts);
+  }
+
   std::vector<std::pair<std::string, int64_t>> sorted(seen.begin(), seen.end());
   std::sort(sorted.begin(), sorted.end(),
             [](const auto& a, const auto& b) { return a.second > b.second; });
@@ -546,23 +553,26 @@ std::vector<ProjectSummary> CursorEngine::ListProjects() {
 
 std::vector<SessionSummary> CursorEngine::ListSessionsForProject(const std::string& project_path,
                                                                  int limit) {
-  std::string target = StripTrailingSlash(Trim(project_path));
+  std::string target = JsonlMirrorStore::NormalizeWorkspacePath(project_path);
   if (target.empty() || limit <= 0) return {};
 
-  struct Row {
-    int64_t upd_ms = 0;
-    std::string sort_iso;
-    SessionSummary summary;
-  };
-  std::map<std::string, Row> by_sid;
+  std::set<std::string> deleted_ids;
+  std::map<std::string, CursorMirrorEntry> mirrors;
+  LoadCursorMirrorState(&deleted_ids, &mirrors);
+  std::map<std::string, CursorSessionRow> by_sid;
 
   std::string sock = FindGrokDaemonSocket();
   if (!sock.empty()) {
     for (auto& s : ListGrokDaemonSessions(sock, 200)) {
-      if (StripTrailingSlash(s.project_path) != target) continue;
+      if (deleted_ids.count(s.session_id) > 0) continue;
+      std::string norm_path = JsonlMirrorStore::NormalizeWorkspacePath(s.project_path);
+      auto mit = mirrors.find(s.session_id);
+      if (norm_path.empty() && mit != mirrors.end()) norm_path = mit->second.cwd;
+      if (norm_path != target) continue;
+      s.project_path = target;
       std::string sid = s.session_id;
       std::string iso = s.updated_at;
-      by_sid[sid] = Row{0, std::move(iso), std::move(s)};
+      by_sid[sid] = CursorSessionRow{0, std::move(iso), std::move(s)};
     }
   }
 
@@ -573,15 +583,16 @@ std::vector<SessionSummary> CursorEngine::ListSessionsForProject(const std::stri
       nlohmann::json m;
       if (!LoadJsonFile((entry.path() / "meta.json").string(), &m) || !m.is_object()) continue;
       if (JsonBool(m, "isArchived")) continue;
-      std::string cwd;
-      if (m.contains("workspacePaths") && m["workspacePaths"].is_array() &&
-          !m["workspacePaths"].empty() && m["workspacePaths"][0].is_string()) {
-        cwd = StripTrailingSlash(m["workspacePaths"][0].get<std::string>());
-      }
-      if (cwd != target) continue;
       std::string dir_sid = entry.path().filename().string();
       std::string real_sid = JsonString(m, "sessionId", dir_sid);
       if (real_sid.empty()) real_sid = dir_sid;
+      if (deleted_ids.count(real_sid) > 0) continue;
+      std::string cwd;
+      if (m.contains("workspacePaths") && m["workspacePaths"].is_array() &&
+          !m["workspacePaths"].empty() && m["workspacePaths"][0].is_string()) {
+        cwd = JsonlMirrorStore::NormalizeWorkspacePath(m["workspacePaths"][0].get<std::string>());
+      }
+      if (cwd != target) continue;
       int64_t upd_ms = JsonInt64(m, "updatedAtMs", JsonInt64(m, "createdAtMs", 0));
       auto it = by_sid.find(real_sid);
       if (it != by_sid.end()) {
@@ -596,14 +607,16 @@ std::vector<SessionSummary> CursorEngine::ListSessionsForProject(const std::stri
       ss.project_path = target;
       ss.updated_at = FormatEpochIsoUtc(static_cast<double>(upd_ms));
       ss.status = "grok_desktop";
-      by_sid[real_sid] = Row{upd_ms, ss.updated_at, std::move(ss)};
+      by_sid[real_sid] = CursorSessionRow{upd_ms, ss.updated_at, std::move(ss)};
     }
   }
 
-  std::vector<Row> rows;
+  OverlayCursorMirrors(Id(), mirrors, target, &by_sid);
+
+  std::vector<CursorSessionRow> rows;
   rows.reserve(by_sid.size());
   for (auto& [_, row] : by_sid) rows.push_back(std::move(row));
-  std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
+  std::sort(rows.begin(), rows.end(), [](const CursorSessionRow& a, const CursorSessionRow& b) {
     if (a.upd_ms != b.upd_ms && a.upd_ms > 0 && b.upd_ms > 0) return a.upd_ms > b.upd_ms;
     return a.sort_iso > b.sort_iso;
   });
@@ -615,18 +628,45 @@ std::vector<SessionSummary> CursorEngine::ListSessionsForProject(const std::stri
 }
 
 std::vector<SessionSummary> CursorEngine::ListSessions(int limit) {
+  std::set<std::string> deleted_ids;
+  std::map<std::string, CursorMirrorEntry> mirrors;
+  LoadCursorMirrorState(&deleted_ids, &mirrors);
+
   std::string sock = FindGrokDaemonSocket();
   if (!sock.empty()) {
     auto live = ListGrokDaemonSessions(sock, limit);
-    if (!live.empty()) return live;
+    if (!live.empty()) {
+      std::set<std::string> seen;
+      std::vector<SessionSummary> out;
+      for (auto& s : live) {
+        if (deleted_ids.count(s.session_id) > 0) continue;
+        auto mit = mirrors.find(s.session_id);
+        if (mit != mirrors.end()) {
+          if (s.project_path.empty() && !mit->second.cwd.empty()) s.project_path = mit->second.cwd;
+          if ((s.title.empty() || s.title == s.session_id) && !mit->second.title.empty()) {
+            s.title = mit->second.title;
+          }
+        }
+        seen.insert(s.session_id);
+        out.push_back(std::move(s));
+      }
+      for (const auto& [sid, m] : mirrors) {
+        if (seen.count(sid) > 0 || static_cast<int>(out.size()) >= limit) continue;
+        SessionSummary ss;
+        ss.tool_id = Id();
+        ss.session_id = sid;
+        ss.title = m.title.empty() ? sid : m.title;
+        ss.project_path = SanitizeInlineText(m.cwd);
+        ss.updated_at = FormatEpochIsoUtc(static_cast<double>(m.upd_ms));
+        ss.status = "cursor_cli";
+        out.push_back(std::move(ss));
+      }
+      return out;
+    }
   }
 
-  struct Row {
-    int64_t upd_ms = 0;
-    SessionSummary summary;
-  };
   const std::string home = HomeDir();
-  std::map<std::string, Row> by_sid;
+  std::map<std::string, CursorSessionRow> by_sid;
   std::error_code ec;
 
   fs::path sess_dir = fs::path(home) / ".grok" / "agent-host-daemon" / "sessions";
@@ -638,6 +678,7 @@ std::vector<SessionSummary> CursorEngine::ListSessions(int limit) {
       if (JsonBool(m, "isArchived")) continue;
       std::string real_sid = JsonString(m, "sessionId", dir_sid);
       if (real_sid.empty()) real_sid = dir_sid;
+      if (deleted_ids.count(real_sid) > 0) continue;
       std::string title = SanitizeInlineText(JsonString(m, "title"));
       std::string cwd;
       if (m.contains("workspacePaths") && m["workspacePaths"].is_array() &&
@@ -652,54 +693,18 @@ std::vector<SessionSummary> CursorEngine::ListSessions(int limit) {
       ss.project_path = SanitizeInlineText(cwd);
       ss.updated_at = FormatEpochIsoUtc(static_cast<double>(upd_ms));
       ss.status = "grok_desktop";
-      by_sid[real_sid] = Row{upd_ms, std::move(ss)};
+      by_sid[real_sid] = CursorSessionRow{upd_ms, ss.updated_at, std::move(ss)};
     }
   }
 
-  fs::path cur_proj = fs::path(home) / ".cursor" / "projects";
-  if (fs::is_directory(cur_proj, ec)) {
-    for (const auto& p_entry : fs::directory_iterator(cur_proj, ec)) {
-      if (!p_entry.is_directory(ec)) continue;
-      std::string slug = p_entry.path().filename().string();
-      fs::path tr = p_entry.path() / "agent-transcripts";
-      if (!fs::is_directory(tr, ec)) continue;
-      for (const auto& s_entry : fs::directory_iterator(tr, ec)) {
-        std::string sid = s_entry.path().filename().string();
-        fs::path fp = s_entry.path() / (sid + ".jsonl");
-        if (!fs::is_regular_file(fp, ec)) continue;
-        int64_t upd_ms = FileMtimeMs(fp.string());
-        auto it = by_sid.find(sid);
-        if (it != by_sid.end() && it->second.upd_ms >= upd_ms) continue;
-        std::string title = (it != by_sid.end()) ? it->second.summary.title : sid;
-        if (it == by_sid.end()) {
-          std::ifstream in(fp);
-          std::string first_line;
-          if (std::getline(in, first_line)) {
-            std::string q = ExtractTagInner(ExtractJsonStringField(first_line, "text"), "user_query");
-            q = SanitizeInlineText(q);
-            if (!q.empty()) title = q.size() > 60 ? q.substr(0, 60) : q;
-          }
-        }
-        std::string cwd = (it != by_sid.end() && !it->second.summary.project_path.empty())
-                              ? it->second.summary.project_path
-                              : slug;
-        SessionSummary ss;
-        ss.tool_id = Id();
-        ss.session_id = sid;
-        ss.title = title;
-        ss.project_path = SanitizeInlineText(cwd);
-        ss.updated_at = FormatEpochIsoUtc(static_cast<double>(upd_ms));
-        ss.status = "cursor_cli";
-        by_sid[sid] = Row{upd_ms, std::move(ss)};
-      }
-    }
-  }
+  ScanCursorCliTranscripts(Id(), home, deleted_ids, &by_sid);
+  OverlayCursorMirrors(Id(), mirrors, "", &by_sid);
 
-  std::vector<Row> rows;
+  std::vector<CursorSessionRow> rows;
   rows.reserve(by_sid.size());
   for (auto& [_, row] : by_sid) rows.push_back(std::move(row));
   std::sort(rows.begin(), rows.end(),
-            [](const Row& a, const Row& b) { return a.upd_ms > b.upd_ms; });
+            [](const CursorSessionRow& a, const CursorSessionRow& b) { return a.upd_ms > b.upd_ms; });
   std::vector<SessionSummary> out;
   for (size_t i = 0; i < rows.size() && static_cast<int>(i) < limit; ++i) {
     out.push_back(std::move(rows[i].summary));
@@ -719,7 +724,12 @@ ActionResult CursorEngine::CreateSession(const std::string& cwd,
                                          const std::string& /*project_id*/,
                                          const ToolProgressFn& on_progress,
                                          const SessionOptions& options) {
-  std::string effective_cwd = JsonlMirrorStore::ResolveWorkspaceDir(cwd);
+  std::string effective_cwd;
+  std::string dir_err;
+  if (!JsonlMirrorStore::EnsureWorkspaceDir(cwd, &effective_cwd, &dir_err)) {
+    return MakeCursorError("", "desktop_live", "WORKDIR_CREATE_FAILED", dir_err,
+                           "请检查目录路径与读写权限后重试");
+  }
   std::string sock = FindGrokDaemonSocket();
   if (!sock.empty()) {
     std::string new_sid, err;
@@ -758,7 +768,10 @@ ActionResult CursorEngine::CreateSession(const std::string& cwd,
   if (new_sid.empty()) {
     return MakeCursorError("", "summary_handoff", "CREATE_FAILED", Trim(cr.stderr_text));
   }
-  return SendMessage(new_sid, effective_cwd, prompt, "", on_progress, options);
+  std::string mirror_title =
+      !title.empty() ? title : JsonlMirrorStore::TruncateUtf8Safe(prompt, 48);
+  return RunCursorCliTurn(interactions_, agent_bin, new_sid, effective_cwd, mirror_title, prompt,
+                          on_progress, options);
 }
 
 ActionResult CursorEngine::SendMessage(const std::string& session_id,
@@ -785,8 +798,8 @@ ActionResult CursorEngine::SendMessage(const std::string& session_id,
     return MakeCursorError(session_id, "summary_handoff", "AUTH_REQUIRED",
                            "Grok Build 尚未授权登录，请先在电脑完成授权后再发消息", CursorLoginHint());
   }
-  return RunCursorCliTurn(interactions_, agent_bin, session_id, effective_cwd, prompt, on_progress,
-                          options);
+  return RunCursorCliTurn(interactions_, agent_bin, session_id, effective_cwd, "", prompt,
+                          on_progress, options);
 }
 
 ActionResult CursorEngine::DeleteSession(const std::string& session_id) {

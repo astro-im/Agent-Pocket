@@ -53,6 +53,7 @@ class ConnectorDispatcher {
   // Polls desktop tool sessions and pushes session.notify / question.request when desktop-initiated
   // tasks finish or pause on ask_question. Safe to call periodically from a background thread.
   void PollDesktopActivity();
+  void OnRelayReconnected();
 
   bool IsPaired() const {
     std::lock_guard<std::mutex> lk(pair_mu_);

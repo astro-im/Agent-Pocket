@@ -46,6 +46,7 @@ extension PocketAuthPairingExtension on PocketController {
       }
 
       final docs = await _resolveAppDocsDir();
+      await _diagLogger.attachDirectory(docs);
       final storageDir = '${docs.path}/agent_pocket_sdk';
       await Directory(storageDir).create(recursive: true);
 
@@ -55,14 +56,15 @@ extension PocketAuthPairingExtension on PocketController {
         clientSecret: effSecret,
         navUrl: PocketController._navUrl,
       );
+      final Object rawSdk = _sdk;
+      if (rawSdk is SystemNetworkAwareRelay) {
+        _diagLogger.attachNativeWriter(rawSdk.appendRelayLog);
+      }
       sdkInitialized = true;
       _connSub = _sdk.connectionSnapshots.listen(_onConnectionSnapshot);
       _sub = _sdk.customMessages.listen(_onIncomingCustom);
       _presenceSub = _sdk.presenceEvents.listen(_onContactPresence);
-
-      if (savedUid.isNotEmpty) {
-        unawaited(_sdk.openUserDb(savedUid));
-      }
+      _initRelayLifecycleMonitor();
 
       if (account.isNotEmpty &&
           (savedAccessToken.isNotEmpty || savedRefreshToken.isNotEmpty || password.isNotEmpty)) {
@@ -126,13 +128,32 @@ extension PocketAuthPairingExtension on PocketController {
   }
 
   void _traceLog(String tag, String msg) {
-    final now = DateTime.now();
-    final ts =
-        '${now.hour.toString().padLeft(2, '0')}:'
-        '${now.minute.toString().padLeft(2, '0')}:'
-        '${now.second.toString().padLeft(2, '0')}.'
-        '${now.millisecond.toString().padLeft(3, '0')}';
-    debugPrint('[$ts][$tag] $msg');
+    _diagLogger.log(tag, msg);
+  }
+
+  void _initRelayLifecycleMonitor() {
+    _relayLifecycle?.dispose();
+    final monitor = RelayLifecycleMonitor(
+      onSystemNetworkChanged: (available) {
+        final Object sdk = _sdk;
+        if (sdk is SystemNetworkAwareRelay) {
+          sdk.setSystemNetworkAvailable(available);
+        }
+      },
+      onTriggerEnsure: (reason) => _runEnsureAndRecover(
+        reason: reason,
+        timeoutMs: 10000,
+        label: 'lifecycle',
+      ),
+      isOnline: () =>
+          relayReady &&
+          (sdkAvailability == SdkAvailability.online ||
+              sdkAvailability == SdkAvailability.degraded),
+      isSignedIn: () => isSignedIn,
+      log: _traceLog,
+    );
+    _relayLifecycle = monitor;
+    unawaited(monitor.start());
   }
 
   void _onConnectionSnapshot(ConnectionSnapshot snap) {
@@ -160,6 +181,11 @@ extension PocketAuthPairingExtension on PocketController {
           unawaited(syncVisibleMachines(silent: true));
         }
       }
+    } else if (snap.availability == SdkAvailability.connecting) {
+      if (phoneUid.isNotEmpty) {
+        relayReady = false;
+        statusBanner = '正在连接中转服务…';
+      }
     } else if (snap.availability == SdkAvailability.reconnecting) {
       if (phoneUid.isNotEmpty) {
         relayReady = false;
@@ -172,6 +198,7 @@ extension PocketAuthPairingExtension on PocketController {
         statusBanner = '连接已断开，等待恢复…';
       }
     }
+    _relayLifecycle?.onOnlineStateChanged(snap.isOnline && phoneUid.isNotEmpty);
     if (prevAvail != sdkAvailability ||
         prevReady != relayReady ||
         prevAttempt != reconnectAttempt) {
@@ -235,21 +262,70 @@ extension PocketAuthPairingExtension on PocketController {
     return task;
   }
 
+  static const int _kStaleBackgroundMs = 40 * 1000;
+
   /// Called when the app returns to foreground. Lets `im_net_sdk` verify or
   /// transparently recover its persistent connection without forcing re-login.
-  Future<void> onAppResumed() async {
+  Future<void> onAppResumed({@visibleForTesting int? nowMsOverride}) async {
+    _relayLifecycle?.setForeground(true);
     if (!sdkInitialized || !isSignedIn) return;
+    final nowMs = nowMsOverride ?? DateTime.now().millisecondsSinceEpoch;
+    final bgAt = _backgroundedAtMs;
+    _backgroundedAtMs = null;
+    final bgDurationMs = bgAt != null && nowMs >= bgAt ? (nowMs - bgAt) : 0;
+    final needsRecoveryUi = bgDurationMs >= _kStaleBackgroundMs ||
+        (sdkAvailability != SdkAvailability.online &&
+            sdkAvailability != SdkAvailability.degraded);
+    if (needsRecoveryUi) {
+      relayReady = false;
+      sdkAvailability = SdkAvailability.reconnecting;
+      statusBanner = '正在恢复中转连接…';
+      _emitChange();
+    }
+    _traceLog(
+      'relay',
+      'onAppResumed bgDuration=${bgDurationMs}ms needsRecoveryUi=$needsRecoveryUi',
+    );
+    await _relayLifecycle?.refreshSystemNetwork();
+    final ok = await _runEnsureAndRecover(
+      reason: 0,
+      timeoutMs: 10000,
+      label: 'onAppResumed',
+    );
+    if (!ok) {
+      _relayLifecycle?.scheduleRecoveryIfNeeded();
+    }
+  }
+
+  void onAppBackgrounded({
+    bool markSuspended = false,
+    @visibleForTesting int? nowMsOverride,
+  }) {
+    if (markSuspended) {
+      _backgroundedAtMs ??= nowMsOverride ?? DateTime.now().millisecondsSinceEpoch;
+    }
+    _relayLifecycle?.setForeground(false);
+    unawaited(flushWorkspaceCache());
+    unawaited(_diagLogger.flush());
+  }
+
+  Future<bool> _runEnsureAndRecover({
+    required int reason,
+    required int timeoutMs,
+    required String label,
+  }) async {
+    if (!sdkInitialized || !isSignedIn) return false;
     final sw = Stopwatch()..start();
     _traceLog(
       'relay',
-      'onAppResumed start relayReady=$relayReady avail=${sdkAvailability.name}',
+      '$label start reason=$reason relayReady=$relayReady avail=${sdkAvailability.name}',
     );
     try {
-      final outcome = await _sdk.ensureConnection(reason: 0, timeoutMs: 10000);
+      final outcome = await _sdk.ensureConnection(reason: reason, timeoutMs: timeoutMs);
       sw.stop();
       _traceLog(
         'relay',
-        'onAppResumed ensureConnection outcome=${outcome.name} '
+        '$label ensureConnection outcome=${outcome.name} '
         'elapsed=${sw.elapsedMilliseconds}ms',
       );
       if (outcome == EnsureConnectionOutcome.healthy) {
@@ -258,34 +334,46 @@ extension PocketAuthPairingExtension on PocketController {
           sdkAvailability = SdkAvailability.online;
           _emitChange();
         }
+        _relayLifecycle?.onOnlineStateChanged(true);
         unawaited(refreshMachinePresence());
         unawaited(syncMachinesFromContacts());
         final active = activeSession;
         if (isViewingDetail && active != null && active.runtimeSessionId.isNotEmpty) {
           unawaited(_requestSessionHistory(active, showLoading: active.messages.isEmpty));
         }
-        return;
+        return true;
       }
       if (outcome == EnsureConnectionOutcome.recovered) {
-        relayReady = true;
-        sdkAvailability = SdkAvailability.online;
-        _emitChange();
-        unawaited(refreshMachinePresence());
-        unawaited(syncMachinesFromContacts());
-        if (isPaired) {
-          unawaited(syncNode(silent: true));
+        // `_onConnectionSnapshot` already triggered presence + node.sync if it
+        // transitioned `!prevReady && snap.isOnline` during ensureConnection.
+        final alreadySyncedBySnapshot = relayReady;
+        if (!relayReady) {
+          relayReady = true;
+          sdkAvailability = SdkAvailability.online;
+          _emitChange();
         }
+        _relayLifecycle?.onOnlineStateChanged(true);
+        if (!alreadySyncedBySnapshot) {
+          unawaited(refreshMachinePresence());
+          if (isPaired) {
+            unawaited(syncNode(silent: true));
+          }
+        }
+        unawaited(syncMachinesFromContacts());
         final active = activeSession;
         if (isViewingDetail && active != null && active.runtimeSessionId.isNotEmpty) {
           unawaited(_requestSessionHistory(active, showLoading: active.messages.isEmpty));
         }
+        return true;
       }
+      return false;
     } catch (e) {
       sw.stop();
       _traceLog(
         'relay',
-        'onAppResumed ensureConnection error after ${sw.elapsedMilliseconds}ms: $e',
+        '$label ensureConnection error after ${sw.elapsedMilliseconds}ms: $e',
       );
+      return false;
     }
   }
 
@@ -317,6 +405,11 @@ extension PocketAuthPairingExtension on PocketController {
     await _sdk.connect();
     connSw.stop();
     _traceLog('relay', 'bootstrap connect elapsed=${connSw.elapsedMilliseconds}ms');
+    // Open local user DB after transport connect so opening a large im.db/signal
+    // store never queues ahead of connect() on the single-threaded SDK executor.
+    if (savedUid.isNotEmpty) {
+      unawaited(_sdk.openUserDb(savedUid));
+    }
     AuthSessionResult? session;
     final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
@@ -706,6 +799,28 @@ extension PocketAuthPairingExtension on PocketController {
         _emitChange();
         return;
       }
+      // Fallback: if the peer already accepted the friend request (is now in our
+      // contact list) but the large pair.ack packet was dropped or delayed, send
+      // a lightweight node.sync so node.meta can complete pairing immediately.
+      try {
+        final contacts = await _sdk.listContacts();
+        if (pairState != PairState.connecting || _pendingPairUid != uid) return;
+        final isFriend = contacts.any((c) => c.userId == uid);
+        if (isFriend) {
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          if (_shouldSendAutoNodeSync(uid, nowMs)) {
+            _lastNodeSyncSentMs[uid] = nowMs;
+            _traceLog('pair', 'contact $uid already accepted -> sending fallback node.sync');
+            unawaited(_sdk
+                .sendCustom(
+                  toUid: uid,
+                  envelope: _buildNodeSyncEnvelope(uid, force: true, nowMs: nowMs),
+                  needPersist: false,
+                )
+                .catchError((_) {}));
+          }
+        }
+      } catch (_) {}
     } catch (_) {}
   }
 
@@ -741,7 +856,12 @@ extension PocketAuthPairingExtension on PocketController {
         await _sdk.sendFriendRequest(uid, code);
       } catch (e) {
         final lower = e.toString().toLowerCase();
-        if (lower.contains('already') || lower.contains('exist') || lower.contains('已是好友')) {
+        if (lower.contains('11011110') ||
+            lower.contains('already') ||
+            lower.contains('exist') ||
+            lower.contains('已是好友') ||
+            lower.contains('已经是好友')) {
+          _traceLog('pair', 'sendFriendRequest reported already-friend for $uid; removing & retrying');
           await _sdk.removeContact(uid);
           await _sdk.sendFriendRequest(uid, code);
         } else {

@@ -94,7 +94,7 @@ abstract class _ImSdkBase {
 
 class ImSdkFfi extends _ImSdkBase
     with _ImSdkAuthOps, _ImSdkMessagingOps, _ImSdkMediaOps, _ImSdkPresenceOps
-    implements ImRelaySdk {
+    implements ImRelaySdk, SystemNetworkAwareRelay {
   NativeCallable<_CustomMsgCbNative>? _customCallable;
   NativeCallable<_ConnWatchCbNative>? _connWatchCallable;
   NativeCallable<_PresenceCbNative>? _presenceCallable;
@@ -153,12 +153,22 @@ class ImSdkFfi extends _ImSdkBase
     required String clientSecret,
     required String navUrl,
   }) async {
-    const isRelease = bool.fromEnvironment('dart.vm.product');
-    _b.setLogLevel(isRelease ? 2 : 1); // WARN in release, INFO in debug/profile
+    final logDir = Directory('${Directory(storageDir).parent.path}/logs');
+    try {
+      await logDir.create(recursive: true);
+      final logPathPtr = '${logDir.path}/relay.log'.toNativeUtf8();
+      try {
+        _b.installSdkFileLog(logPathPtr, 512 * 1024);
+      } finally {
+        calloc.free(logPathPtr);
+      }
+    } catch (_) {}
+    // Keep INFO level so [ensure]/[nav]/[KEEPALIVE] timings land in the bounded
+    // 512 KB rotating relay.log even on release builds (filtered in native sink).
+    _b.setLogLevel(1);
     final dirPtr = storageDir.toNativeUtf8();
     final envPtr = 'prod'.toNativeUtf8();
     final navTypePtr = 'http'.toNativeUtf8();
-    final navUrlPtr = navUrl.toNativeUtf8();
     final appIdPtr = appId.toNativeUtf8();
     final secretPtr = clientSecret.toNativeUtf8();
     try {
@@ -166,8 +176,23 @@ class ImSdkFfi extends _ImSdkBase
         throw StateError('im_sdk_client_set_storage_directory failed');
       }
       _b.clearNavSources();
-      if (_b.addNavSource(navTypePtr, navUrlPtr, 0) != 0) {
-        throw StateError('im_sdk_client_add_nav_source failed');
+      final urls = navUrl
+          .split(',')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      if (urls.isEmpty) {
+        throw StateError('im_sdk_client_add_nav_source failed: empty navUrl');
+      }
+      for (var i = 0; i < urls.length; i++) {
+        final uPtr = urls[i].toNativeUtf8();
+        try {
+          if (_b.addNavSource(navTypePtr, uPtr, i) != 0) {
+            throw StateError('im_sdk_client_add_nav_source failed: ${urls[i]}');
+          }
+        } finally {
+          calloc.free(uPtr);
+        }
       }
       if (_b.init(appIdPtr, secretPtr) != 0) {
         throw StateError('im_sdk_client_init failed');
@@ -176,7 +201,6 @@ class ImSdkFfi extends _ImSdkBase
       calloc.free(dirPtr);
       calloc.free(envPtr);
       calloc.free(navTypePtr);
-      calloc.free(navUrlPtr);
       calloc.free(appIdPtr);
       calloc.free(secretPtr);
     }
@@ -352,6 +376,23 @@ class ImSdkFfi extends _ImSdkBase
         return opId == 0 ? EnsureConnectionOutcome.failed : EnsureConnectionOutcome.timeout;
       },
     );
+  }
+
+  @override
+  void setSystemNetworkAvailable(bool available) {
+    if (_client == nullptr) return;
+    _b.setSystemNetworkAvailable(_client, available ? 1 : 0);
+  }
+
+  @override
+  void appendRelayLog(String line) {
+    if (line.isEmpty) return;
+    final ptr = line.toNativeUtf8();
+    try {
+      _b.appendRelayLog(ptr);
+    } finally {
+      calloc.free(ptr);
+    }
   }
 
   @override

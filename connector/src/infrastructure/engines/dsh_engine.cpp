@@ -195,7 +195,15 @@ ToolCheckResult DshEngine::Check() {
   if (has_desktop_cred) {
     r.mode = "desktop_live";
     r.detail = "已登录 DSH 桌面账号（免配 API Key；装入 desktop 桥接插件并重启 DSH 即可联动）";
-    r.fix_hint = "执行: \"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh\" plugin --profile desktop add /Users/dylan/workspace/Agent-Pocket/connector/plugins/dsh-bridge";
+    std::string bridge_dir = HomeDir() + "/.agent-pocket/plugins/dsh-bridge";
+#ifdef AGENT_POCKET_REPO_DIR
+    if (!PathExists(bridge_dir) &&
+        PathExists(std::string(AGENT_POCKET_REPO_DIR) + "/connector/plugins/dsh-bridge")) {
+      bridge_dir = std::string(AGENT_POCKET_REPO_DIR) + "/connector/plugins/dsh-bridge";
+    }
+#endif
+    r.fix_hint = "执行: " + ShellQuote(kDshCliPath) + " plugin --profile desktop add " +
+                 ShellQuote(bridge_dir);
   } else {
     r.detail = "已发现 DSH，待登录账号";
     r.fix_hint = "打开 DeepSeek Harness.app 完成账号登录";
@@ -214,40 +222,81 @@ ActionResult DshEngine::LaunchDesktopApp() {
 
 std::vector<ProjectSummary> DshEngine::ListProjects() {
   std::vector<ProjectSummary> out;
+  std::set<std::string> seen_paths;
   nlohmann::json d;
-  if (!LoadJsonFile(HomeDir() + "/.dsh/storages/workspace.json", &d) || !d.is_object()) {
-    return out;
-  }
-  if (!d.contains("tables") || !d["tables"].is_object() ||
-      !d["tables"].contains("workspaces") || !d["tables"]["workspaces"].is_object()) {
-    return out;
-  }
-  const auto& ws_map = d["tables"]["workspaces"];
-  std::vector<std::string> order;
-  if (d.contains("global") && d["global"].is_object() &&
-      d["global"].contains("workspaceIds") && d["global"]["workspaceIds"].is_array()) {
-    for (const auto& item : d["global"]["workspaceIds"]) {
-      if (item.is_string()) order.push_back(item.get<std::string>());
+  if (LoadJsonFile(HomeDir() + "/.dsh/storages/workspace.json", &d) && d.is_object() &&
+      d.contains("tables") && d["tables"].is_object() &&
+      d["tables"].contains("workspaces") && d["tables"]["workspaces"].is_object()) {
+    const auto& ws_map = d["tables"]["workspaces"];
+    std::vector<std::string> order;
+    if (d.contains("global") && d["global"].is_object() &&
+        d["global"].contains("workspaceIds") && d["global"]["workspaceIds"].is_array()) {
+      for (const auto& item : d["global"]["workspaceIds"]) {
+        if (item.is_string()) order.push_back(item.get<std::string>());
+      }
+    }
+    for (const auto& [wid, _] : ws_map.items()) order.push_back(wid);
+
+    std::set<std::string> seen;
+    for (const auto& wid : order) {
+      if (!seen.insert(wid).second || !ws_map.contains(wid) || !ws_map[wid].is_object()) continue;
+      const auto& w = ws_map[wid];
+      std::string wpath = JsonlMirrorStore::NormalizeWorkspacePath(JsonString(w, "path"));
+      if (wpath.empty() || !IsExistingDirectory(wpath)) continue;
+      seen_paths.insert(wpath);
+      std::string wname = JsonString(w, "title");
+      if (wname.empty()) wname = JsonString(w, "name");
+      if (wname.empty()) wname = BasenameOfPath(wpath);
+      if (wname.empty()) wname = wid.substr(0, 8);
+      ProjectSummary ps;
+      ps.tool_id = Id();
+      ps.id = wid;
+      ps.name = SanitizeInlineText(wname);
+      ps.path = SanitizeInlineText(wpath);
+      out.push_back(std::move(ps));
     }
   }
-  for (const auto& [wid, _] : ws_map.items()) order.push_back(wid);
 
-  std::set<std::string> seen;
-  for (const auto& wid : order) {
-    if (!seen.insert(wid).second || !ws_map.contains(wid) || !ws_map[wid].is_object()) continue;
-    const auto& w = ws_map[wid];
-    std::string wpath = JsonString(w, "path");
-    if (wpath.empty() || !IsExistingDirectory(wpath)) continue;
-    std::string wname = JsonString(w, "title");
-    if (wname.empty()) wname = JsonString(w, "name");
-    if (wname.empty()) wname = BasenameOfPath(wpath);
-    if (wname.empty()) wname = wid.substr(0, 8);
-    ProjectSummary ps;
-    ps.tool_id = Id();
-    ps.id = wid;
-    ps.name = SanitizeInlineText(wname);
-    ps.path = SanitizeInlineText(wpath);
-    out.push_back(std::move(ps));
+  std::set<std::string> archived_ids;
+  std::set<std::string> deleted_ids = LoadDeletedDshSessionIds();
+  std::map<std::string, std::string> ws_cwd_by_sid;
+  LoadDshWorkspaceMeta(&archived_ids, &ws_cwd_by_sid);
+  std::error_code ec;
+  fs::path pc_dir = fs::path(HomeDir()) / ".dsh" / "storages" / "session_projcache" / "sessions";
+  if (fs::is_directory(pc_dir, ec)) {
+    for (const auto& entry : fs::directory_iterator(pc_dir, ec)) {
+      if (!entry.is_regular_file(ec)) continue;
+      std::string fn = entry.path().filename().string();
+      if (fn.size() <= 5 || fn.compare(fn.size() - 5, 5, ".json") != 0) continue;
+      nlohmann::json doc;
+      if (!LoadJsonFile(entry.path().string(), &doc) || !doc.is_object()) continue;
+      const nlohmann::json rec =
+          (doc.contains("record") && doc["record"].is_object()) ? doc["record"] : nlohmann::json::object();
+      const nlohmann::json r =
+          (rec.contains("rows") && rec["rows"].is_object()) ? rec["rows"] : nlohmann::json::object();
+      nlohmann::json meta = (r.contains("sessionListMetadata") && r["sessionListMetadata"].is_object() &&
+                             r["sessionListMetadata"].contains("val") &&
+                             r["sessionListMetadata"]["val"].is_object())
+                                ? r["sessionListMetadata"]["val"]
+                                : nlohmann::json::object();
+      if (JsonBool(meta, "blank")) continue;
+      std::string sid = NormalizeDshSessionId(fn.substr(0, fn.size() - 5));
+      if (sid.empty() || archived_ids.count(sid) > 0 || deleted_ids.count(sid) > 0) continue;
+      std::string cwd = (r.contains("workingDirectory") && r["workingDirectory"].is_object())
+                            ? JsonString(r["workingDirectory"], "val") : "";
+      if (cwd.empty() && rec.contains("identity") && rec["identity"].is_object()) {
+        cwd = JsonString(rec["identity"], "cwd");
+      }
+      std::string wpath = JsonlMirrorStore::NormalizeWorkspacePath(cwd);
+      if (wpath.empty() || wpath == "/" || wpath == "\\" || !IsExistingDirectory(wpath)) continue;
+      if (!seen_paths.insert(wpath).second) continue;
+      ProjectSummary ps;
+      ps.tool_id = Id();
+      ps.id = wpath;
+      ps.name = SanitizeInlineText(BasenameOfPath(wpath));
+      ps.path = SanitizeInlineText(wpath);
+      out.push_back(std::move(ps));
+    }
   }
   return out;
 }
@@ -365,15 +414,14 @@ ActionResult DshEngine::CreateSession(const std::string& cwd,
                                       const SessionOptions& /*options*/) {
   ActionResult res;
   res.tool_id = Id();
-  std::string trimmed_cwd = Trim(cwd);
-  if (!trimmed_cwd.empty() && trimmed_cwd != "/" && trimmed_cwd != "\\" &&
-      !IsExistingDirectory(trimmed_cwd)) {
-    res.error_code = "WORKDIR_NOT_FOUND";
-    res.error_message = "所选工作目录不存在（" + trimmed_cwd + "），无法创建 DSH 会话。";
-    res.fix_hint = "请选择本机仍存在的项目目录，或先恢复该目录后再新建会话。";
+  std::string effective_cwd;
+  std::string dir_err;
+  if (!JsonlMirrorStore::EnsureWorkspaceDir(cwd, &effective_cwd, &dir_err)) {
+    res.error_code = "WORKDIR_CREATE_FAILED";
+    res.error_message = dir_err;
+    res.fix_hint = "请检查目录路径与读写权限后重试";
     return res;
   }
-  std::string effective_cwd = JsonlMirrorStore::ResolveWorkspaceDir(trimmed_cwd);
   auto bridge = ProbeDshDesktopBridge();
   if (bridge.alive) {
     res.mode = "desktop_live";

@@ -409,6 +409,14 @@ class MediaSendResult {
   });
 }
 
+/// Optional capability implemented by real native SDK transports to propagate
+/// OS-level network reachability (`im_sdk_client_set_system_network_available`)
+/// and write Flutter-side trace lines into the unified native rolling `relay.log`.
+abstract interface class SystemNetworkAwareRelay {
+  void setSystemNetworkAvailable(bool available);
+  void appendRelayLog(String line);
+}
+
 abstract interface class ImRelaySdk {
   Stream<CustomMessageEvent> get customMessages;
   Stream<ConnectionSnapshot> get connectionSnapshots;

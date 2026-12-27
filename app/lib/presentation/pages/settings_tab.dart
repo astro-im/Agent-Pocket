@@ -642,6 +642,20 @@ class _SettingsTab extends StatelessWidget {
                 Divider(height: 1, color: p.border),
                 _AppUpdateSettingsRow(p: p, l: l),
               ],
+              Divider(height: 1, color: p.border),
+              ListTile(
+                dense: true,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+                leading: Icon(Icons.info_outline_rounded, size: 19, color: p.text2),
+                title: Text(
+                  l.t('关于我们', 'About Us'),
+                  style: TextStyle(fontSize: 14, color: p.text),
+                ),
+                trailing: Icon(Icons.chevron_right_rounded, size: 18, color: p.text3),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => _AboutPage(ctrl: ctrl)),
+                ),
+              ),
             ],
           ),
         ),

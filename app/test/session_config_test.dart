@@ -28,6 +28,11 @@ class _RecordingRelaySdk implements ImRelaySdk {
   }
 
   @override
+  Future<void> resendMessage(String messageId) async {
+    throw StateError('not in outbox');
+  }
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => null;
 }
 
@@ -96,6 +101,64 @@ void main() {
       expect(cfgEnv['runtime_session_id'], 'rs_123');
       expect(cfgEnv['permission_mode'], 'auto');
       expect(cfgEnv['model'], 'auto');
+    });
+
+    test('resendFailedMessage fallback preserves model and permission_mode', () async {
+      final sdk = _RecordingRelaySdk();
+      final ctrl = PocketController(sdk: sdk);
+      ctrl.pairedNodeUid = 'pc_1';
+      ctrl.pairedHostName = 'MacBook';
+
+      final uncreatedSess = PocketSession(
+        localId: 'local_new',
+        runtimeSessionId: '',
+        machineUid: 'pc_1',
+        toolId: 'codex',
+        cwd: '/Users/dylan/workspace/NewApp',
+        title: 'Init app',
+        model: 'gpt-5.4',
+        permissionMode: 'plan',
+      );
+      final failedCreateEntry = ChatEntry(
+        kind: MessageKind.user,
+        text: 'Init app',
+        status: 3,
+        clientNonce: 'nonce_create_1',
+      );
+      uncreatedSess.messages.add(failedCreateEntry);
+
+      await ctrl.resendFailedMessage(uncreatedSess, failedCreateEntry);
+      expect(sdk.sent.length, 1);
+      final resentCreate = sdk.sent.first['envelope'] as Map<String, dynamic>;
+      expect(resentCreate['kind'], 'session.create');
+      expect(resentCreate['model'], 'gpt-5.4');
+      expect(resentCreate['permission_mode'], 'plan');
+
+      final existingSess = PocketSession(
+        localId: 'local_existing',
+        runtimeSessionId: 'rt_99',
+        machineUid: 'pc_1',
+        toolId: 'cursor',
+        cwd: '/Users/dylan/workspace/NewApp',
+        title: 'Follow up',
+        model: 'claude-3.7-sonnet',
+        permissionMode: 'auto',
+      );
+      final failedSubmitEntry = ChatEntry(
+        kind: MessageKind.user,
+        text: 'Fix tests',
+        status: 4,
+        clientNonce: 'nonce_submit_1',
+      );
+      existingSess.messages.add(failedSubmitEntry);
+
+      await ctrl.resendFailedMessage(existingSess, failedSubmitEntry);
+      expect(sdk.sent.length, 2);
+      final resentSubmit = sdk.sent[1]['envelope'] as Map<String, dynamic>;
+      expect(resentSubmit['kind'], 'task.submit');
+      expect(resentSubmit['runtime_session_id'], 'rt_99');
+      expect(resentSubmit['model'], 'claude-3.7-sonnet');
+      expect(resentSubmit['permission_mode'], 'auto');
     });
   });
 }

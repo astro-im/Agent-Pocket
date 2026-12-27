@@ -45,6 +45,7 @@ part 'presentation/messages/basic_message_renderers.dart';
 part 'presentation/messages/media_message_renderer.dart';
 part 'presentation/messages/card_message_renderers.dart';
 part 'presentation/pages/settings_tab.dart';
+part 'presentation/pages/about_page.dart';
 part 'presentation/widgets/settings_tools_section.dart';
 part 'presentation/widgets/settings_dialogs.dart';
 part 'presentation/widgets/qr_scanner_sheet.dart';
@@ -70,7 +71,10 @@ const String _kInstallAgentPrompt =
     '• macOS / Linux: curl -fsSL https://agent-pocket-9h6wm4-public-bj.oss-cn-beijing.aliyuncs.com/releases/install.sh | bash -s -- --up\n'
     '• Windows PowerShell: irm https://agent-pocket-9h6wm4-public-bj.oss-cn-beijing.aliyuncs.com/releases/install.ps1 | iex\n'
     '（海外备用源: https://github.com/astro-im/Agent-Pocket/releases/latest/download/install.sh 或 install.ps1）\n'
-    '执行后若为首次配对请把终端输出的配对码发给我；若为升级请告知新版本已重启生效；若提示本机已绑定其他账号，请先告诉我原账号 ID 并询问我是否换绑，不要自动解绑。';
+    '执行后若为首次配对：\n'
+    '1. 请务必把终端输出的二维码原样放进等宽代码块（```）中完整展示给我扫码，不要省略、压缩或改写字符；如果当前界面支持展示图片，也可直接展示或打开 ~/.agent-pocket/pairing_qr.svg。\n'
+    '2. 同时单独一行给出配对码（形如 XXXXXXXX-YYYYYY）方便我手动复制。\n'
+    '若为升级请告知新版本已重启生效；若提示本机已绑定其他账号，请先告诉我原账号 ID 并询问我是否换绑，不要自动解绑。';
 
 
 class AgentPocketApp extends StatefulWidget {
@@ -110,10 +114,12 @@ class _AgentPocketAppState extends State<AgentPocketApp> with WidgetsBindingObse
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _ctrl.onAppResumed();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _ctrl.onAppBackgrounded(markSuspended: true);
     } else if (state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
-      _ctrl.flushWorkspaceCache();
+      _ctrl.onAppBackgrounded(markSuspended: false);
     }
   }
 

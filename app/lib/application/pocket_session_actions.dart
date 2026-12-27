@@ -534,6 +534,8 @@ extension PocketSessionActionsExtension on PocketController {
           if (sess.runtimeSessionId.isNotEmpty) 'runtime_session_id': sess.runtimeSessionId,
           'cwd': sess.cwd,
           'prompt': entry.text,
+          if (sess.model.isNotEmpty) 'model': sess.model,
+          if (sess.permissionMode.isNotEmpty) 'permission_mode': sess.permissionMode,
           if (entry.attachments.isNotEmpty)
             'attachments': entry.attachments.map((a) => a.toWireJson()).toList(),
         },

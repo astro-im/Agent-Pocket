@@ -30,7 +30,7 @@ namespace fs = std::filesystem;
 using namespace agent_pocket;
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.18"
+#define AGENT_POCKET_VERSION "0.3.19"
 #endif
 #ifndef AGENT_POCKET_DEFAULT_APP_ID
 #define AGENT_POCKET_DEFAULT_APP_ID ""
@@ -39,7 +39,7 @@ using namespace agent_pocket;
 #define AGENT_POCKET_DEFAULT_CLIENT_SECRET ""
 #endif
 #ifndef AGENT_POCKET_DEFAULT_NAV_URL
-#define AGENT_POCKET_DEFAULT_NAV_URL "https://nav.astro-talk.org"
+#define AGENT_POCKET_DEFAULT_NAV_URL "https://web.astro.codepixel.top,https://nav.astro-talk.org"
 #endif
 
 namespace {
@@ -49,6 +49,13 @@ std::atomic<bool> g_restart_requested{false};
 
 void OnSignal(int) {
   g_stop_requested.store(true);
+}
+
+std::string DefaultCliCwd() {
+  std::error_code ec;
+  fs::path cur = fs::current_path(ec);
+  if (!ec && !cur.empty()) return cur.string();
+  return HomeDir();
 }
 
 std::unordered_map<std::string, std::string> LoadDotEnv(const std::string& path) {
@@ -529,6 +536,7 @@ int main(int argc, char** argv) {
             const std::string& m, bool th, const std::string& dst, int64_t to, std::string* e) {
           return relay.DownloadPrivateMedia(p, c, s, m, th, dst, to, e);
         });
+    relay.SetReconnectHandler([&]() { dispatcher.OnRelayReconnected(); });
     std::thread inbound_worker([&]() {
       while (true) {
         bool has_freq = false;
@@ -618,7 +626,7 @@ int main(int argc, char** argv) {
   if (cmd == "mock-phone") {
     std::string full_code = ArgValue(argc, argv, "--code");
     std::string tool = ArgValue(argc, argv, "--tool", "dsh");
-    std::string cwd = ArgValue(argc, argv, "--cwd", "/Users/dylan/workspace/promotion");
+    std::string cwd = ArgValue(argc, argv, "--cwd", DefaultCliCwd());
     std::string prompt = ArgValue(argc, argv, "--prompt", "模拟手机远程测试：请只回复一句话：手机远程指令已收到");
     size_t dash = full_code.find('-');
     if (dash == std::string::npos || dash == 0 || dash + 1 >= full_code.size()) {
@@ -828,7 +836,7 @@ int main(int argc, char** argv) {
 
   if (cmd == "create") {
     std::string tool = ArgValue(argc, argv, "--tool");
-    std::string cwd = ArgValue(argc, argv, "--cwd", "/Users/dylan/workspace");
+    std::string cwd = ArgValue(argc, argv, "--cwd", DefaultCliCwd());
     std::string prompt = ArgValue(argc, argv, "--prompt");
     std::string title = ArgValue(argc, argv, "--title");
     if (tool.empty() || prompt.empty()) {
@@ -850,7 +858,7 @@ int main(int argc, char** argv) {
   if (cmd == "send") {
     std::string tool = ArgValue(argc, argv, "--tool");
     std::string sid = ArgValue(argc, argv, "--session");
-    std::string cwd = ArgValue(argc, argv, "--cwd", "/Users/dylan/workspace");
+    std::string cwd = ArgValue(argc, argv, "--cwd", DefaultCliCwd());
     std::string prompt = ArgValue(argc, argv, "--prompt");
     std::string mode = ArgValue(argc, argv, "--mode");
     if (tool.empty() || sid.empty() || prompt.empty()) {

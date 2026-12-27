@@ -2,131 +2,17 @@
 
 #include "application/dispatcher_payloads.hpp"
 #include "application/turn_approval_watcher.hpp"
-#include "infrastructure/os/image_preview_util.hpp"
-#include "infrastructure/storage/jsonl_mirror_store.hpp"
+#include "infrastructure/os/remote_fs_service.hpp"
 #include "shell_util.hpp"
 #include "tools.hpp"
 
-#include <algorithm>
 #include <chrono>
-#include <filesystem>
-#include <fstream>
 #include <iostream>
-#include <map>
-#include <memory>
 #include <sstream>
-#include <thread>
-
-namespace fs = std::filesystem;
 
 namespace agent_pocket {
 
 using namespace dispatcher_detail;
-
-namespace {
-
-std::string UrlDecodePath(const std::string& in) {
-  std::string out;
-  out.reserve(in.size());
-  for (size_t i = 0; i < in.size(); ++i) {
-    if (in[i] == '%' && i + 2 < in.size()) {
-      auto hex = [](char c) -> int {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-        return -1;
-      };
-      int hi = hex(in[i + 1]);
-      int lo = hex(in[i + 2]);
-      if (hi >= 0 && lo >= 0) {
-        out.push_back(static_cast<char>((hi << 4) | lo));
-        i += 2;
-        continue;
-      }
-    }
-    out.push_back(in[i]);
-  }
-  return out;
-}
-
-fs::path ResolveRequestedFilePath(std::string raw_path, const std::string& cwd) {
-  raw_path = Trim(raw_path);
-  if (raw_path.rfind("file://", 0) == 0) raw_path = raw_path.substr(7);
-  size_t hash_pos = raw_path.find('#');
-  if (hash_pos != std::string::npos) raw_path = raw_path.substr(0, hash_pos);
-  raw_path = UrlDecodePath(raw_path);
-  std::string home = HomeDir();
-  if (raw_path.rfind("~/", 0) == 0 || raw_path.rfind("~\\", 0) == 0) {
-    return fs::path(home) / raw_path.substr(2);
-  }
-  fs::path p(raw_path);
-  if (p.is_relative() && !cwd.empty()) {
-    return fs::path(cwd) / p;
-  }
-  return p;
-}
-
-std::string BuildFsReadPayload(const std::string& req_id,
-                               const std::string& raw_path,
-                               const std::string& cwd) {
-  std::error_code ec;
-  fs::path target = ResolveRequestedFilePath(raw_path, cwd);
-  fs::path canonical = fs::weakly_canonical(target, ec);
-  if (!ec && !canonical.empty()) target = canonical;
-
-  if (raw_path.empty() || !fs::exists(target, ec)) {
-    return "{\"req_id\":\"" + JsonEscape(req_id) + "\",\"ok\":false,\"path\":\"" +
-           JsonEscape(target.string()) + "\",\"error\":\"文件不存在或已被移动\"}";
-  }
-  if (!fs::is_regular_file(target, ec)) {
-    return "{\"req_id\":\"" + JsonEscape(req_id) + "\",\"ok\":false,\"path\":\"" +
-           JsonEscape(target.string()) + "\",\"error\":\"目标路径不是普通文件\"}";
-  }
-  auto size_bytes = fs::file_size(target, ec);
-
-  if (!DetectImageMimeType(target).empty()) {
-    auto img = BuildImagePreviewData(target, ec ? 0 : size_bytes);
-    if (img.ok) {
-      std::ostringstream os;
-      os << "{\"req_id\":\"" << JsonEscape(req_id) << "\",\"ok\":true,\"path\":\""
-         << JsonEscape(target.string()) << "\",\"name\":\"" << JsonEscape(target.filename().string())
-         << "\",\"size_bytes\":" << (ec ? 0 : size_bytes)
-         << ",\"truncated\":false,\"is_binary\":true"
-         << ",\"mime\":\"" << JsonEscape(img.mime) << "\""
-         << ",\"preview_compressed\":" << (img.compressed ? "true" : "false")
-         << ",\"content_base64\":\"" << img.base64 << "\""
-         << ",\"content\":\"\"}";
-      return os.str();
-    }
-  }
-
-  std::ifstream in(target, std::ios::binary);
-  if (!in.is_open()) {
-    return "{\"req_id\":\"" + JsonEscape(req_id) + "\",\"ok\":false,\"path\":\"" +
-           JsonEscape(target.string()) + "\",\"error\":\"无法读取文件（权限不足）\"}";
-  }
-  constexpr size_t kMaxBytes = 40 * 1024;
-  std::string buf(kMaxBytes, '\0');
-  in.read(buf.data(), static_cast<std::streamsize>(kMaxBytes));
-  std::streamsize got = in.gcount();
-  buf.resize(got > 0 ? static_cast<size_t>(got) : 0);
-  bool truncated = !ec && size_bytes > buf.size();
-
-  size_t probe_len = std::min<size_t>(buf.size(), 1024);
-  bool is_binary = buf.substr(0, probe_len).find('\0') != std::string::npos;
-  std::string content = is_binary ? "" : JsonlMirrorStore::TruncateUtf8Safe(buf, kMaxBytes);
-
-  std::ostringstream os;
-  os << "{\"req_id\":\"" << JsonEscape(req_id) << "\",\"ok\":true,\"path\":\""
-     << JsonEscape(target.string()) << "\",\"name\":\"" << JsonEscape(target.filename().string())
-     << "\",\"size_bytes\":" << (ec ? buf.size() : size_bytes)
-     << ",\"truncated\":" << (truncated ? "true" : "false")
-     << ",\"is_binary\":" << (is_binary ? "true" : "false")
-     << ",\"content\":\"" << JsonEscape(content) << "\"}";
-  return os.str();
-}
-
-}  // namespace
 
 bool ConnectorDispatcher::HandleSessionCommand(const std::string& kind,
                                                const IncomingCustomEvent& ev) {
@@ -430,95 +316,8 @@ bool ConnectorDispatcher::HandleSessionCommand(const std::string& kind,
   if (kind == "fs.list" || kind == "fs.mkdir") {
     std::string req_id = ExtractJsonStringField(ev.custom_data, "id");
     std::string req_path = ExtractJsonStringField(ev.custom_data, "path");
-    std::string home = HomeDir();
-    std::error_code ec;
-
-    if (kind == "fs.mkdir" && !req_path.empty()) {
-      fs::create_directories(fs::path(req_path), ec);
-    }
-
-    fs::path target;
-    bool list_win_roots = false;
-#ifdef _WIN32
-    if (req_path == "__roots__") {
-      list_win_roots = true;
-    }
-#endif
-    if (!list_win_roots) {
-      if (req_path.empty()) {
-        fs::path ws = fs::path(home) / "workspace";
-        target = fs::is_directory(ws, ec) ? ws : fs::path(home);
-      } else if (req_path == "~") {
-        target = fs::path(home);
-      } else if (req_path.rfind("~/", 0) == 0 || req_path.rfind("~\\", 0) == 0) {
-        target = fs::path(home) / req_path.substr(2);
-      } else {
-        target = fs::path(req_path);
-      }
-      if (!fs::is_directory(target, ec)) {
-        target = fs::path(home);
-      }
-      target = fs::weakly_canonical(target, ec);
-    }
-
-    struct DirItem {
-      std::string name;
-      std::string path;
-    };
-    std::vector<DirItem> dirs;
-    std::string cur_path;
-    std::string parent_path;
-
-    if (list_win_roots) {
-      cur_path = "__roots__";
-      parent_path = "";
-#ifdef _WIN32
-      for (char c = 'C'; c <= 'Z'; ++c) {
-        std::string drv = std::string(1, c) + ":\\";
-        if (fs::exists(fs::path(drv), ec)) {
-          dirs.push_back({drv, drv});
-        }
-      }
-#endif
-    } else {
-      cur_path = target.string();
-      fs::path par = target.parent_path();
-      if (!par.empty() && par != target) {
-        parent_path = par.string();
-      } else {
-#ifdef _WIN32
-        parent_path = "__roots__";
-#else
-        parent_path = "";
-#endif
-      }
-      for (const auto& entry : fs::directory_iterator(
-               target, fs::directory_options::skip_permission_denied, ec)) {
-        if (!entry.is_directory(ec)) continue;
-        std::string name = entry.path().filename().string();
-        if (name.empty() || name[0] == '.') continue;
-        dirs.push_back({name, entry.path().string()});
-      }
-      std::sort(dirs.begin(), dirs.end(),
-                [](const DirItem& a, const DirItem& b) { return a.name < b.name; });
-      if (dirs.size() > 80) dirs.resize(80);
-    }
-
-    std::ostringstream os;
-    os << "{\"req_id\":\"" << JsonEscape(req_id)
-       << "\",\"os\":\"" << HostOs()
-       << "\",\"sep\":\"" << JsonEscape(PathSep())
-       << "\",\"home\":\"" << JsonEscape(home)
-       << "\",\"path\":\"" << JsonEscape(cur_path)
-       << "\",\"parent\":\"" << JsonEscape(parent_path)
-       << "\",\"dirs\":[";
-    for (size_t i = 0; i < dirs.size(); ++i) {
-      if (i > 0) os << ",";
-      os << "{\"name\":\"" << JsonEscape(dirs[i].name)
-         << "\",\"path\":\"" << JsonEscape(dirs[i].path) << "\"}";
-    }
-    os << "]}";
-    SendReply(owner_user_id_, "fs.entries", os.str(), false, true);
+    SendReply(owner_user_id_, "fs.entries",
+              BuildFsEntriesPayload(req_id, req_path, kind == "fs.mkdir"), false, true);
     return true;
   }
 
