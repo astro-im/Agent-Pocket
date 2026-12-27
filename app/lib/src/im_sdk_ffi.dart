@@ -94,7 +94,7 @@ abstract class _ImSdkBase {
 
 class ImSdkFfi extends _ImSdkBase
     with _ImSdkAuthOps, _ImSdkMessagingOps, _ImSdkMediaOps, _ImSdkPresenceOps
-    implements ImRelaySdk, SystemNetworkAwareRelay {
+    implements ImRelaySdk, SystemNetworkAwareRelay, OfflineCustomPullRelay {
   NativeCallable<_CustomMsgCbNative>? _customCallable;
   NativeCallable<_ConnWatchCbNative>? _connWatchCallable;
   NativeCallable<_PresenceCbNative>? _presenceCallable;

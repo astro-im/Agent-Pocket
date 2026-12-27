@@ -157,6 +157,7 @@ mixin _ImSdkMessagingOps on _ImSdkBase {
             conversationType: r.conversationType,
             updatedAtMs: r.updatedAtMs,
             source: r.source,
+            convMaxSeq: r.convMaxSeq,
           );
           if (r.source == 1) {
             syncedRows.add(item);
@@ -226,6 +227,31 @@ mixin _ImSdkMessagingOps on _ImSdkBase {
         return syncedRows.isNotEmpty ? syncedRows : localRows;
       },
     );
+  }
+
+  int pullCustomMessages({
+    required String peerUid,
+    String conversationId = '',
+    required int lastConvSeq,
+    int limit = 50,
+    int timeoutMs = 10000,
+  }) {
+    if (_client == nullptr || peerUid.isEmpty) return 0;
+    final peerPtr = peerUid.toNativeUtf8();
+    final convPtr = conversationId.toNativeUtf8();
+    try {
+      return _b.pullCustomMessages(
+        _client,
+        peerPtr,
+        convPtr,
+        lastConvSeq > 0 ? lastConvSeq : 0,
+        limit > 0 ? limit : 50,
+        timeoutMs > 0 ? timeoutMs : 10000,
+      );
+    } finally {
+      calloc.free(peerPtr);
+      calloc.free(convPtr);
+    }
   }
 
   Future<void> deleteConversation(String conversationId) async {

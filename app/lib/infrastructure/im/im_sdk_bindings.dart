@@ -112,6 +112,14 @@ class _ImSdkBindings {
   late final int Function(
     Pointer<Void>,
     Pointer<Utf8>,
+    Pointer<Utf8>,
+    int,
+    int,
+    int,
+  ) pullCustomMessages;
+  late final int Function(
+    Pointer<Void>,
+    Pointer<Utf8>,
     int,
     Pointer<Utf8>,
     Pointer<Utf8>,
@@ -418,6 +426,23 @@ class _ImSdkBindings {
     freeCustomEvent = _bridgeLib.lookupFunction<
         Void Function(Pointer<ImSdkCustomMessageEvent>),
         void Function(Pointer<ImSdkCustomMessageEvent>)>('agent_pocket_free_custom_event');
+    pullCustomMessages = _bridgeLib.lookupFunction<
+        Uint64 Function(
+          Pointer<Void>,
+          Pointer<Utf8>,
+          Pointer<Utf8>,
+          Int64,
+          Int32,
+          Int64,
+        ),
+        int Function(
+          Pointer<Void>,
+          Pointer<Utf8>,
+          Pointer<Utf8>,
+          int,
+          int,
+          int,
+        )>('agent_pocket_pull_custom_messages');
     sendCustom = _lib.lookupFunction<
         Uint64 Function(
           Pointer<Void>,

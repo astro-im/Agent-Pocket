@@ -24,6 +24,21 @@ namespace agent_pocket {
 
 using namespace dispatcher_detail;
 
+namespace {
+
+constexpr size_t kMaxRelayMarkdownBytes = 28 * 1024;
+
+std::string CapRelayMarkdown(const std::string& md) {
+  if (md.size() <= kMaxRelayMarkdownBytes) return md;
+  size_t cut = kMaxRelayMarkdownBytes;
+  while (cut > 0 && (static_cast<unsigned char>(md[cut]) & 0xC0) == 0x80) {
+    --cut;
+  }
+  return md.substr(0, cut) + "\n\n…（回复过长已截断，完整内容请在电脑端查看）";
+}
+
+}  // namespace
+
 bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
                                             const IncomingCustomEvent& ev) {
   if (kind == "session.create") {
@@ -66,14 +81,19 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
       }
       ToolProgressFn on_progress = nullptr;
       const bool is_streaming_cli = IsStreamingCliTool(tool);
-      if (is_streaming_cli) {
-        // Long-running stream-json CLI turns: ack immediately, then stream accumulated text.
+      const bool early_ack = is_streaming_cli || tool == "codex";
+      if (early_ack) {
+        // Long-running CLI turns (streaming CLI & Codex exec) can take minutes:
+        // ack immediately so the phone marks the message as read right away.
         emit("task.ack",
              "{\"ok\":true,\"session_id\":\"" + JsonEscape(client_sid) +
                  "\",\"tool\":\"" + JsonEscape(tool) +
-                 "\",\"mode\":\"summary_handoff\",\"status\":\"running\","
-                 "\"runtime_session_id\":\"\"}",
+                 "\",\"mode\":\"" +
+                 std::string(is_streaming_cli ? "summary_handoff" : "cli_native") +
+                 "\",\"status\":\"running\",\"runtime_session_id\":\"\"}",
              true, false);
+      }
+      if (is_streaming_cli) {
         auto last_emit = std::make_shared<std::chrono::steady_clock::time_point>();
         on_progress = [emit, client_sid, tool, last_emit](const std::string& rsid,
                                                           const std::string& md) {
@@ -84,7 +104,7 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
                "{\"session_id\":\"" + JsonEscape(client_sid) +
                    "\",\"tool\":\"" + JsonEscape(tool) +
                    "\",\"runtime_session_id\":\"" + JsonEscape(rsid) +
-                   "\",\"markdown\":\"" + JsonEscape(md) + "\"}",
+                   "\",\"markdown\":\"" + JsonEscape(CapRelayMarkdown(md)) + "\"}",
                false, false);
         };
       }
@@ -102,7 +122,7 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
 
       MarkPhoneActivity(tool, res.session_id);
 
-      if (!is_streaming_cli) {  // streaming CLI tools already acked before the synchronous run
+      if (!early_ack) {  // early-acked CLI tools already sent task.ack before the synchronous run
         emit("task.ack",
              "{\"ok\":true,\"session_id\":\"" + JsonEscape(client_sid) +
                  "\",\"tool\":\"" + JsonEscape(res.tool_id) +
@@ -237,7 +257,7 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
            "{\"session_id\":\"" + JsonEscape(client_sid) +
                "\",\"tool\":\"" + JsonEscape(res.tool_id) +
                "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
-               "\",\"markdown\":\"" + JsonEscape(res.reply_text) + "\"}",
+               "\",\"markdown\":\"" + JsonEscape(CapRelayMarkdown(res.reply_text)) + "\"}",
            true, true);
       if (!res.session_id.empty()) {
         auto synced_msgs = ReadToolSession(res.tool_id, res.session_id, 10000);
@@ -308,15 +328,19 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
 
       ToolProgressFn on_progress = nullptr;
       const bool is_streaming_cli = IsStreamingCliTool(tool);
-      if (is_streaming_cli) {
-        // stream-json CLI turns run synchronously and can take minutes:
-        // ack right away so the phone knows the PC accepted it, then stream progress.
+      const bool early_ack = is_streaming_cli || tool == "codex";
+      if (early_ack) {
+        // Long-running CLI turns (streaming CLI & Codex exec) can take minutes:
+        // ack right away so the phone knows the PC accepted it.
         emit("task.ack",
              "{\"ok\":true,\"session_id\":\"" + JsonEscape(client_sid) +
                  "\",\"tool\":\"" + JsonEscape(tool) +
-                 "\",\"mode\":\"summary_handoff\",\"status\":\"running\","
-                 "\"runtime_session_id\":\"" + JsonEscape(sid) + "\"}",
+                 "\",\"mode\":\"" +
+                 std::string(is_streaming_cli ? "summary_handoff" : "cli_native") +
+                 "\",\"status\":\"running\",\"runtime_session_id\":\"" + JsonEscape(sid) + "\"}",
              true, false);
+      }
+      if (is_streaming_cli) {
         auto last_emit = std::make_shared<std::chrono::steady_clock::time_point>();
         on_progress = [emit, client_sid, tool, last_emit](const std::string& rsid,
                                                           const std::string& md) {
@@ -327,7 +351,7 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
                "{\"session_id\":\"" + JsonEscape(client_sid) +
                    "\",\"tool\":\"" + JsonEscape(tool) +
                    "\",\"runtime_session_id\":\"" + JsonEscape(rsid) +
-                   "\",\"markdown\":\"" + JsonEscape(md) + "\"}",
+                   "\",\"markdown\":\"" + JsonEscape(CapRelayMarkdown(md)) + "\"}",
                false, false);
         };
       }
@@ -359,7 +383,7 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
 
       MarkPhoneActivity(tool, res.session_id);
 
-      if (!is_streaming_cli) {
+      if (!early_ack) {
         emit("task.ack",
              "{\"ok\":true,\"session_id\":\"" + JsonEscape(client_sid) +
                  "\",\"tool\":\"" + JsonEscape(res.tool_id) +
@@ -374,7 +398,7 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
                "\",\"tool\":\"" + JsonEscape(t_id) +
                "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
                "\",\"message_seq\":" + std::to_string(seq) +
-               ",\"markdown\":\"" + JsonEscape(md) + "\"}";
+               ",\"markdown\":\"" + JsonEscape(CapRelayMarkdown(md)) + "\"}";
       };
 
       if (tool == "antigravity") {
@@ -589,7 +613,7 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
            "{\"session_id\":\"" + JsonEscape(client_sid) +
                "\",\"tool\":\"" + JsonEscape(res.tool_id) +
                "\",\"runtime_session_id\":\"" + JsonEscape(res.session_id) +
-               "\",\"markdown\":\"" + JsonEscape(res.reply_text) + "\"}",
+               "\",\"markdown\":\"" + JsonEscape(CapRelayMarkdown(res.reply_text)) + "\"}",
            true, true);
       if (!res.session_id.empty()) {
         auto synced_msgs = ReadToolSession(res.tool_id, res.session_id, 10000);

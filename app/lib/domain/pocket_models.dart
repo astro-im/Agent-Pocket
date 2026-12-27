@@ -89,6 +89,7 @@ class PairedMachine {
   String toolsSig;
   String projectsSig;
   String sessionsSig;
+  int lastCustomSeq;
 
   PairedMachine({
     required this.nodeUid,
@@ -108,6 +109,7 @@ class PairedMachine {
     this.toolsSig = '',
     this.projectsSig = '',
     this.sessionsSig = '',
+    this.lastCustomSeq = 0,
   });
 
   String get displayName =>
@@ -123,6 +125,7 @@ class PairedMachine {
         if (toolsSig.isNotEmpty) 'tools_sig': toolsSig,
         if (projectsSig.isNotEmpty) 'projects_sig': projectsSig,
         if (sessionsSig.isNotEmpty) 'sessions_sig': sessionsSig,
+        if (lastCustomSeq > 0) 'last_custom_seq': lastCustomSeq,
       };
 
   factory PairedMachine.fromJson(Map<String, dynamic> j) => PairedMachine(
@@ -135,6 +138,9 @@ class PairedMachine {
         toolsSig: (j['tools_sig'] ?? '').toString(),
         projectsSig: (j['projects_sig'] ?? '').toString(),
         sessionsSig: (j['sessions_sig'] ?? '').toString(),
+        lastCustomSeq: (j['last_custom_seq'] is num)
+            ? (j['last_custom_seq'] as num).toInt()
+            : int.tryParse((j['last_custom_seq'] ?? '').toString()) ?? 0,
       );
 }
 

@@ -172,7 +172,7 @@ void OnOperationCallback(uint64_t req_id,
                          void* /*user_data*/) {
   if (code != 0) {
     std::cerr << "[im_net_sdk] send_custom failed req=" << req_id << " code=" << code
-              << " msg=" << (message ? message : "") << "\n";
+              << " msg=" << (message ? message : "") << "\n" << std::flush;
   }
   if (message) im_sdk_client_free_callback_buffer(const_cast<char*>(message));
   if (payload) im_sdk_client_free_callback_buffer(const_cast<uint8_t*>(payload));
@@ -507,6 +507,10 @@ bool RelayClient::SendCustom(const std::string& to_uid,
       {"need_persist", need_persist ? "true" : "false"},
       {"need_push", "true"},
   };
+  if (envelope_json.size() > 40000) {
+    std::cerr << "[im_net_sdk] send_custom large payload bytes=" << envelope_json.size()
+              << " to=" << to_uid << "\n" << std::flush;
+  }
   uint64_t req_id = im_sdk_message_send_custom(
       client_, to_uid.c_str(), 1 /* SINGLE */, "", envelope_json.c_str(), "",
       headers, 2, 10000, &OnOperationCallback, nullptr);

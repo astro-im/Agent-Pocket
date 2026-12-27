@@ -5,8 +5,22 @@ extension PocketIncomingHandlerExtension on PocketController {
       uid.isNotEmpty &&
       (uid == pairedNodeUid || machines.any((m) => m.nodeUid == uid));
 
+  void _advanceMachineCustomSeq(String machineUid, int serverSeq) {
+    if (machineUid.isEmpty || serverSeq <= 0) return;
+    for (final m in machines) {
+      if (m.nodeUid == machineUid && serverSeq > m.lastCustomSeq) {
+        m.lastCustomSeq = serverSeq;
+        unawaited(_saveMachinesToPrefs());
+        break;
+      }
+    }
+  }
+
   void _onIncomingCustom(CustomMessageEvent ev) async {
     if (ev.senderUserId == phoneUid) {
+      if (ev.isPersistent && ev.serverSeq > 0 && ev.targetId.isNotEmpty) {
+        _advanceMachineCustomSeq(ev.targetId, ev.serverSeq);
+      }
       if (ev.conversationId.isNotEmpty && ev.targetId.isNotEmpty) {
         for (final m in machines) {
           if (m.nodeUid == ev.targetId && m.conversationId != ev.conversationId) {
@@ -51,6 +65,9 @@ extension PocketIncomingHandlerExtension on PocketController {
           break;
         }
       }
+    }
+    if (ev.isPersistent && ev.serverSeq > 0) {
+      _advanceMachineCustomSeq(ev.senderUserId, ev.serverSeq);
     }
     final dedupKey = ev.messageId.isNotEmpty
         ? ev.messageId
@@ -414,16 +431,37 @@ extension PocketIncomingHandlerExtension on PocketController {
       final sid = (payload['runtime_session_id'] ?? '').toString();
       final mode = (payload['mode'] ?? '').toString();
       if (target != null) {
+        final prevRsid = target.runtimeSessionId;
+        final boundNewRsid = prevRsid.isEmpty && sid.isNotEmpty;
+        final hadUnreadOutgoing = target.messages.any(
+          (m) =>
+              (m.kind == MessageKind.user || m.kind == MessageKind.cli) &&
+              (m.status == 0 || m.status == 1 || m.status == 2),
+        );
         if (sid.isNotEmpty) target.runtimeSessionId = sid;
         _applySessionMetaFromPayload(target, payload);
         _markSessionOutgoingDelivered(target);
-        target.running = true;
-        target.messages.add(ChatEntry(
-          kind: MessageKind.status,
-          text: '已受理（$mode · 等待电脑 Agent 回复中...）',
-        ));
+        final lastIsTerminal = target.messages.isNotEmpty &&
+            (target.messages.last.kind == MessageKind.assistant ||
+                target.messages.last.kind == MessageKind.error);
+        if (!lastIsTerminal && (hadUnreadOutgoing || !target.running)) {
+          target.running = true;
+          final ackText = '已受理（$mode · 等待电脑 Agent 回复中...）';
+          final alreadyHasSameStatus = target.messages.isNotEmpty &&
+              target.messages.last.kind == MessageKind.status &&
+              target.messages.last.text == ackText;
+          if (!alreadyHasSameStatus) {
+            target.messages.add(ChatEntry(
+              kind: MessageKind.status,
+              text: ackText,
+            ));
+          }
+        }
         _scheduleSaveWorkspaceCache();
         _emitChange();
+        if (boundNewRsid && target == activeSession) {
+          unawaited(_requestSessionHistory(target, showLoading: false));
+        }
       }
       return;
     }

@@ -179,6 +179,7 @@ extension PocketAuthPairingExtension on PocketController {
         unawaited(refreshMachinePresence(ensureFriends: true));
         if (isPaired) {
           unawaited(syncVisibleMachines(silent: true));
+          unawaited(_pullMissedCustomMessages());
         }
       }
     } else if (snap.availability == SdkAvailability.connecting) {
@@ -203,6 +204,51 @@ extension PocketAuthPairingExtension on PocketController {
         prevReady != relayReady ||
         prevAttempt != reconnectAttempt) {
       _emitChange();
+    }
+  }
+
+  Future<void> _pullMissedCustomMessages() async {
+    if (!relayReady || machines.isEmpty) return;
+    final Object sdk = _sdk;
+    if (sdk is! OfflineCustomPullRelay) return;
+    final needBootstrap = machines.any((m) => m.lastCustomSeq <= 0);
+    final convMaxByTarget = <String, int>{};
+    if (needBootstrap) {
+      try {
+        final rows = await _sdk.refreshConversations();
+        for (final r in rows) {
+          if (r.targetId.isNotEmpty && r.convMaxSeq > 0) {
+            convMaxByTarget[r.targetId] = r.convMaxSeq;
+          }
+        }
+      } catch (e) {
+        _traceLog('sync', 'pullMissed bootstrap refreshConversations failed: $e');
+      }
+    }
+    var prefsDirty = false;
+    for (final m in List<PairedMachine>.from(machines)) {
+      if (m.nodeUid.isEmpty) continue;
+      int afterSeq = m.lastCustomSeq;
+      if (afterSeq <= 0) {
+        final maxSeq = convMaxByTarget[m.nodeUid] ?? 0;
+        if (maxSeq <= 0) continue;
+        afterSeq = maxSeq > 30 ? maxSeq - 30 : 0;
+        m.lastCustomSeq = maxSeq;
+        prefsDirty = true;
+      }
+      final reqId = sdk.pullCustomMessages(
+        peerUid: m.nodeUid,
+        conversationId: m.conversationId,
+        lastConvSeq: afterSeq,
+        limit: 50,
+      );
+      _traceLog(
+        'sync',
+        'pull missed custom to=${m.nodeUid} afterSeq=$afterSeq reqId=$reqId',
+      );
+    }
+    if (prefsDirty) {
+      unawaited(_saveMachinesToPrefs());
     }
   }
 

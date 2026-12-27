@@ -403,7 +403,7 @@ std::string SerializeSessionsBounded(const std::vector<SessionSummary>& sessions
 }  // namespace
 
 std::string BuildSessionsJson(const std::vector<ProjectSummary>& projects) {
-  constexpr size_t kMaxSessionsJsonBytes = 48 * 1024;
+  constexpr size_t kMaxSessionsJsonBytes = 28 * 1024;
   auto raw_sessions = ListToolSessions("all", 200);
   auto sessions = RoundRobinByTool(std::move(raw_sessions), projects, true);
   return SerializeSessionsBounded(sessions, projects, kMaxSessionsJsonBytes);
@@ -412,7 +412,7 @@ std::string BuildSessionsJson(const std::vector<ProjectSummary>& projects) {
 std::string BuildProjectSessionsJson(const std::vector<ProjectSummary>& projects,
                                      const std::string& project_path,
                                      const std::string& tool_filter) {
-  constexpr size_t kMaxSessionsJsonBytes = 48 * 1024;
+  constexpr size_t kMaxSessionsJsonBytes = 28 * 1024;
   std::string filter = tool_filter.empty() ? "all" : tool_filter;
   auto raw_sessions = ListToolSessionsForProject(filter, project_path, 60);
   auto sessions = RoundRobinByTool(std::move(raw_sessions), projects, false);

@@ -96,6 +96,7 @@ class ConversationRow {
   final int conversationType;
   final int updatedAtMs;
   final int source; // 0 = local, 1 = synced from server
+  final int convMaxSeq;
 
   ConversationRow({
     required this.conversationId,
@@ -103,6 +104,7 @@ class ConversationRow {
     required this.conversationType,
     required this.updatedAtMs,
     required this.source,
+    this.convMaxSeq = 0,
   });
 }
 
@@ -415,6 +417,19 @@ class MediaSendResult {
 abstract interface class SystemNetworkAwareRelay {
   void setSystemNetworkAvailable(bool available);
   void appendRelayLog(String line);
+}
+
+/// Optional capability implemented by real native SDK transports to pull missed
+/// persisted `CUSTOM` messages after a cursor (`im_sdk_message_pull_messages`)
+/// and replay them into `customMessages`.
+abstract interface class OfflineCustomPullRelay {
+  int pullCustomMessages({
+    required String peerUid,
+    String conversationId = '',
+    required int lastConvSeq,
+    int limit = 50,
+    int timeoutMs = 10000,
+  });
 }
 
 abstract interface class ImRelaySdk {

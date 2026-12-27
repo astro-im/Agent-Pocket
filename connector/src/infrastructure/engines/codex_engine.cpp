@@ -497,8 +497,17 @@ ActionResult CodexEngine::CreateSession(const std::string& cwd,
   if (r.exit_code == 0 && !res.session_id.empty()) {
     SyncCodexProjectForThread(cmd_bin, HomeDir() + "/.codex", effective_cwd, res.session_id,
                               project_id);
+    if (msg.empty()) {
+      auto hist = ReadSession(res.session_id, 20);
+      for (auto it = hist.rbegin(); it != hist.rend(); ++it) {
+        if (it->role == "assistant" && !Trim(it->text).empty()) {
+          msg = it->text;
+          break;
+        }
+      }
+    }
     res.ok = true;
-    res.reply_text = msg.empty() ? r.stdout_text : msg;
+    res.reply_text = msg.empty() ? "Codex 已完成执行（可在会话中刷新查看详情）" : msg;
     return res;
   }
   res.error_code = r.timed_out ? "EXEC_TIMEOUT" : "EXEC_FAILED";
@@ -524,7 +533,8 @@ ActionResult RunCodexExecResume(const std::string& cmd_bin, const std::string& c
   const auto& r = CodexModelResolver::RunWithFallback(codex_dir, options.model, run_resume).exec;
   if (r.exit_code == 0) {
     std::string msg = CodexModelResolver::ExtractExecReply(r.stdout_text);
-    return {true, "codex", sid, "cli_native", msg.empty() ? Trim(r.stdout_text) : msg, "", "", ""};
+    return {true, "codex", sid, "cli_native",
+            msg.empty() ? "Codex 已完成执行（可在会话中刷新查看详情）" : msg, "", "", ""};
   }
   if (hit_conflict && CodexModelResolver::IsThreadStoreConflict(r.stdout_text, r.stderr_text)) {
     *hit_conflict = true;

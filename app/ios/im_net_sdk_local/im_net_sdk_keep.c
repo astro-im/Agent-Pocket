@@ -389,6 +389,130 @@ void agent_pocket_free_custom_event(ap_custom_event_t* heap_ev) {
   free(heap_ev);
 }
 
+typedef struct ap_conv_pull_spec_t {
+  int32_t conv_type;
+  const char* target_id;
+  const char* conversation_id;
+  int64_t last_conv_seq;
+} ap_conv_pull_spec_t;
+
+typedef struct ap_chat_message_event_t {
+  uint32_t struct_size;
+  const char* message_id;
+  const char* conversation_id;
+  const char* client_nonce;
+  const char* sender_user_id;
+  const char* target_id;
+  int direction;
+  const char* message_type;
+  const uint8_t* content;
+  uint32_t content_len;
+  int64_t server_seq;
+  int64_t created_at_ms;
+  int status;
+  int unread;
+  int64_t last_read_seq;
+} ap_chat_message_event_t;
+
+typedef struct ap_conv_pull_state_t {
+  uint32_t struct_size;
+  int32_t conv_type;
+  const char* target_id;
+  const char* conversation_id;
+  int64_t max_conv_seq;
+  int has_more;
+} ap_conv_pull_state_t;
+
+static void ap_pull_custom_cb(uint64_t req_id,
+                              int code,
+                              const char* message,
+                              const ap_chat_message_event_t* messages,
+                              uint32_t message_count,
+                              const ap_conv_pull_state_t* states,
+                              uint32_t state_count,
+                              void* user_data) {
+  (void)req_id;
+  uint32_t ev_gen = (uint32_t)(uintptr_t)user_data;
+  if (messages) {
+    for (uint32_t i = 0; i < message_count; ++i) {
+      const ap_chat_message_event_t* m = &messages[i];
+      int transferred = 0;
+      if (code == 0 && m->content && m->content_len > 0) {
+        char* custom_data = NULL;
+        char* ext = NULL;
+        if (im_sdk_message_decode_custom(m->content, m->content_len, &custom_data, &ext) == 0) {
+          pthread_mutex_lock(&g_ap_mu);
+          if (g_callbacks_enabled && ev_gen == g_client_gen && g_dart_custom_cb) {
+            ap_custom_event_t* heap_ev = (ap_custom_event_t*)calloc(1, sizeof(ap_custom_event_t));
+            if (heap_ev) {
+              heap_ev->struct_size = (uint32_t)sizeof(ap_custom_event_t);
+              heap_ev->message_id = m->message_id;
+              heap_ev->conversation_id = m->conversation_id;
+              heap_ev->client_nonce = m->client_nonce;
+              heap_ev->sender_user_id = m->sender_user_id;
+              heap_ev->target_id = m->target_id;
+              heap_ev->direction = m->direction;
+              heap_ev->conversation_type = 1;
+              heap_ev->custom_data = custom_data;
+              heap_ev->ext = ext;
+              heap_ev->server_seq = m->server_seq;
+              heap_ev->created_at_ms = m->created_at_ms;
+              heap_ev->is_persistent = 1;
+              g_dart_custom_cb(heap_ev, NULL);
+              transferred = 1;
+            }
+          }
+          pthread_mutex_unlock(&g_ap_mu);
+          if (!transferred) {
+            if (custom_data) im_sdk_client_free_callback_buffer(custom_data);
+            if (ext) im_sdk_client_free_callback_buffer(ext);
+          }
+        }
+      }
+      if (!transferred) {
+        if (m->message_id) im_sdk_client_free_callback_buffer(m->message_id);
+        if (m->conversation_id) im_sdk_client_free_callback_buffer(m->conversation_id);
+        if (m->client_nonce) im_sdk_client_free_callback_buffer(m->client_nonce);
+        if (m->sender_user_id) im_sdk_client_free_callback_buffer(m->sender_user_id);
+        if (m->target_id) im_sdk_client_free_callback_buffer(m->target_id);
+      }
+      if (m->message_type) im_sdk_client_free_callback_buffer(m->message_type);
+      if (m->content) im_sdk_client_free_callback_buffer(m->content);
+    }
+    im_sdk_client_free_callback_buffer(messages);
+  }
+  if (states) {
+    for (uint32_t i = 0; i < state_count; ++i) {
+      if (states[i].target_id) im_sdk_client_free_callback_buffer(states[i].target_id);
+      if (states[i].conversation_id) im_sdk_client_free_callback_buffer(states[i].conversation_id);
+    }
+    im_sdk_client_free_callback_buffer(states);
+  }
+  if (message) im_sdk_client_free_callback_buffer(message);
+}
+
+uint64_t agent_pocket_pull_custom_messages(void* client,
+                                           const char* peer_uid,
+                                           const char* conversation_id,
+                                           int64_t last_conv_seq,
+                                           int32_t limit,
+                                           int64_t timeout_ms) {
+  if (!client || !peer_uid || !peer_uid[0]) return 0;
+  pthread_mutex_lock(&g_ap_mu);
+  uint32_t gen = g_client_gen;
+  int alive = (g_callbacks_enabled && client == g_active_client);
+  pthread_mutex_unlock(&g_ap_mu);
+  if (!alive) return 0;
+  ap_conv_pull_spec_t spec;
+  spec.conv_type = 1;
+  spec.target_id = peer_uid;
+  spec.conversation_id = conversation_id ? conversation_id : "";
+  spec.last_conv_seq = last_conv_seq > 0 ? last_conv_seq : 0;
+  return im_sdk_message_pull_messages(
+      client, &spec, 1, limit > 0 ? limit : 50, timeout_ms > 0 ? timeout_ms : 10000,
+      (void*)&ap_pull_custom_cb, (void*)(uintptr_t)gen);
+}
+
 static void ap_conv_row_trampoline(const ap_conv_state_t* stack_row, void* user_data) {
   if (!stack_row) return;
   uintptr_t token = (uintptr_t)user_data;
@@ -742,6 +866,7 @@ __attribute__((used)) void* agent_pocket_keep_im_sdk_symbols(void) {
       (void*)&agent_pocket_ensure_conn_trampoline,
       (void*)&agent_pocket_listen_custom_messages,
       (void*)&agent_pocket_free_custom_event,
+      (void*)&agent_pocket_pull_custom_messages,
       (void*)&agent_pocket_refresh_conversations,
       (void*)&agent_pocket_free_conv_slot,
       (void*)&agent_pocket_free_conv_state,
