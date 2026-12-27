@@ -10,6 +10,7 @@
 #include "infrastructure/storage/json_sqlite_helpers.hpp"
 #include "infrastructure/storage/jsonl_mirror_store.hpp"
 #include "relay_client.hpp"
+#include "shell_util.hpp"
 
 #include <filesystem>
 #include <iostream>
@@ -21,8 +22,11 @@ namespace fs = std::filesystem;
 namespace agent_pocket {
 
 int RunConnectorSelfTest() {
-  std::string tmp_dir = "/tmp/agent-pocket-selftest";
   std::error_code ec;
+  fs::path base_tmp = fs::temp_directory_path(ec);
+  std::string tmp_dir =
+      (!ec && !base_tmp.empty()) ? (base_tmp / "agent-pocket-selftest").string()
+                                 : std::string("/tmp/agent-pocket-selftest");
   fs::remove_all(tmp_dir, ec);
 
   std::vector<OutgoingEnvelope> sent;
@@ -95,7 +99,7 @@ int RunConnectorSelfTest() {
     std::string mkdir_fail = BuildFsEntriesPayload("req_bad", file_path, true);
     fs::path expected_parent = fs::weakly_canonical(fs::path(tmp_dir), ec);
     if (mkdir_fail.find("\"ok\":false") == std::string::npos ||
-        mkdir_fail.find("\"path\":\"" + expected_parent.string() + "\"") == std::string::npos) {
+        mkdir_fail.find("\"path\":\"" + JsonEscape(expected_parent.string()) + "\"") == std::string::npos) {
       return fail("BuildFsEntriesPayload mkdir failure preserves parent & reports error");
     }
     if (!agy_projects::SameDirectoryPath("/tmp/ws/demo/", "/tmp/ws/demo")) {
