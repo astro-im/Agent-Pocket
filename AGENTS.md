@@ -17,6 +17,7 @@
 
 - **零新增自有业务后端**：IM 完全作为零业务语义的可靠消息中转层（`RelayTransport`），不耦合 IM 好友、备注、拉黑、群聊。
 - **双端统一 `im_net_sdk`**：手机/iPad（Flutter FFI）与电脑（C++ 原生链接）共用同一颗 C++ Core SDK，统一走 `CUSTOM` JSON 信封协议。
+- **账号命名与机器/用户区分规范**：Connector 首次自动创建的机器账号统一使用 `ap_node_<os>_<10位小写字母数字>`（`<os>` 为 `mac` / `win` / `lin`），`nickname` 统一为 `PC-<hostname>`；移动端人工注册（`registerWithAccount`）禁止使用保留前缀 `ap_node_` 与历史兼容前缀 `pc_`（不区分大小写）。已存在的 `pc_*` 历史机器凭据保持兼容，无需重新配对。
 - **安全与移除**：配对码本机生成与核对（错 3 次换新码）、Ed25519 公钥锁主（`owner_user_id` + 签名验签）、本地租约仲裁；**移除电脑 = 下发持久化 `CUSTOM(pair.revoke)` 令电脑立即停止任务、解绑并退出**。
 - **永久冻结的 v1 运维控制通道**：`connector.update`、`connector.updated`、`pair.revoke` 属于独立于业务同步协议（`node.*` / `session.*`）的永久冻结 v1 运维协议，禁止做破坏性字段修改；App 端必须始终保留可手动触发 `connector.update` 的常驻入口，且不得因未知/空版本号拒绝下发更新指令，确保任何历史版本升级后都不会丢失远程自更新能力。
 - **产品边界**：不做公开机器人平台、群 Bot、多 Bot 协作、远程桌面或交互式 PTY 终端；会话优先，单机零机器 UI；统一用语“会话 / 项目 / 任务 / 审批 / 电脑”，不用“机器人”“Bot”。

@@ -21,6 +21,7 @@ class _PairingSpySdk implements ImRelaySdk {
   final List<({String toUid, String message})> friendRequests = [];
   final List<String> removedContacts = [];
   final List<String> deletedConversations = [];
+  final List<String> createdUsers = [];
   List<ContactEntry> contacts = [];
   List<SentFriendRequestEntry> sentRequests = [];
   Map<String, bool> batchOnlineResult = {};
@@ -66,7 +67,9 @@ class _PairingSpySdk implements ImRelaySdk {
   @override
   Future<void> disconnect() async {}
   @override
-  Future<void> createUser(String account, String password, String nickname) async {}
+  Future<void> createUser(String account, String password, String nickname) async {
+    createdUsers.add(account);
+  }
   @override
   Future<AuthSessionResult> signInWithSession(String account, String password) async =>
       AuthSessionResult(
@@ -505,5 +508,17 @@ void main() {
 
     ctrl.cancelPairing();
     await tester.pump();
+  });
+
+  test('registerWithAccount rejects reserved machine account prefixes', () async {
+    for (final reserved in ['ap_node_mac_abc1234567', 'AP_NODE_win_123', 'pc_legacy01', 'PC_abc']) {
+      await ctrl.registerWithAccount(reserved, '123456');
+      expect(ctrl.authError, contains('ap_node_'));
+      expect(sdk.createdUsers, isEmpty);
+    }
+
+    await ctrl.registerWithAccount('alice_01', '123456');
+    expect(ctrl.authError, isEmpty);
+    expect(sdk.createdUsers, ['alice_01']);
   });
 }

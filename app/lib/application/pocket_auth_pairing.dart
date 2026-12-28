@@ -502,6 +502,9 @@ extension PocketAuthPairingExtension on PocketController {
         session = await _sdk.signInWithSession(account, password);
       } catch (_) {
         if (!createIfMissing) rethrow;
+        if (_isReservedMachineAccountPrefix(account)) {
+          throw StateError('账号不能以 ap_node_ 或 pc_ 开头（系统电脑节点保留前缀）');
+        }
         await _sdk.createUser(account, password, account);
         session = await _sdk.signInWithSession(account, password);
       }
@@ -526,6 +529,9 @@ extension PocketAuthPairingExtension on PocketController {
       session = await _sdk.signInWithSession(account, password);
     } catch (_) {
       if (!createIfMissing) rethrow;
+      if (_isReservedMachineAccountPrefix(account)) {
+        throw StateError('账号不能以 ap_node_ 或 pc_ 开头（系统电脑节点保留前缀）');
+      }
       await _sdk.createUser(account, password, account);
       session = await _sdk.signInWithSession(account, password);
     }
@@ -692,10 +698,20 @@ extension PocketAuthPairingExtension on PocketController {
     }
   }
 
+  static bool _isReservedMachineAccountPrefix(String account) {
+    final lower = account.trim().toLowerCase();
+    return lower.startsWith('ap_node_') || lower.startsWith('pc_');
+  }
+
   Future<void> registerWithAccount(String account, String password) async {
     final acc = account.trim();
     if (acc.length < 3 || password.length < 6) {
       authError = '账号至少 3 位，密码至少 6 位';
+      _emitChange();
+      return;
+    }
+    if (_isReservedMachineAccountPrefix(acc)) {
+      authError = '账号不能以 ap_node_ 或 pc_ 开头（系统电脑节点保留前缀）';
       _emitChange();
       return;
     }

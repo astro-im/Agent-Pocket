@@ -93,6 +93,16 @@ std::string RandomAlphaNum(size_t len) {
   return out;
 }
 
+std::string NodeOsTag() {
+#ifdef __APPLE__
+  return "mac";
+#elif defined(_WIN32)
+  return "win";
+#else
+  return "lin";
+#endif
+}
+
 std::string HostNickname() {
   std::string h = GetHostName();
   return h.empty() ? "PC-AgentPocket" : ("PC-" + h);
@@ -394,7 +404,7 @@ bool RelayClient::ConnectAndAuthenticate(const std::string& state_dir,
   }
   bool newly_generated = false;
   if (account_id.empty() || password.empty()) {
-    account_id = "pc_" + RandomAlphaNum(10);
+    account_id = "ap_node_" + NodeOsTag() + "_" + RandomAlphaNum(10);
     password = "Ap!" + RandomAlphaNum(16);
     newly_generated = true;
   }
