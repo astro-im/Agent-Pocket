@@ -71,7 +71,7 @@ PocketController _buildController(Directory tmpDir, {AppLocaleMode locale = AppL
   ctrl.accountName = 'Tester';
   ctrl.localeMode = locale;
   ctrl.machines.addAll([
-    PairedMachine(nodeUid: 'pc_mac', hostName: 'Dylan-MacBook', remark: '主力 Mac', online: true),
+    PairedMachine(nodeUid: 'pc_mac', hostName: 'Demo-MacBook', remark: '主力 Mac', online: true),
     PairedMachine(nodeUid: 'pc_win', hostName: 'Win-Studio', online: true),
   ]);
   ctrl.pairedNodeUid = 'pc_mac';
@@ -87,10 +87,10 @@ PocketController _buildController(Directory tmpDir, {AppLocaleMode locale = AppL
     PocketSession(
       localId: 's_need',
       machineUid: 'pc_mac',
-      machineName: 'Dylan-MacBook',
+      machineName: 'Demo-MacBook',
       toolId: 'antigravity',
       projectName: 'Agent-Pocket',
-      cwd: '/Users/dylan/workspace/Agent-Pocket',
+      cwd: '/Users/demo/workspace/Agent-Pocket',
       title: '重构路由与审批流',
       lastPreview: '请确认是否继续执行发布脚本',
       needsAttention: true,
@@ -98,10 +98,10 @@ PocketController _buildController(Directory tmpDir, {AppLocaleMode locale = AppL
     PocketSession(
       localId: 's_run',
       machineUid: 'pc_mac',
-      machineName: 'Dylan-MacBook',
+      machineName: 'Demo-MacBook',
       toolId: 'codex',
       projectName: 'RelayCore',
-      cwd: '/Users/dylan/workspace/relay-core',
+      cwd: '/Users/demo/workspace/relay-core',
       title: 'Fix WebSocket Reconnect',
       lastPreview: 'running integration benchmark',
       running: true,

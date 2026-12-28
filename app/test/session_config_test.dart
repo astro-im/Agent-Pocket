@@ -77,7 +77,7 @@ void main() {
 
       final sess = await ctrl.createSession(
         toolId: 'cursor',
-        cwd: '/Users/dylan/workspace/Agent-Pocket',
+        cwd: '/Users/demo/workspace/Agent-Pocket',
         prompt: 'Analyze repo',
         model: 'gpt-5.3-codex',
         permissionMode: 'plan',
@@ -114,7 +114,7 @@ void main() {
         runtimeSessionId: '',
         machineUid: 'pc_1',
         toolId: 'codex',
-        cwd: '/Users/dylan/workspace/NewApp',
+        cwd: '/Users/demo/workspace/NewApp',
         title: 'Init app',
         model: 'gpt-5.4',
         permissionMode: 'plan',
@@ -139,7 +139,7 @@ void main() {
         runtimeSessionId: 'rt_99',
         machineUid: 'pc_1',
         toolId: 'cursor',
-        cwd: '/Users/dylan/workspace/NewApp',
+        cwd: '/Users/demo/workspace/NewApp',
         title: 'Follow up',
         model: 'claude-3.7-sonnet',
         permissionMode: 'auto',

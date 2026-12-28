@@ -92,7 +92,7 @@ void main() {
           localId: 's1',
           toolId: 'antigravity',
           projectName: 'Agent-Pocket',
-          cwd: '/Users/dylan/workspace/Agent-Pocket/',
+          cwd: '/Users/demo/workspace/Agent-Pocket/',
           title: 'Fix drawer',
           running: true,
         ),
@@ -100,14 +100,14 @@ void main() {
           localId: 's2',
           toolId: 'codex',
           projectName: '',
-          cwd: '/Users/dylan/workspace/Agent-Pocket',
+          cwd: '/Users/demo/workspace/Agent-Pocket',
           title: 'Add unit tests',
         ),
         PocketSession(
           localId: 's3',
           toolId: 'cursor',
           projectName: 'OtherRepo',
-          cwd: '/Users/dylan/workspace/OtherRepo',
+          cwd: '/Users/demo/workspace/OtherRepo',
           title: 'Need approval',
           needsAttention: true,
         ),
@@ -129,7 +129,7 @@ void main() {
       expect(groups[0].sessionCount, 1);
 
       expect(groups[1].name, 'Agent-Pocket');
-      expect(groups[1].key, '/Users/dylan/workspace/Agent-Pocket');
+      expect(groups[1].key, '/Users/demo/workspace/Agent-Pocket');
       expect(groups[1].sessionCount, 2);
       expect(groups[1].runningCount, 1);
 
@@ -138,8 +138,8 @@ void main() {
       expect(groups[2].sessionCount, 1);
 
       // Filter by Agent-Pocket returns both antigravity and codex sessions.
-      ctrl.setProjectFilter('/Users/dylan/workspace/Agent-Pocket');
-      expect(ctrl.activeProjectFilterKey, '/Users/dylan/workspace/Agent-Pocket');
+      ctrl.setProjectFilter('/Users/demo/workspace/Agent-Pocket');
+      expect(ctrl.activeProjectFilterKey, '/Users/demo/workspace/Agent-Pocket');
       expect(ctrl.sessionsForSelectedContext.map((s) => s.localId).toList(), ['s1', 's2']);
 
       // Fallback to 'all' if selected project no longer exists.
@@ -150,7 +150,7 @@ void main() {
 
     test('shortPath abbreviates home directories', () {
       expect(
-        ProjectFilterGroup.shortPath('/Users/dylan/workspace/Agent-Pocket/'),
+        ProjectFilterGroup.shortPath('/Users/demo/workspace/Agent-Pocket/'),
         '~/workspace/Agent-Pocket',
       );
       expect(
@@ -174,7 +174,7 @@ void main() {
           machineName: 'Work MacBook',
           toolId: 'antigravity',
           projectName: 'Agent-Pocket',
-          cwd: '/Users/dylan/workspace/Agent-Pocket',
+          cwd: '/Users/demo/workspace/Agent-Pocket',
           title: 'Work session',
         ),
         PocketSession(
@@ -183,7 +183,7 @@ void main() {
           machineName: 'Home Mac Studio',
           toolId: 'codex',
           projectName: 'Agent-Pocket',
-          cwd: '/Users/dylan/workspace/Agent-Pocket',
+          cwd: '/Users/demo/workspace/Agent-Pocket',
           title: 'Home session',
         ),
         PocketSession(
@@ -192,7 +192,7 @@ void main() {
           machineName: 'Home Mac Studio',
           toolId: 'cursor',
           projectName: 'Agent-Pocket',
-          cwd: '/Users/dylan/workspace/Agent-Pocket/',
+          cwd: '/Users/demo/workspace/Agent-Pocket/',
           title: 'Home session 2',
         ),
       ]);
@@ -275,7 +275,7 @@ void main() {
         machineName: 'Work MacBook',
         toolId: 'codex',
         projectName: 'Agent-Pocket',
-        cwd: '/Users/dylan/workspace/Agent-Pocket',
+        cwd: '/Users/demo/workspace/Agent-Pocket',
         title: 'Work session',
       );
       final homeSess = PocketSession(
@@ -285,7 +285,7 @@ void main() {
         machineName: 'Home Mac Studio',
         toolId: 'codex',
         projectName: 'Agent-Pocket',
-        cwd: '/Users/dylan/workspace/Agent-Pocket',
+        cwd: '/Users/demo/workspace/Agent-Pocket',
         title: 'Home session',
       );
       ctrl.sessions.addAll([workSess, homeSess]);
@@ -433,7 +433,7 @@ void main() {
               'runtime_session_id': 'agy_astro_1',
               'title': '社群压力测试评估',
               'project_name': 'Astro',
-              'project_path': '/Users/dylan/workspace/Astro',
+              'project_path': '/Users/demo/workspace/Astro',
               'updated_at': '2026-12-24T04:58:33Z',
               'status': 'RUN_STATE_IDLE',
             },
@@ -442,7 +442,7 @@ void main() {
               'runtime_session_id': 'agy_ap_1',
               'title': '需求bug记录',
               'project_name': 'Agent-Pocket',
-              'project_path': '/Users/dylan/workspace/Agent-Pocket',
+              'project_path': '/Users/demo/workspace/Agent-Pocket',
               'updated_at': '2026-12-24T14:59:23Z',
               'status': 'RUN_STATE_IDLE',
             },
@@ -452,28 +452,28 @@ void main() {
       await Future<void>.delayed(Duration.zero);
 
       sdk.sent.clear();
-      ctrl.setProjectFilter('node_mac::/Users/dylan/workspace/Astro');
+      ctrl.setProjectFilter('node_mac::/Users/demo/workspace/Astro');
       await Future<void>.delayed(Duration.zero);
 
-      // Should have sent on-demand sessions.list for /Users/dylan/workspace/Astro.
+      // Should have sent on-demand sessions.list for /Users/demo/workspace/Astro.
       final listReq = sdk.sent.where((e) => e.envelope['kind'] == 'sessions.list').toList();
       expect(listReq.length, 1);
       expect(listReq.first.toUid, 'node_mac');
-      expect(listReq.first.envelope['project_path'], '/Users/dylan/workspace/Astro');
+      expect(listReq.first.envelope['project_path'], '/Users/demo/workspace/Astro');
 
       // Connector replies with full Astro sessions (including older ones not in node.sync).
       sdk.emitIncoming('node_mac', {
         'v': 1,
         'kind': 'sessions.list.ack',
         'payload': {
-          'project_path': '/Users/dylan/workspace/Astro',
+          'project_path': '/Users/demo/workspace/Astro',
           'sessions': [
             {
               'tool_id': 'antigravity',
               'runtime_session_id': 'agy_astro_1',
               'title': '社群压力测试评估',
               'project_name': 'Astro',
-              'project_path': '/Users/dylan/workspace/Astro',
+              'project_path': '/Users/demo/workspace/Astro',
               'updated_at': '2026-12-24T04:58:33Z',
               'status': 'RUN_STATE_IDLE',
             },
@@ -482,7 +482,7 @@ void main() {
               'runtime_session_id': 'agy_astro_2',
               'title': '单一社群产品',
               'project_name': 'Astro',
-              'project_path': '/Users/dylan/workspace/Astro',
+              'project_path': '/Users/demo/workspace/Astro',
               'updated_at': '2026-12-21T16:43:06Z',
               'status': 'RUN_STATE_IDLE',
             },
@@ -491,7 +491,7 @@ void main() {
               'runtime_session_id': 'agy_astro_3',
               'title': 'Git Pull Code',
               'project_name': 'Astro',
-              'project_path': '/Users/dylan/workspace/Astro',
+              'project_path': '/Users/demo/workspace/Astro',
               'updated_at': '2026-12-20T09:48:36Z',
               'status': 'RUN_STATE_IDLE',
             },
@@ -521,7 +521,7 @@ void main() {
               'runtime_session_id': 'agy_astro_1',
               'title': '社群压力测试评估',
               'project_name': 'Astro',
-              'project_path': '/Users/dylan/workspace/Astro',
+              'project_path': '/Users/demo/workspace/Astro',
               'updated_at': '2026-12-24T04:58:33Z',
               'status': 'RUN_STATE_IDLE',
             },
@@ -530,7 +530,7 @@ void main() {
               'runtime_session_id': 'agy_ap_1',
               'title': '需求bug记录',
               'project_name': 'Agent-Pocket',
-              'project_path': '/Users/dylan/workspace/Agent-Pocket',
+              'project_path': '/Users/demo/workspace/Agent-Pocket',
               'updated_at': '2026-12-24T14:59:23Z',
               'status': 'RUN_STATE_IDLE',
             },
@@ -550,14 +550,14 @@ void main() {
         'v': 1,
         'kind': 'sessions.list.ack',
         'payload': {
-          'project_path': '/Users/dylan/workspace/Astro',
+          'project_path': '/Users/demo/workspace/Astro',
           'sessions': [
             {
               'tool_id': 'antigravity',
               'runtime_session_id': 'agy_astro_1',
               'title': '社群压力测试评估',
               'project_name': 'Astro',
-              'project_path': '/Users/dylan/workspace/Astro',
+              'project_path': '/Users/demo/workspace/Astro',
               'updated_at': '2026-12-24T04:58:33Z',
               'status': 'RUN_STATE_IDLE',
             },
@@ -566,7 +566,7 @@ void main() {
               'runtime_session_id': 'agy_astro_2',
               'title': '单一社群产品',
               'project_name': 'Astro',
-              'project_path': '/Users/dylan/workspace/Astro',
+              'project_path': '/Users/demo/workspace/Astro',
               'updated_at': '2026-12-21T16:43:06Z',
               'status': 'RUN_STATE_IDLE',
             },
@@ -622,13 +622,13 @@ void main() {
               'tool_id': 'antigravity',
               'id': 'pid_active',
               'name': 'ActiveRepo',
-              'path': '/Users/dylan/workspace/ActiveRepo',
+              'path': '/Users/demo/workspace/ActiveRepo',
             },
             {
               'tool_id': 'codex',
               'id': 'pid_empty',
               'name': 'BrandNewRepo',
-              'path': '/Users/dylan/workspace/BrandNewRepo/',
+              'path': '/Users/demo/workspace/BrandNewRepo/',
             },
           ],
         },
@@ -644,7 +644,7 @@ void main() {
               'runtime_session_id': 'rs_active',
               'title': 'Active task',
               'project_name': 'ActiveRepo',
-              'project_path': '/Users/dylan/workspace/ActiveRepo',
+              'project_path': '/Users/demo/workspace/ActiveRepo',
               'updated_at': '2026-12-26T10:00:00Z',
               'status': 'RUN_STATE_IDLE',
             },
@@ -667,19 +667,19 @@ void main() {
       expect(groups[0].name, 'ActiveRepo');
       expect(groups[0].sessionCount, 1);
       expect(groups[1].name, 'BrandNewRepo');
-      expect(groups[1].key, 'node_mac::/Users/dylan/workspace/BrandNewRepo');
+      expect(groups[1].key, 'node_mac::/Users/demo/workspace/BrandNewRepo');
       expect(groups[1].sessionCount, 0);
       expect(groups[2].isUnassigned, isTrue);
 
       sdk.sent.clear();
-      ctrl.setProjectFilter('node_mac::/Users/dylan/workspace/BrandNewRepo');
+      ctrl.setProjectFilter('node_mac::/Users/demo/workspace/BrandNewRepo');
       await Future<void>.delayed(Duration.zero);
 
-      expect(ctrl.activeProjectFilterKey, 'node_mac::/Users/dylan/workspace/BrandNewRepo');
+      expect(ctrl.activeProjectFilterKey, 'node_mac::/Users/demo/workspace/BrandNewRepo');
       expect(ctrl.sessionsForSelectedContext, isEmpty);
       final reqs = sdk.sent.where((e) => e.envelope['kind'] == 'sessions.list').toList();
       expect(reqs.length, 1);
-      expect(reqs.first.envelope['project_path'], '/Users/dylan/workspace/BrandNewRepo');
+      expect(reqs.first.envelope['project_path'], '/Users/demo/workspace/BrandNewRepo');
     });
 
     test('listRemoteDir surfaces fs.mkdir failure error and keeps parent path', () async {

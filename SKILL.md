@@ -29,4 +29,4 @@ cmake --build build --target agent-pocket -j
 ./build/agent-pocket up
 ```
 
-启动后会自动体检本机 **Antigravity / GPT (Codex) / DSH / Cursor** 四款工具状态，并输出 `{短ID}-{6位一次性码}` 配对码。若某工具标黄 `⚠ 待补齐`，按输出的一行引导命令补齐登录或凭证后再次执行 `agent-pocket doctor` 即可热生效，不阻塞已就绪工具连接手机。
+启动后会自动体检本机 **Antigravity / GPT (Codex) / DSH / Cursor (Grok Build) / WorkBuddy / 千问 (QwenWorkCN)** 六款工具状态，并输出 `{短ID}-{6位一次性码}` 配对码。若某工具标黄 `⚠ 待补齐`，按输出的一行引导命令补齐登录或凭证后再次执行 `agent-pocket doctor` 即可热生效，不阻塞已就绪工具连接手机。

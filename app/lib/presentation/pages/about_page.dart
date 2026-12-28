@@ -32,7 +32,7 @@ class _AboutPageState extends State<_AboutPage> {
     final c = widget.ctrl;
     final p = _PocketPalette.of(c.isDarkMode);
     final l = c.l10n;
-    final verText = _version?.display ?? 'v0.3.18';
+    final verText = _version?.display ?? 'v0.3.21';
 
     return Scaffold(
       backgroundColor: p.bg,

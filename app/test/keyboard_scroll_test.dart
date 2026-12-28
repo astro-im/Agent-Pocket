@@ -72,21 +72,21 @@ PocketController _buildController(
   ctrl.machines.add(
     PairedMachine(
       nodeUid: 'pc_mac',
-      hostName: 'Dylan-MacBook',
+      hostName: 'Demo-MacBook',
       online: true,
       os: 'macos',
     ),
   );
   ctrl.pairedNodeUid = 'pc_mac';
-  ctrl.pairedHostName = 'Dylan-MacBook';
+  ctrl.pairedHostName = 'Demo-MacBook';
 
   final sess = PocketSession(
     localId: 'sess_kb_1',
     runtimeSessionId: 'rt_kb_1',
     machineUid: 'pc_mac',
-    machineName: 'Dylan-MacBook',
+    machineName: 'Demo-MacBook',
     toolId: 'codex',
-    cwd: '/Users/dylan/workspace/Agent-Pocket',
+    cwd: '/Users/demo/workspace/Agent-Pocket',
     title: 'Keyboard Scroll Test',
   );
   for (var i = 1; i <= messageCount; i++) {

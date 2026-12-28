@@ -2,7 +2,7 @@
 
 ## 状态与定位
 
-- **独立项目**（已从 Astro 拆出独立立项，根目录 `/Users/dylan/workspace/Agent-Pocket`）。
+- **独立项目**（已从 Astro 拆出独立立项，位于独立仓库 `Agent-Pocket/`）。
 - **Astro 仅作为第三方可靠消息中转基础能力**（复用 `im-server-core` 独立 `app_id` 租户 + 双端统一 `im_net_sdk` C++ Core SDK），本项目不隶属 `Astro/product-hub`。
 - 当前阶段：**Phase 0 开发启动**（电脑端 `connector/` C++ + `im_net_sdk` 最小闭环优先，移动端 `app/` Flutter + `im_net_sdk` FFI 随后接入）。
 

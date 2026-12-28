@@ -470,14 +470,14 @@ void main() {
     ctrl.machines.add(
       PairedMachine(
         nodeUid: 'WU2XSR4A',
-        hostName: 'Dylan-Mac',
+        hostName: 'Demo-Mac',
         conversationId: 'c_WU2XSR4A',
         online: true,
         unauthorized: true,
       ),
     );
     ctrl.pairedNodeUid = 'WU2XSR4A';
-    ctrl.pairedHostName = 'Dylan-Mac';
+    ctrl.pairedHostName = 'Demo-Mac';
     ctrl.lastSyncLabel = '无权访问（需重新配对）';
 
     await tester.pumpWidget(AgentPocketApp(controllerOverride: ctrl));

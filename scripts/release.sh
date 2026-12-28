@@ -24,7 +24,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 if ! command -v flutter >/dev/null 2>&1; then
-  for cand in "/Users/dylan/DevTools/flutter-recovery-build/bin" "/Users/dylan/DevTools/flutter/bin"; do
+  for cand in "$HOME/DevTools/flutter-recovery-build/bin" "$HOME/DevTools/flutter/bin"; do
     if [[ -x "${cand}/flutter" ]]; then
       export PATH="${cand}:$PATH"
       break

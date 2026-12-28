@@ -142,7 +142,7 @@ PocketController _buildSeededController(_TestRelaySdk sdk, Directory tmpDir) {
   ctrl.machines.addAll([
     PairedMachine(
       nodeUid: 'pc_mac',
-      hostName: 'Dylan-MacBook',
+      hostName: 'Demo-MacBook',
       remark: '主力 Mac',
       online: true,
       os: 'macos',
@@ -266,7 +266,7 @@ void main() {
         runtimeSessionId: 'rs_e',
         machineUid: 'pc_mac',
         toolId: 'codex',
-        cwd: '/Users/dylan/app',
+        cwd: '/Users/demo/app',
         title: 'Explicit Model Session',
         model: 'gpt-5.3-codex',
       );
@@ -275,7 +275,7 @@ void main() {
         runtimeSessionId: 'rs_d',
         machineUid: 'pc_mac',
         toolId: 'codex',
-        cwd: '/Users/dylan/app',
+        cwd: '/Users/demo/app',
         title: 'Default Model Session',
       );
       final unknownSess = PocketSession(
@@ -283,7 +283,7 @@ void main() {
         runtimeSessionId: 'rs_u',
         machineUid: 'pc_mac',
         toolId: 'dsh',
-        cwd: '/Users/dylan/app',
+        cwd: '/Users/demo/app',
         title: 'Unknown Model Session',
       );
       ctrl.sessions.addAll([explicitSess, defaultSess, unknownSess]);
