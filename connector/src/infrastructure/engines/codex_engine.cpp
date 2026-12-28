@@ -486,8 +486,9 @@ ActionResult CodexEngine::CreateSession(const std::string& cwd,
   std::string perm_flag = (options.permission_mode == "plan") ? " -s read-only" : "";
   std::string img_flags = CodexModelResolver::BuildImageFlags(options.image_paths);
   auto run_exec = [&](const std::string& mflag) {
-    std::string cmd = cmd_bin + " exec" + img_flags + " --skip-git-repo-check --json" + perm_flag +
-                      mflag + " " + ShellQuote(prompt);
+    std::string cmd = SystemProxyEnvPrefix() + cmd_bin + " exec" + img_flags +
+                      " --skip-git-repo-check --json" + perm_flag + mflag + " " +
+                      ShellQuote(prompt);
     return RunCommand(cmd, effective_cwd, 180000);
   };
   auto fb = CodexModelResolver::RunWithFallback(HomeDir() + "/.codex", options.model, run_exec);
@@ -525,9 +526,9 @@ ActionResult RunCodexExecResume(const std::string& cmd_bin, const std::string& c
   std::string perm_flag = (options.permission_mode == "plan") ? " -s read-only" : "";
   std::string img_flags = CodexModelResolver::BuildImageFlags(options.image_paths);
   auto run_resume = [&](const std::string& mflag) {
-    return RunCommand(cmd_bin + " exec" + perm_flag + " resume" + img_flags +
-                          " --skip-git-repo-check --json" + mflag + " " + ShellQuote(sid) + " " +
-                          ShellQuote(prompt),
+    return RunCommand(SystemProxyEnvPrefix() + cmd_bin + " exec" + perm_flag + " resume" +
+                          img_flags + " --skip-git-repo-check --json" + mflag + " " +
+                          ShellQuote(sid) + " " + ShellQuote(prompt),
                       cwd, 180000);
   };
   const auto& r = CodexModelResolver::RunWithFallback(codex_dir, options.model, run_resume).exec;

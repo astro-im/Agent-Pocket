@@ -149,8 +149,10 @@ inline bool IsSafeReadonlyAntigravityCommand(const std::string& cmd) {
 inline bool IsHighRiskAntigravityCommand(const std::string& cmd) {
   std::string lo = ToLowerAscii(cmd);
   for (const char* kw :
-       {"rm -rf", "rm -fr", "sudo ", "git push --force", "git reset --hard", "dd if=", "mkfs",
-        "chmod -r", "conversationservice/updateconversation",
+       {"rm -rf", "rm -fr", "sudo ", "git push", "git reset --hard", "dd if=", "mkfs",
+        "chmod -r", "rsync ", "scp ", "sftp ", "ssh ", "npm publish", "kubectl apply",
+        "kubectl delete", "docker push", "terraform apply", "terraform destroy", "systemctl ",
+        "launchctl ", "conversationservice/updateconversation",
         "conversationservice/deleteconversation", "languageserverservice/", "shutdown",
         "reboot", "drop table", "truncate table"}) {
     if (lo.find(kw) != std::string::npos) return true;

@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
 #include <sstream>
 #include <thread>
 
@@ -212,6 +213,85 @@ std::string ShellQuote(const std::string& s) {
   }
   out += "'";
   return out;
+#endif
+}
+
+std::string SystemProxyEnvPrefix() {
+#ifdef __APPLE__
+  if (!GetEnvString("HTTP_PROXY").empty() || !GetEnvString("http_proxy").empty() ||
+      !GetEnvString("HTTPS_PROXY").empty() || !GetEnvString("https_proxy").empty() ||
+      !GetEnvString("ALL_PROXY").empty() || !GetEnvString("all_proxy").empty()) {
+    return "";
+  }
+  static std::mutex mu;
+  static std::chrono::steady_clock::time_point last_check{};
+  static std::string cached;
+  std::lock_guard<std::mutex> lk(mu);
+  auto now = std::chrono::steady_clock::now();
+  if (last_check.time_since_epoch().count() > 0 &&
+      std::chrono::duration_cast<std::chrono::seconds>(now - last_check).count() < 30) {
+    return cached;
+  }
+  last_check = now;
+  cached.clear();
+  FILE* fp = ::popen("/usr/sbin/scutil --proxy 2>/dev/null", "r");
+  if (!fp) return cached;
+  std::string out;
+  char buf[512];
+  while (size_t n = std::fread(buf, 1, sizeof(buf), fp)) {
+    out.append(buf, n);
+  }
+  ::pclose(fp);
+
+  auto read_val = [&](const std::string& key) -> std::string {
+    std::istringstream iss(out);
+    std::string line;
+    while (std::getline(iss, line)) {
+      std::string t = Trim(line);
+      if (t.rfind(key + " ", 0) == 0 || t.rfind(key + ":", 0) == 0) {
+        size_t colon = t.find(':');
+        if (colon != std::string::npos) return Trim(t.substr(colon + 1));
+      }
+    }
+    return "";
+  };
+
+  std::string http_url;
+  if (read_val("HTTPEnable") == "1") {
+    std::string h = read_val("HTTPProxy"), p = read_val("HTTPPort");
+    if (!h.empty() && !p.empty()) http_url = "http://" + h + ":" + p;
+  }
+  std::string https_url;
+  if (read_val("HTTPSEnable") == "1") {
+    std::string h = read_val("HTTPSProxy"), p = read_val("HTTPSPort");
+    if (!h.empty() && !p.empty()) https_url = "http://" + h + ":" + p;
+  }
+  std::string socks_url;
+  if (read_val("SOCKSEnable") == "1") {
+    std::string h = read_val("SOCKSProxy"), p = read_val("SOCKSPort");
+    if (!h.empty() && !p.empty()) socks_url = "socks5://" + h + ":" + p;
+  }
+  if (http_url.empty() && !https_url.empty()) http_url = https_url;
+  if (https_url.empty() && !http_url.empty()) https_url = http_url;
+
+  std::ostringstream env;
+  if (!http_url.empty()) {
+    env << "http_proxy=" << ShellQuote(http_url) << " HTTP_PROXY=" << ShellQuote(http_url) << " ";
+  }
+  if (!https_url.empty()) {
+    env << "https_proxy=" << ShellQuote(https_url) << " HTTPS_PROXY=" << ShellQuote(https_url)
+        << " ";
+  }
+  if (!socks_url.empty()) {
+    env << "all_proxy=" << ShellQuote(socks_url) << " ALL_PROXY=" << ShellQuote(socks_url) << " ";
+  }
+  cached = env.str();
+  if (!cached.empty()) {
+    cached += "NO_PROXY='127.0.0.1,localhost,::1,*.local' no_proxy='127.0.0.1,localhost,::1,*.local' ";
+  }
+  return cached;
+#else
+  return "";
 #endif
 }
 

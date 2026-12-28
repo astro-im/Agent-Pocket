@@ -34,6 +34,11 @@ std::string Trim(const std::string& s);
 std::string JsonEscape(const std::string& s);
 std::string ShellQuote(const std::string& s);
 
+// Returns a shell env prefix (e.g. `http_proxy='...' HTTPS_PROXY='...' NO_PROXY='...' `)
+// populated from macOS `scutil --proxy` when running under launchd without proxy env vars.
+// Cached briefly; returns empty string on non-macOS or when proxy env vars are already set.
+std::string SystemProxyEnvPrefix();
+
 // Lightweight helper to extract a top-level or nested JSON string value for a key.
 std::string ExtractJsonStringField(const std::string& json, const std::string& key);
 

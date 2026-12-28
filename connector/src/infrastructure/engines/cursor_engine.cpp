@@ -165,7 +165,7 @@ std::vector<std::string> FetchCursorCliModels(const std::string& agent_bin) {
   static std::vector<std::string> cached_models;
   std::lock_guard<std::mutex> lk(models_mu);
   if (cached_models.empty()) {
-    auto mr = RunCommand(ShellQuote(agent_bin) + " --list-models", "", 5000);
+    auto mr = RunCommand(SystemProxyEnvPrefix() + ShellQuote(agent_bin) + " --list-models", "", 5000);
     std::istringstream iss(mr.stdout_text);
     std::string line;
     while (std::getline(iss, line) && cached_models.size() < 12) {
@@ -231,7 +231,7 @@ ActionResult RunGrokDaemonTurn(IGrokInteractionAdapter& interactions,
 std::string BuildCursorCliCommand(const std::string& agent_bin, const std::string& session_id,
                                   const std::string& effective_cwd, const std::string& prompt,
                                   const SessionOptions& options) {
-  std::string cmd = ShellQuote(agent_bin) + " -p --trust";
+  std::string cmd = SystemProxyEnvPrefix() + ShellQuote(agent_bin) + " -p --trust";
   cmd += (options.permission_mode == "plan") ? " --mode plan" : " --force";
   if (!options.model.empty() && options.model != "auto") {
     cmd += " --model " + ShellQuote(options.model);
@@ -758,7 +758,7 @@ ActionResult CursorEngine::CreateSession(const std::string& cwd,
     return MakeCursorError("", "summary_handoff", "AUTH_REQUIRED",
                            "Grok Build 尚未授权登录，请先在电脑完成授权后再发消息", CursorLoginHint());
   }
-  auto cr = RunCommand(ShellQuote(agent_bin) + " create-chat", effective_cwd, 8000, true);
+  auto cr = RunCommand(SystemProxyEnvPrefix() + ShellQuote(agent_bin) + " create-chat", effective_cwd, 8000, true);
   if (cr.exit_code != 0 && IsCursorAuthError(cr.stdout_text + cr.stderr_text)) {
     CheckCursorAuth(agent_bin, false);
     return MakeCursorError("", "summary_handoff", "AUTH_REQUIRED",

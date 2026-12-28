@@ -69,8 +69,15 @@ bool InstallAndStartSystemService(const std::string& self_exe,
         << "  </array>\n"
         << "  <key>EnvironmentVariables</key><dict>\n"
         << "    <key>PATH</key><string>" << env_path << "</string>\n"
-        << "    <key>HOME</key><string>" << HomeDir() << "</string>\n"
-        << "  </dict>\n"
+        << "    <key>HOME</key><string>" << HomeDir() << "</string>\n";
+    for (const char* k : {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy",
+                          "all_proxy", "NO_PROXY", "no_proxy"}) {
+      std::string v = GetEnvString(k);
+      if (!v.empty()) {
+        out << "    <key>" << k << "</key><string>" << v << "</string>\n";
+      }
+    }
+    out << "  </dict>\n"
         << "  <key>RunAtLoad</key><true/>\n"
         << "  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n"
         << "  <key>ThrottleInterval</key><integer>5</integer>\n"
