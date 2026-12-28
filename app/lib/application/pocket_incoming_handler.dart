@@ -144,6 +144,14 @@ extension PocketIncomingHandlerExtension on PocketController {
       return;
     }
 
+    if (kind == 'pair.revoked' && _isPairedMachineUid(ev.senderUserId)) {
+      final uninstalled = payload['uninstalled'] == true || data['uninstalled'] == true;
+      if (uninstalled) {
+        await handleRemoteMachineUninstalled(ev.senderUserId);
+      }
+      return;
+    }
+
     if (kind == 'node.meta' &&
         (_isPairedMachineUid(ev.senderUserId) || ev.senderUserId == _pendingPairUid)) {
       final completedPendingPair = ev.senderUserId == _pendingPairUid;

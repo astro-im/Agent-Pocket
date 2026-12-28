@@ -521,4 +521,66 @@ void main() {
     expect(ctrl.authError, isEmpty);
     expect(sdk.createdUsers, ['alice_01']);
   });
+
+  test('pair.revoked with uninstalled=true removes machine, sessions, contact, and switches to next',
+      () async {
+    ctrl.machines.addAll([
+      PairedMachine(
+        nodeUid: 'HOST_UNINST',
+        hostName: 'Mac-Old',
+        conversationId: 'c_HOST_UNINST',
+        online: true,
+      ),
+      PairedMachine(
+        nodeUid: 'HOST_KEEP',
+        hostName: 'Mac-Keep',
+        conversationId: 'c_HOST_KEEP',
+        online: true,
+      ),
+    ]);
+    ctrl.pairedNodeUid = 'HOST_UNINST';
+    ctrl.pairedHostName = 'Mac-Old';
+    sdk.emitCustom(_customEvent('HOST_UNINST', {
+      'v': 1,
+      'kind': 'node.sessions',
+      'payload': {
+        'sig': 's_uninst',
+        'sessions': [
+          {
+            'tool_id': 'antigravity',
+            'runtime_session_id': 's_old',
+            'project_path': '/tmp/old',
+            'title': 'Old Session',
+          },
+        ],
+      },
+    }, 9));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(ctrl.sessions.length, 1);
+
+    // uninstalled=false should NOT remove the machine automatically.
+    sdk.emitCustom(_customEvent('HOST_UNINST', {
+      'v': 1,
+      'kind': 'pair.revoked',
+      'id': 'rev_1',
+      'payload': {'stopped': true, 'uninstalled': false},
+    }, 10));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(ctrl.machines.any((m) => m.nodeUid == 'HOST_UNINST'), isTrue);
+
+    // uninstalled=true should remove machine, session, conversation, contact, and switch to HOST_KEEP.
+    sdk.emitCustom(_customEvent('HOST_UNINST', {
+      'v': 1,
+      'kind': 'pair.revoked',
+      'id': 'rev_2',
+      'payload': {'stopped': true, 'uninstalled': true},
+    }, 11));
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+
+    expect(ctrl.machines.map((m) => m.nodeUid).toList(), ['HOST_KEEP']);
+    expect(ctrl.pairedNodeUid, 'HOST_KEEP');
+    expect(ctrl.sessions, isEmpty);
+    expect(sdk.deletedConversations, contains('c_HOST_UNINST'));
+    expect(sdk.removedContacts, contains('HOST_UNINST'));
+  });
 }

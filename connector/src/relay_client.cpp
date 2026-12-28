@@ -502,6 +502,102 @@ bool RelayClient::ConnectAndAuthenticate(const std::string& state_dir,
   return true;
 }
 
+bool RelayClient::ConnectAndSignInExisting(const std::string& state_dir,
+                                           int64_t timeout_ms,
+                                           std::string* out_endpoint_uid,
+                                           std::string* err) {
+  if (!client_) {
+    if (err) *err = "RelayClient not initialized";
+    return false;
+  }
+  if (timeout_ms <= 0) timeout_ms = 5000;
+  std::string ep_file = state_dir + "/endpoint.json";
+  if (!PathExists(ep_file)) {
+    if (err) *err = "endpoint.json not found";
+    return false;
+  }
+  std::ifstream in(ep_file);
+  std::stringstream buf;
+  buf << in.rdbuf();
+  std::string j = buf.str();
+  std::string account_id = ExtractJsonStringField(j, "account_id");
+  std::string password = ExtractJsonStringField(j, "password");
+  if (account_id.empty() || password.empty()) {
+    if (err) *err = "endpoint.json missing credentials";
+    return false;
+  }
+
+  {
+    std::promise<OpOutcome> prom;
+    auto fut = prom.get_future();
+    uint64_t req_id = im_sdk_client_connect(client_, timeout_ms, &OnSyncOpCallback, &prom);
+    if (req_id == 0) {
+      if (err) *err = "im_sdk_client_connect returned 0";
+      return false;
+    }
+    if (fut.wait_for(std::chrono::milliseconds(timeout_ms + 2000)) != std::future_status::ready) {
+      if (err) *err = "im_sdk_client_connect timed out";
+      return false;
+    }
+    auto res = fut.get();
+    if (res.code != 0) {
+      if (err) *err = "connect failed (code=" + std::to_string(res.code) + "): " + res.message;
+      return false;
+    }
+  }
+
+  {
+    std::promise<SessionOutcome> prom;
+    auto fut = prom.get_future();
+    uint64_t id = im_sdk_user_sign_in(client_, account_id.c_str(), password.c_str(), timeout_ms,
+                                      &OnSyncSessionCallback, &prom);
+    if (id == 0) {
+      if (err) *err = "im_sdk_user_sign_in returned 0";
+      return false;
+    }
+    if (fut.wait_for(std::chrono::milliseconds(timeout_ms + 2000)) != std::future_status::ready) {
+      if (err) *err = "im_sdk_user_sign_in timed out";
+      return false;
+    }
+    auto sess = fut.get();
+    if (sess.code != 0 || sess.user_id.empty()) {
+      if (err) *err = "sign_in failed (code=" + std::to_string(sess.code) + "): " + sess.message;
+      return false;
+    }
+    if (out_endpoint_uid) *out_endpoint_uid = sess.user_id;
+  }
+  return true;
+}
+
+bool RelayClient::DeactivateAccount(const std::string& reason,
+                                    int64_t timeout_ms,
+                                    std::string* err) {
+  if (!client_) {
+    if (err) *err = "RelayClient not initialized";
+    return false;
+  }
+  if (timeout_ms <= 0) timeout_ms = 5000;
+  std::promise<OpOutcome> prom;
+  auto fut = prom.get_future();
+  const char* reason_cstr = reason.empty() ? nullptr : reason.c_str();
+  uint64_t id = im_sdk_user_deactivate_account(client_, reason_cstr, timeout_ms,
+                                               &OnSyncOpCallback, &prom);
+  if (id == 0) {
+    if (err) *err = "im_sdk_user_deactivate_account returned 0";
+    return false;
+  }
+  if (fut.wait_for(std::chrono::milliseconds(timeout_ms + 2000)) != std::future_status::ready) {
+    if (err) *err = "im_sdk_user_deactivate_account timed out";
+    return false;
+  }
+  auto res = fut.get();
+  if (res.code != 0) {
+    if (err) *err = "deactivate_account failed (code=" + std::to_string(res.code) + "): " + res.message;
+    return false;
+  }
+  return true;
+}
+
 bool RelayClient::SendCustom(const std::string& to_uid,
                              const std::string& envelope_json,
                              bool need_persist,
@@ -623,11 +719,22 @@ bool RelayClient::RejectFriendRequest(int64_t request_id,
   return true;
 }
 
-void RelayClient::RemoveContact(const std::string& target_uid) {
+void RelayClient::RemoveContact(const std::string& target_uid, bool wait_sync) {
   if (!client_ || target_uid.empty()) return;
-  im_sdk_client_request_to(
+  if (!wait_sync) {
+    im_sdk_client_request_to(
+        client_, "CONTACT", "remove", target_uid.c_str(),
+        nullptr, 0, 10000, &OnOperationCallback, nullptr);
+    return;
+  }
+  std::promise<OpOutcome> prom;
+  auto fut = prom.get_future();
+  uint64_t id = im_sdk_client_request_to(
       client_, "CONTACT", "remove", target_uid.c_str(),
-      nullptr, 0, 10000, &OnOperationCallback, nullptr);
+      nullptr, 0, 4000, &OnSyncOpCallback, &prom);
+  if (id != 0) {
+    fut.wait_for(std::chrono::seconds(6));
+  }
 }
 
 void RelayClient::Shutdown() {

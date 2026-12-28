@@ -367,4 +367,71 @@ extension PocketRemoteOpsExtension on PocketController {
       await syncNode();
     }
   }
+
+  /// Cleans up a computer locally after receiving a persistent `pair.revoked`
+  /// (`uninstalled: true`) event initiated from the desktop Connector.
+  Future<void> handleRemoteMachineUninstalled(String uid) async {
+    if (uid.isEmpty || !_isPairedMachineUid(uid)) return;
+    final targetMatch = machines.where((m) => m.nodeUid == uid);
+    final removedName = targetMatch.isNotEmpty
+        ? targetMatch.first.displayName
+        : (uid == pairedNodeUid ? (pairedHostName ?? uid) : uid);
+    final removedConvId =
+        targetMatch.isNotEmpty ? targetMatch.first.conversationId : '';
+    if (removedConvId.isNotEmpty) {
+      try {
+        await _sdk.deleteConversation(removedConvId);
+      } catch (_) {}
+    }
+    try {
+      await _sdk.removeContact(uid);
+    } catch (_) {}
+
+    final wasCurrent = pairedNodeUid == uid;
+    machines.removeWhere((m) => m.nodeUid == uid);
+    _toolsByMachine.remove(uid);
+    _projectsByMachine.remove(uid);
+    sessions.removeWhere((s) => s.machineUid == uid);
+    if (activeSession?.machineUid == uid) {
+      activeSession = null;
+    }
+    if (selectedMachineFilter == uid) {
+      selectedMachineFilter = 'all';
+      selectedProjectFilter = ProjectFilterGroup.allKey;
+    }
+
+    var switchedToNext = false;
+    if (machines.isEmpty) {
+      pairedNodeUid = null;
+      pairedHostName = null;
+      selectedMachineFilter = 'all';
+      selectedProjectFilter = ProjectFilterGroup.allKey;
+      tools = [];
+      projects = [];
+      sessions.clear();
+      activeSession = null;
+      lastSyncLabel = '等待同步';
+      clearPairFeedback();
+    } else if (wasCurrent) {
+      final next = machines.first;
+      pairedNodeUid = next.nodeUid;
+      pairedHostName = next.displayName;
+      tools = List<ToolBadge>.from(_toolsByMachine[next.nodeUid] ?? const []);
+      projects =
+          List<ProjectItem>.from(_projectsByMachine[next.nodeUid] ?? const []);
+      lastSyncLabel = next.unauthorized ? '无权访问（需重新配对）' : '等待同步';
+      switchedToNext = true;
+    }
+
+    await _saveMachinesToPrefs();
+    _scheduleSaveWorkspaceCache(immediate: true);
+    statusBanner = l10n.t(
+      '电脑「$removedName」已卸载，已自动从设备列表移除',
+      'Computer "$removedName" was uninstalled and removed automatically',
+    );
+    _emitChange();
+    if (switchedToNext) {
+      await syncNode();
+    }
+  }
 }

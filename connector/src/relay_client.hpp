@@ -76,6 +76,19 @@ class RelayClient {
                               std::string* out_endpoint_uid,
                               std::string* err);
 
+  // Connects to Astro IM and signs in using existing endpoint.json credentials only
+  // (never registers a new account). Intended for cleanup/uninstall flows.
+  bool ConnectAndSignInExisting(const std::string& state_dir,
+                                int64_t timeout_ms,
+                                std::string* out_endpoint_uid,
+                                std::string* err);
+
+  // Deactivates (unregisters) the currently logged-in machine account via
+  // im_sdk_user_deactivate_account.
+  bool DeactivateAccount(const std::string& reason,
+                         int64_t timeout_ms,
+                         std::string* err = nullptr);
+
   // Sends a CUSTOM=9 JSON envelope with explicit need_persist & need_push headers.
   bool SendCustom(const std::string& to_uid,
                   const std::string& envelope_json,
@@ -118,7 +131,7 @@ class RelayClient {
   bool RejectFriendRequest(int64_t request_id,
                            const std::string& reason,
                            std::string* err = nullptr);
-  void RemoveContact(const std::string& target_uid);
+  void RemoveContact(const std::string& target_uid, bool wait_sync = false);
 
   void SetReconnectHandler(ReconnectHandler on_reconnected) {
     on_reconnected_ = std::move(on_reconnected);

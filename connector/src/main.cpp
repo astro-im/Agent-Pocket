@@ -30,7 +30,7 @@ namespace fs = std::filesystem;
 using namespace agent_pocket;
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.23"
+#define AGENT_POCKET_VERSION "0.3.24"
 #endif
 #ifndef AGENT_POCKET_DEFAULT_APP_ID
 #define AGENT_POCKET_DEFAULT_APP_ID ""
@@ -158,6 +158,76 @@ std::vector<std::string> CollectRelayOverrideArgs(int argc, char** argv) {
   return out;
 }
 
+void TryRemoteCleanupBeforeUninstall(int argc, char** argv, const std::string& state_dir) {
+  if (!PathExists(state_dir + "/endpoint.json")) return;
+  auto dotenv = LoadDotEnv(state_dir + "/.env");
+  auto get_cfg = [&](const std::string& flag, const char* env_key, const char* builtin_default) {
+    std::string v = ArgValue(argc, argv, flag, GetEnvString(env_key));
+    if (v.empty()) {
+      auto it = dotenv.find(env_key);
+      if (it != dotenv.end()) v = it->second;
+    }
+    if (v.empty() && builtin_default) v = builtin_default;
+    return v;
+  };
+  std::string app_id = get_cfg("--app-id", "AGENT_POCKET_APP_ID", AGENT_POCKET_DEFAULT_APP_ID);
+  std::string secret = get_cfg("--secret", "AGENT_POCKET_CLIENT_SECRET", AGENT_POCKET_DEFAULT_CLIENT_SECRET);
+  std::string nav = get_cfg("--nav", "AGENT_POCKET_NAV_URL", AGENT_POCKET_DEFAULT_NAV_URL);
+  if (app_id.empty() || secret.empty() || nav.empty()) return;
+
+  RelayConfig cfg;
+  cfg.storage_dir = state_dir + "/sdk_data";
+  cfg.environment = "prod";
+  cfg.app_id = app_id;
+  cfg.client_secret = secret;
+  cfg.nav_type = (nav.rfind("http", 0) == 0) ? "http" : "tcp";
+  cfg.nav_host = nav;
+  cfg.nav_port = 0;
+
+  RelayClient relay;
+  std::string err;
+  if (!relay.Initialize(cfg, [](const IncomingCustomEvent&) {}, &err)) {
+    std::cerr << "  ⚠ 远端清理跳过（SDK 初始化失败）: " << err << "\n";
+    return;
+  }
+  std::string endpoint_uid;
+  if (!relay.ConnectAndSignInExisting(state_dir, 5000, &endpoint_uid, &err)) {
+    std::cerr << "  ⚠ 远端清理跳过（无法登录中转服务，离线或账号已失效）: " << err << "\n";
+    relay.Shutdown();
+    return;
+  }
+
+  std::string owner_uid;
+  std::string owner_path = state_dir + "/owner.json";
+  if (PathExists(owner_path)) {
+    std::ifstream in(owner_path);
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    owner_uid = ExtractJsonStringField(ss.str(), "owner_user_id");
+  }
+  if (!owner_uid.empty()) {
+    auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::system_clock::now().time_since_epoch())
+                      .count();
+    std::string env_json =
+        "{\"v\":1,\"kind\":\"pair.revoked\",\"id\":\"uninstall_" + std::to_string(now_ms) +
+        "\",\"payload\":{\"stopped\":true,\"uninstalled\":true}}";
+    std::string serr;
+    if (relay.SendCustom(owner_uid, env_json, /*need_persist=*/true, /*need_push=*/false, &serr)) {
+      std::cout << "  ✓ 已通知手机端移除本机（" << owner_uid << "）。\n";
+    }
+    relay.RemoveContact(owner_uid, /*wait_sync=*/true);
+  }
+
+  std::string derr;
+  if (relay.DeactivateAccount("connector_uninstall", 5000, &derr)) {
+    std::cout << "  ✓ 已向 Astro IM 注销本机账号（" << endpoint_uid << "）。\n";
+  } else if (!derr.empty()) {
+    std::cerr << "  ⚠ 本机账号注销未完成（不影响本地卸载）: " << derr << "\n";
+  }
+  relay.Shutdown();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -255,6 +325,7 @@ int main(int argc, char** argv) {
   if (cmd == "uninstall") {
     std::string state_dir = ArgValue(argc, argv, "--state-dir", HomeDir() + "/.agent-pocket");
     StopConnectorDaemon(state_dir, /*quiet=*/true, /*disable_autostart=*/true);
+    TryRemoteCleanupBeforeUninstall(argc, argv, state_dir);
     ScheduleSelfUninstall(state_dir);
     std::cout << "✓ 已移除开机自启与桥接插件，正在后台清理连接器程序与配置目录（" << state_dir << "）。\n";
     return 0;
@@ -506,7 +577,7 @@ int main(int argc, char** argv) {
           std::string ferr;
           return relay.RejectFriendRequest(req_id, reason, &ferr);
         },
-        [&](const std::string& target_uid) { relay.RemoveContact(target_uid); },
+        [&](const std::string& target_uid) { relay.RemoveContact(target_uid, /*wait_sync=*/true); },
     };
     ConnectorDispatcher dispatcher(
         state_dir,
@@ -517,6 +588,12 @@ int main(int argc, char** argv) {
         },
         [&](bool uninstall) {
           if (uninstall) {
+            std::string derr;
+            if (relay.DeactivateAccount("connector_uninstall", 5000, &derr)) {
+              std::cout << "  ✓ 已向 Astro IM 注销本机账号。\n";
+            } else if (!derr.empty()) {
+              std::cerr << "  ⚠ 本机账号注销未完成（不影响本地卸载）: " << derr << "\n";
+            }
             ScheduleSelfUninstall(state_dir);
             std::cout << "\n  ✓ 收到主人 pair.revoke (uninstall=true) 指令：已清空绑定、移除开机自启与插件，退出后将自动卸载连接器。\n";
           } else {
