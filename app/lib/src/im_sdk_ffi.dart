@@ -24,9 +24,18 @@ abstract class _ImSdkBase {
 
   String _takeStr(Pointer<Utf8> ptr) {
     if (ptr == nullptr) return '';
-    final s = ptr.toDartString();
-    _b.freeBuf(ptr.cast());
-    return s;
+    try {
+      final bytes = ptr.cast<Uint8>();
+      int len = 0;
+      while (bytes[len] != 0) {
+        len++;
+      }
+      return len == 0
+          ? ''
+          : utf8.decode(bytes.asTypedList(len), allowMalformed: true);
+    } finally {
+      _b.freeBuf(ptr.cast());
+    }
   }
 
   void _cancelNativeId(int id) {

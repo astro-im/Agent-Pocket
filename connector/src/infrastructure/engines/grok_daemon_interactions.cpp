@@ -1,5 +1,7 @@
 #include "infrastructure/engines/grok_daemon_interactions.hpp"
 
+#include "infrastructure/storage/jsonl_mirror_store.hpp"
+
 #include "infrastructure/os/engine_helpers.hpp"
 #include "infrastructure/storage/json_sqlite_helpers.hpp"
 #include "shell_util.hpp"
@@ -141,7 +143,7 @@ std::string SummarizeToolBlocks(const nlohmann::json& blocks) {
       std::string cmd = Trim(JsonString(inp, "command"));
       size_t nl = cmd.find('\n');
       if (nl != std::string::npos) cmd = cmd.substr(0, nl);
-      if (cmd.size() > 80) cmd = cmd.substr(0, 80);
+      if (cmd.size() > 80) cmd = JsonlMirrorStore::TruncateUtf8Safe(cmd, 80);
       if (!cmd.empty()) notes.push_back("`" + name + "` `" + cmd + "`");
     }
     if (notes.size() >= 4) break;
@@ -254,8 +256,8 @@ PendingInteraction GrokDaemonInteractionAdapter::DetectPendingApproval(
         reason = Trim(JsonString(wr, "reason"));
         std::string diff_str = Trim(JsonString(wr, "diffString"));
         std::string after = Trim(JsonString(wr, "after"));
-        detail = !diff_str.empty() ? diff_str.substr(0, 4000)
-                                   : (!after.empty() ? after.substr(0, 4000) : command);
+        detail = !diff_str.empty() ? JsonlMirrorStore::TruncateUtf8Safe(diff_str, 4000)
+                                   : (!after.empty() ? JsonlMirrorStore::TruncateUtf8Safe(after, 4000) : command);
       } else if (op.contains("delete") && op["delete"].is_object()) {
         action_type = "file_delete";
         action_title = "删除文件";
@@ -278,7 +280,8 @@ PendingInteraction GrokDaemonInteractionAdapter::DetectPendingApproval(
         action_title = tname.empty() ? "调用 MCP 工具" : ("调用 MCP · " + tname);
         command = sname.empty() ? tool_name : (tool_name.empty() ? sname : (sname + "." + tool_name));
         reason = Trim(JsonString(mc, "reason"));
-        detail = (mc.contains("args") ? mc["args"].dump() : "{}").substr(0, 2000);
+        detail = JsonlMirrorStore::TruncateUtf8Safe(
+            mc.contains("args") ? mc["args"].dump() : "{}", 2000);
         risk = JsonBool(mc, "destructiveHint") ? "high" : "medium";
         std::string allow_entry = JsonString(mc, "allowlistEntry");
         if (offered.empty() && !allow_entry.empty()) offered.push_back(allow_entry);

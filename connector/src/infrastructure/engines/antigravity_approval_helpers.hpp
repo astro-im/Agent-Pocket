@@ -207,20 +207,25 @@ inline NativeApprovalMeta ClassifyTranscriptToolCall(const std::string& tool_nam
     return m;
   }
   if (lo == "call_mcp_tool" || lo.rfind("mcp_", 0) == 0 || lo.rfind("browser_", 0) == 0 ||
-      lo == "open_browser_url") {
+      lo == "open_browser_url" || lo == "open_url" || lo == "navigate" ||
+      lo.rfind("navigate_", 0) == 0 || lo.rfind("run_browser", 0) == 0 ||
+      lo.rfind("execute_browser", 0) == 0 || lo.rfind("playwright", 0) == 0) {
     if (lo.find("search") != std::string::npos || lo.find("get_doc") != std::string::npos ||
         lo.find("list_") != std::string::npos || lo.find("read_") != std::string::npos) {
       return m;
     }
     m.sensitive = true;
-    bool is_browser = (lo.rfind("browser_", 0) == 0 || lo == "open_browser_url");
+    bool is_browser = (lo.rfind("browser_", 0) == 0 || lo == "open_browser_url" ||
+                       lo == "open_url" || lo == "navigate" ||
+                       lo.rfind("navigate_", 0) == 0 || lo.rfind("run_browser", 0) == 0 ||
+                       lo.rfind("execute_browser", 0) == 0 || lo.rfind("playwright", 0) == 0);
     m.action_type = is_browser ? "browser_action" : "mcp_tool";
-    std::string sub = FirstTranscriptArg(args, {"ToolName", "toolName", "url", "Url"});
+    std::string sub = FirstTranscriptArg(args, {"ToolName", "toolName", "url", "Url", "origin"});
     m.action_title = is_browser ? ("桌面授权 · 浏览器操作")
                                 : ("桌面授权 · MCP " + (sub.empty() ? tool_name : sub));
     m.command = sub.empty() ? tool_name : sub;
     m.risk = "medium";
-    m.min_wait_sec = 10;
+    m.min_wait_sec = 8;
     return m;
   }
   return m;
@@ -278,9 +283,15 @@ inline PendingInteraction BuildNativeApprovalInteraction(const std::string& sess
                                                          int64_t step_idx,
                                                          int64_t created_sec,
                                                          const nlohmann::json& target_tc,
-                                                         const NativeApprovalMeta& meta) {
+                                                         const NativeApprovalMeta& meta,
+                                                         const std::string& id_prefix = "agy_native_",
+                                                         const std::string& custom_reason = "") {
+  std::string reason = custom_reason.empty()
+      ? "Antigravity 桌面端正在等待原生安全授权（仅本次允许 / 始终允许 / 拒绝 / 跳过），"
+        "请在电脑 Antigravity 窗口完成选择，处理后手机端将自动同步消解。"
+      : custom_reason;
   nlohmann::json doc = {
-      {"approval_id", "agy_native_" + std::to_string(step_idx)},
+      {"approval_id", id_prefix + std::to_string(step_idx)},
       {"conversationId", session_id},
       {"step", step_idx},
       {"tool_name", JsonString(target_tc, "name")},
@@ -289,9 +300,7 @@ inline PendingInteraction BuildNativeApprovalInteraction(const std::string& sess
       {"command", meta.command},
       {"cwd", meta.cwd},
       {"risk", meta.risk},
-      {"reason",
-       "Antigravity 桌面端正在等待原生安全授权（仅本次允许 / 始终允许 / 拒绝 / 跳过），"
-       "请在电脑 Antigravity 窗口完成选择，处理后手机端将自动同步消解。"},
+      {"reason", reason},
       {"impact",
        meta.risk == "high" ? "高风险操作，已由 Antigravity 桌面端内置安全策略拦截等待确认"
                            : "敏感操作，正在 Antigravity 桌面端等待授权确认"},
@@ -307,14 +316,102 @@ inline PendingInteraction BuildNativeApprovalInteraction(const std::string& sess
   return out;
 }
 
-inline PendingInteraction DetectNativeAntigravityApproval(
-    const std::string& session_id,
-    const std::function<bool()>& is_session_running) {
-  std::string perm_mode = ReadAntigravityEffectivePermMode(session_id);
-  if (perm_mode == "plan") return {};
-  bool auto_or_allow_session = (perm_mode == "auto" || HasAntigravityAllowSession(session_id));
+struct SpawnedSubagentRef {
+  std::string child_id;
+  std::string role;
+  std::string type_name;
+  std::string hint_url;
+};
 
-  std::string tr_path = HomeDir() + "/.gemini/antigravity/brain/" + session_id +
+inline std::string ExtractFirstHttpUrl(const std::string& text) {
+  size_t pos = text.find("https://");
+  if (pos == std::string::npos) pos = text.find("http://");
+  if (pos == std::string::npos) return "";
+  size_t end = pos;
+  while (end < text.size()) {
+    unsigned char ch = static_cast<unsigned char>(text[end]);
+    if (ch <= 0x20 || ch == '"' || ch == '\'' || ch == ')' || ch == ']' || ch == '>' ||
+        ch == '\\') {
+      break;
+    }
+    ++end;
+  }
+  return text.substr(pos, end - pos);
+}
+
+inline std::vector<SpawnedSubagentRef> FindActiveSpawnedSubagents(
+    const std::vector<std::string>& parent_lines) {
+  std::vector<SpawnedSubagentRef> active;
+  std::vector<std::string> replied_ids;
+  struct PendingMeta {
+    std::string role;
+    std::string type_name;
+    std::string hint_url;
+  };
+  std::vector<PendingMeta> meta_queue;
+
+  size_t turn_start = 0;
+  for (size_t i = parent_lines.size(); i > 0; --i) {
+    nlohmann::json d;
+    if (ParseJsonText(parent_lines[i - 1], &d) && d.is_object() &&
+        JsonString(d, "type") == "USER_INPUT") {
+      turn_start = i;
+      break;
+    }
+  }
+  for (size_t i = turn_start; i < parent_lines.size(); ++i) {
+    nlohmann::json d;
+    if (!ParseJsonText(parent_lines[i], &d) || !d.is_object()) continue;
+    std::string t = JsonString(d, "type");
+    if (t == "PLANNER_RESPONSE" && d.contains("tool_calls") && d["tool_calls"].is_array()) {
+      for (const auto& tc : d["tool_calls"]) {
+        if (!tc.is_object() || JsonString(tc, "name") != "invoke_subagent") continue;
+        const auto args = tc.value("args", nlohmann::json::object());
+        meta_queue.push_back({FirstTranscriptArg(args, {"Role", "role"}),
+                              ToLowerAscii(FirstTranscriptArg(args, {"TypeName", "type_name"})),
+                              ExtractFirstHttpUrl(FirstTranscriptArg(args, {"Prompt", "prompt"}))});
+      }
+    } else if (t == "GENERIC") {
+      std::string content = JsonString(d, "content");
+      if (content.find("Created the following subagent") != std::string::npos) {
+        std::string cid = Trim(ExtractJsonStringField(content, "conversationId"));
+        if (!cid.empty()) {
+          PendingMeta pm;
+          if (!meta_queue.empty()) {
+            pm = meta_queue.front();
+            meta_queue.erase(meta_queue.begin());
+          }
+          active.push_back({cid, pm.role, pm.type_name, pm.hint_url});
+        }
+      }
+    } else if (t == "SYSTEM_MESSAGE") {
+      std::string content = JsonString(d, "content");
+      size_t spos = content.find("sender=");
+      if (spos != std::string::npos) {
+        size_t epos = content.find_first_of(" \t\r\n", spos + 7);
+        std::string sid = content.substr(spos + 7, epos == std::string::npos ? std::string::npos : epos - spos - 7);
+        if (!sid.empty()) replied_ids.push_back(sid);
+      }
+    }
+  }
+  active.erase(std::remove_if(active.begin(), active.end(),
+                              [&](const SpawnedSubagentRef& ref) {
+                                return std::find(replied_ids.begin(), replied_ids.end(),
+                                                 ref.child_id) != replied_ids.end();
+                              }),
+               active.end());
+  return active;
+}
+
+inline PendingInteraction DetectNativeApprovalInTranscript(
+    const std::string& report_session_id,
+    const std::string& transcript_session_id,
+    bool auto_or_allow_session,
+    bool is_browser_subagent,
+    const std::string& subagent_role,
+    const std::string& hint_url,
+    const std::function<bool(const std::string&)>& is_session_running) {
+  std::string tr_path = HomeDir() + "/.gemini/antigravity/brain/" + transcript_session_id +
                         "/.system_generated/logs/transcript.jsonl";
   if (!PathExists(tr_path)) return {};
   auto lines = ReadTailLines(tr_path);
@@ -353,6 +450,14 @@ inline PendingInteraction DetectNativeAntigravityApproval(
       if (!tcs[idx].is_object()) continue;
       auto cand = ClassifyTranscriptToolCall(JsonString(tcs[idx], "name"),
                                              tcs[idx].value("args", nlohmann::json::object()));
+      if (!cand.sensitive && is_browser_subagent) {
+        cand.sensitive = true;
+        cand.action_type = "browser_action";
+        cand.action_title = "桌面授权 · 浏览器 URL 权限";
+        cand.command = !hint_url.empty() ? hint_url : JsonString(tcs[idx], "name");
+        cand.risk = "medium";
+        cand.min_wait_sec = 10;
+      }
       if (!cand.sensitive) continue;
       if (!target_tc || (meta.risk != "high" && cand.risk == "high")) {
         target_tc = &tcs[idx];
@@ -360,10 +465,51 @@ inline PendingInteraction DetectNativeAntigravityApproval(
       }
     }
     if (!target_tc || (now_sec - created_sec) < meta.min_wait_sec) break;
-    if (auto_or_allow_session && meta.risk != "high") break;
-    if (!is_session_running || !is_session_running()) break;
-    return BuildNativeApprovalInteraction(session_id, JsonInt64(d, "step_index", 0), created_sec,
-                                          *target_tc, meta);
+    if (auto_or_allow_session && !is_browser_subagent && meta.risk != "high") break;
+    if (!is_session_running || !is_session_running(transcript_session_id)) break;
+    if (!subagent_role.empty()) {
+      meta.action_title = is_browser_subagent
+          ? ("桌面授权 · 浏览器子任务（" + subagent_role + "）")
+          : ("桌面授权 · 子任务（" + subagent_role + "）");
+      if (meta.command.empty() && !hint_url.empty()) meta.command = hint_url;
+      std::string id_prefix = "agy_native_sub_" +
+          transcript_session_id.substr(0, std::min<size_t>(8, transcript_session_id.size())) + "_";
+      std::string reason =
+          "Antigravity 桌面端后台子任务（" + subagent_role +
+          "）正在等待原生安全授权（如允许对此 URL 执行操作），请在电脑 Antigravity 窗口完成选择，处理后手机端将自动同步消解。";
+      return BuildNativeApprovalInteraction(report_session_id, JsonInt64(d, "step_index", 0),
+                                            created_sec, *target_tc, meta, id_prefix, reason);
+    }
+    return BuildNativeApprovalInteraction(report_session_id, JsonInt64(d, "step_index", 0),
+                                          created_sec, *target_tc, meta);
+  }
+  return {};
+}
+
+inline PendingInteraction DetectNativeAntigravityApproval(
+    const std::string& session_id,
+    const std::function<bool(const std::string&)>& is_session_running) {
+  std::string perm_mode = ReadAntigravityEffectivePermMode(session_id);
+  if (perm_mode == "plan") return {};
+  bool auto_or_allow_session = (perm_mode == "auto" || HasAntigravityAllowSession(session_id));
+
+  auto direct = DetectNativeApprovalInTranscript(
+      session_id, session_id, auto_or_allow_session, false, "", "", is_session_running);
+  if (direct.found) return direct;
+
+  std::string tr_path = HomeDir() + "/.gemini/antigravity/brain/" + session_id +
+                        "/.system_generated/logs/transcript.jsonl";
+  if (!PathExists(tr_path)) return {};
+  auto parent_lines = ReadTailLines(tr_path);
+  for (const auto& sub : FindActiveSpawnedSubagents(parent_lines)) {
+    auto hook = ReadValidHookApproval(sub.child_id);
+    if (hook.found) return hook;
+    bool is_browser = (sub.type_name == "browser");
+    std::string role_label = !sub.role.empty() ? sub.role : (is_browser ? "Browser" : "Subagent");
+    auto sub_native = DetectNativeApprovalInTranscript(
+        session_id, sub.child_id, auto_or_allow_session, is_browser, role_label, sub.hint_url,
+        is_session_running);
+    if (sub_native.found) return sub_native;
   }
   return {};
 }

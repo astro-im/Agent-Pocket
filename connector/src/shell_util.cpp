@@ -117,23 +117,61 @@ std::string Trim(const std::string& s) {
 
 std::string JsonEscape(const std::string& s) {
   std::ostringstream out;
-  for (unsigned char c : s) {
-    switch (c) {
-      case '\"': out << "\\\""; break;
-      case '\\': out << "\\\\"; break;
-      case '\b': out << "\\b"; break;
-      case '\f': out << "\\f"; break;
-      case '\n': out << "\\n"; break;
-      case '\r': out << "\\r"; break;
-      case '\t': out << "\\t"; break;
-      default:
-        if (c < 0x20) {
-          char buf[8];
-          std::snprintf(buf, sizeof(buf), "\\u%04x", c);
-          out << buf;
-        } else {
-          out << static_cast<char>(c);
-        }
+  const size_t n = s.size();
+  for (size_t i = 0; i < n; ) {
+    unsigned char c = static_cast<unsigned char>(s[i]);
+    if (c < 0x80) {
+      switch (c) {
+        case '\"': out << "\\\""; break;
+        case '\\': out << "\\\\"; break;
+        case '\b': out << "\\b"; break;
+        case '\f': out << "\\f"; break;
+        case '\n': out << "\\n"; break;
+        case '\r': out << "\\r"; break;
+        case '\t': out << "\\t"; break;
+        default:
+          if (c < 0x20) {
+            char buf[8];
+            std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+            out << buf;
+          } else {
+            out << static_cast<char>(c);
+          }
+      }
+      ++i;
+      continue;
+    }
+    // Validate UTF-8 multi-byte sequence so Protobuf/Dart UTF-8 decoders never reject our JSON.
+    size_t seq_len = 0;
+    uint32_t cp = 0;
+    if ((c & 0xE0) == 0xC0 && i + 1 < n) {
+      unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+      if ((c1 & 0xC0) == 0x80) {
+        cp = ((c & 0x1F) << 6) | (c1 & 0x3F);
+        if (cp >= 0x80) seq_len = 2;
+      }
+    } else if ((c & 0xF0) == 0xE0 && i + 2 < n) {
+      unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+      unsigned char c2 = static_cast<unsigned char>(s[i + 2]);
+      if ((c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80) {
+        cp = ((c & 0x0F) << 12) | ((c1 & 0x3F) << 6) | (c2 & 0x3F);
+        if (cp >= 0x800 && !(cp >= 0xD800 && cp <= 0xDFFF)) seq_len = 3;
+      }
+    } else if ((c & 0xF8) == 0xF0 && i + 3 < n) {
+      unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+      unsigned char c2 = static_cast<unsigned char>(s[i + 2]);
+      unsigned char c3 = static_cast<unsigned char>(s[i + 3]);
+      if ((c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80 && (c3 & 0xC0) == 0x80) {
+        cp = ((c & 0x07) << 18) | ((c1 & 0x3F) << 12) | ((c2 & 0x3F) << 6) | (c3 & 0x3F);
+        if (cp >= 0x10000 && cp <= 0x10FFFF) seq_len = 4;
+      }
+    }
+    if (seq_len > 0) {
+      out.write(s.data() + i, static_cast<std::streamsize>(seq_len));
+      i += seq_len;
+    } else {
+      out << "\xEF\xBF\xBD";
+      ++i;
     }
   }
   return out.str();

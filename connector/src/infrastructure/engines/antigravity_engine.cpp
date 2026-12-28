@@ -932,7 +932,7 @@ PendingInteraction AntigravityEngine::DetectPendingApproval(const std::string& s
   auto hook = agy_approval::ReadValidHookApproval(session_id);
   if (hook.found) return hook;
   return agy_approval::DetectNativeAntigravityApproval(
-      session_id, [this, &session_id]() { return IsSessionRunning(session_id); });
+      session_id, [this](const std::string& sid) { return IsSessionRunning(sid); });
 }
 
 ActionResult AntigravityEngine::SubmitApprovalDecision(const std::string& session_id,

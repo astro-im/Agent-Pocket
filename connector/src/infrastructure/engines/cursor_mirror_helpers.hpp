@@ -142,7 +142,7 @@ inline void ScanCursorCliTranscripts(const std::string& tool_id,
         if (std::getline(in, first_line)) {
           std::string q = ExtractTagInner(ExtractJsonStringField(first_line, "text"), "user_query");
           q = SanitizeInlineText(q);
-          if (!q.empty()) title = q.size() > 60 ? q.substr(0, 60) : q;
+          if (!q.empty()) title = JsonlMirrorStore::TruncateUtf8Safe(q, 60);
         }
       }
       std::string cwd = (it != by_sid->end() && !it->second.summary.project_path.empty())
