@@ -4,7 +4,7 @@
 >
 > 离开电脑，也能随时查看任务进度、阅读 Markdown / Git Diff / 源码、批准高危命令、切模型发指令、发图片/语音续聊——免公网 IP、免端口映射、免笨重的远程桌面。
 
-[官网与下载 (codepixel.top)](https://codepixel.top/#agent-pocket) · [Android 安装包直下](https://codepixel.top/releases/yudou-android-arm64.apk) · [iOS / iPadOS TestFlight 申请](https://codepixel.top/#agent-pocket) · [系统架构设计](docs/08-系统架构设计.md)
+[官网与下载 (codepixel.top)](https://codepixel.top/#agent-pocket) · [Android 安装包直下](https://codepixel.top/releases/yudou-android-arm64.apk) · [系统架构设计](docs/08-系统架构设计.md)
 
 ---
 
@@ -43,8 +43,8 @@
 
 ### 第一步：安装手机 / iPad 端
 
-- **Android**：[直接下载 APK 安装包（arm64）](https://codepixel.top/releases/yudou-android-arm64.apk)（支持应用内 OTA 增量检查更新）
-- **iOS / iPadOS**：前往 [codepixel.top](https://codepixel.top/#agent-pocket) 申请 TestFlight 早鸟测试（因 Apple TestFlight 限制需填写 Apple ID 邮箱接收邀请）
+- **Android（已开放直下）**：[直接下载 APK 安装包（arm64）](https://codepixel.top/releases/yudou-android-arm64.apk)（支持应用内 OTA 增量检查更新）
+- **iOS / iPadOS（准备中）**：客户端已完成开发，TestFlight / App Store 正在准备上架中，可前往 [codepixel.top](https://codepixel.top/#agent-pocket) 登记候补通知
 
 ### 第二步：在电脑端一键安装 Connector（国内 OSS 极速源 + GitHub 双源容灾）
 

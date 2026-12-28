@@ -26,4 +26,4 @@ flutter test
 flutter run --dart-define-from-file=env.json
 ```
 
-> 说明：完整真机构建需要配合 `im_net_sdk` 原生库（iOS `im_net_sdk.xcframework` / Android `jniLibs`）。普通体验用户可直接前往 [codepixel.top](https://codepixel.top/#agent-pocket) 获取预编译 Android APK 或申请 iOS TestFlight。
+> 说明：完整真机构建需要配合 `im_net_sdk` 原生库（iOS `im_net_sdk.xcframework` / Android `jniLibs`）。普通体验用户可直接前往 [codepixel.top](https://codepixel.top/#agent-pocket) 下载预编译 Android APK（iOS / iPadOS 正在准备上架中）。
