@@ -212,6 +212,100 @@ INSTALLED=0
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agent-pocket-install.XXXXXX")"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
+smoke_check_binary() {
+  local bin_path="$1"
+  local err_out=""
+  if err_out="$("${bin_path}" --version 2>&1)"; then
+    return 0
+  fi
+  # Backward-compatible fallback for older binaries without --version (still loads libim_net_sdk)
+  if "${bin_path}" --help >/dev/null 2>&1; then
+    return 0
+  fi
+  echo "✗ 新版二进制启动预检失败（已阻止覆盖，原有版本不受影响）:" >&2
+  if [[ -n "${err_out}" ]]; then
+    echo "${err_out}" >&2
+  fi
+  return 1
+}
+
+install_staged_binaries() {
+  local bin_src="$1"
+  shift
+  local stage_dir="${TMP_DIR}/stage"
+  local backup_dir="${TMP_DIR}/backup"
+  rm -rf "${stage_dir}" "${backup_dir}"
+  mkdir -p "${stage_dir}" "${backup_dir}"
+
+  cp "${bin_src}" "${stage_dir}/agent-pocket"
+  chmod 755 "${stage_dir}/agent-pocket"
+
+  local staged_libs=()
+  local lib_src
+  for lib_src in "$@"; do
+    if [[ -f "${lib_src}" ]]; then
+      local lib_name
+      lib_name="$(basename "${lib_src}")"
+      cp "${lib_src}" "${stage_dir}/${lib_name}"
+      staged_libs+=("${lib_name}")
+    fi
+  done
+
+  if [[ "${OS_NAME}" == "macos" ]]; then
+    xattr -dr com.apple.quarantine "${stage_dir}" 2>/dev/null || true
+  fi
+
+  # 1. Pre-install smoke test in staging dir (catches missing dylib / dyld / arch errors before touching ~/.local/bin)
+  smoke_check_binary "${stage_dir}/agent-pocket"
+
+  # 2. Backup existing installation for automatic rollback on post-install failure
+  local had_prev_bin=0
+  if [[ -f "${BIN_DST}" ]]; then
+    cp "${BIN_DST}" "${backup_dir}/agent-pocket"
+    had_prev_bin=1
+  fi
+  local prev_libs=()
+  local existing_lib
+  for existing_lib in "${INSTALL_DIR}"/libim_net_sdk.dylib "${INSTALL_DIR}"/libim_net_sdk.so; do
+    if [[ -f "${existing_lib}" ]]; then
+      cp "${existing_lib}" "${backup_dir}/$(basename "${existing_lib}")"
+      prev_libs+=("$(basename "${existing_lib}")")
+    fi
+  done
+
+  # 3. Atomic replacement (same-dir temp file + mv avoids corrupting running executable mmap)
+  local lib_name
+  for lib_name in "${staged_libs[@]}"; do
+    local lib_tmp="${INSTALL_DIR}/.${lib_name}.new.$$"
+    cp "${stage_dir}/${lib_name}" "${lib_tmp}"
+    mv -f "${lib_tmp}" "${INSTALL_DIR}/${lib_name}"
+  done
+  local bin_tmp="${INSTALL_DIR}/.agent-pocket.new.$$"
+  cp "${stage_dir}/agent-pocket" "${bin_tmp}"
+  chmod 755 "${bin_tmp}"
+  mv -f "${bin_tmp}" "${BIN_DST}"
+
+  if [[ "${OS_NAME}" == "macos" ]]; then
+    xattr -dr com.apple.quarantine "${BIN_DST}" "${INSTALL_DIR}/libim_net_sdk.dylib" 2>/dev/null || true
+  fi
+
+  # 4. Post-install verification with automatic rollback
+  if ! smoke_check_binary "${BIN_DST}"; then
+    echo "⚠ 安装后校验失败，正在自动回滚至上一版本..." >&2
+    for lib_name in "${prev_libs[@]}"; do
+      cp "${backup_dir}/${lib_name}" "${INSTALL_DIR}/.${lib_name}.bak.$$"
+      mv -f "${INSTALL_DIR}/.${lib_name}.bak.$$" "${INSTALL_DIR}/${lib_name}"
+    done
+    if [[ "${had_prev_bin}" -eq 1 ]]; then
+      cp "${backup_dir}/agent-pocket" "${INSTALL_DIR}/.agent-pocket.bak.$$"
+      chmod 755 "${INSTALL_DIR}/.agent-pocket.bak.$$"
+      mv -f "${INSTALL_DIR}/.agent-pocket.bak.$$" "${BIN_DST}"
+      echo "✓ 已回滚至上一版本 ${BIN_DST}" >&2
+    fi
+    exit 1
+  fi
+}
+
 # 1. 若在本地源码仓库且已有编译产物（或指定 --from-source），优先使用本地构建
 if [[ -n "${CONNECTOR_DIR}" && ( "${FROM_SOURCE}" -eq 1 || -x "${CONNECTOR_DIR}/build/agent-pocket" ) ]]; then
   BIN_SRC="${CONNECTOR_DIR}/build/agent-pocket"
@@ -224,19 +318,17 @@ if [[ -n "${CONNECTOR_DIR}" && ( "${FROM_SOURCE}" -eq 1 || -x "${CONNECTOR_DIR}/
     cmake "${CMAKE_GEN[@]}" -S "${CONNECTOR_DIR}" -B "${CONNECTOR_DIR}/build" -DCMAKE_BUILD_TYPE=Release
     cmake --build "${CONNECTOR_DIR}/build" --target agent-pocket -j
   fi
-  rm -f "${BIN_DST}"
-  cp "${BIN_SRC}" "${BIN_DST}"
-  chmod 755 "${BIN_DST}"
+  LOCAL_LIBS=()
   for libfile in "${CONNECTOR_DIR}/build/libim_net_sdk.dylib" \
                  "${CONNECTOR_DIR}/build/lib/release/libim_net_sdk.dylib" \
                  "${CONNECTOR_DIR}/build/libim_net_sdk.so" \
                  "${CONNECTOR_DIR}/build/lib/release/libim_net_sdk.so"; do
     if [[ -f "${libfile}" ]]; then
-      rm -f "${INSTALL_DIR}/$(basename "${libfile}")"
-      cp "${libfile}" "${INSTALL_DIR}/"
+      LOCAL_LIBS+=("${libfile}")
       break
     fi
   done
+  install_staged_binaries "${BIN_SRC}" "${LOCAL_LIBS[@]}"
   echo "✓ 已安装本地构建的 agent-pocket 到 ${BIN_DST}"
   install_plugins "${CONNECTOR_DIR}/plugins"
   INSTALLED=1
@@ -264,20 +356,15 @@ if [[ "${INSTALLED}" -eq 0 ]]; then
       exit 1
     fi
     PKG_DIR="$(dirname "${EXTRACTED_BIN}")"
-    rm -f "${BIN_DST}"
-    cp "${EXTRACTED_BIN}" "${BIN_DST}"
-    chmod 755 "${BIN_DST}"
+    PKG_LIBS=()
     for ext in dylib so; do
       for libfile in "${PKG_DIR}"/*.${ext}; do
         if [[ -f "${libfile}" ]]; then
-          rm -f "${INSTALL_DIR}/$(basename "${libfile}")"
-          cp "${libfile}" "${INSTALL_DIR}/"
+          PKG_LIBS+=("${libfile}")
         fi
       done
     done
-    if [[ "${OS_NAME}" == "macos" ]]; then
-      xattr -dr com.apple.quarantine "${BIN_DST}" "${INSTALL_DIR}/libim_net_sdk.dylib" 2>/dev/null || true
-    fi
+    install_staged_binaries "${EXTRACTED_BIN}" "${PKG_LIBS[@]}"
     echo "✓ 已安装 agent-pocket 到 ${BIN_DST}"
     if [[ -d "${PKG_DIR}/plugins" ]]; then
       install_plugins "${PKG_DIR}/plugins"
@@ -295,12 +382,11 @@ if [[ "${INSTALLED}" -eq 0 ]]; then
       fi
       cmake "${CMAKE_GEN[@]}" -S "${CONNECTOR_DIR}" -B "${CONNECTOR_DIR}/build" -DCMAKE_BUILD_TYPE=Release
       cmake --build "${CONNECTOR_DIR}/build" --target agent-pocket -j
-      rm -f "${BIN_DST}"
-      cp "${CONNECTOR_DIR}/build/agent-pocket" "${BIN_DST}"
-      chmod 755 "${BIN_DST}"
+      LOCAL_LIBS=()
       for libfile in "${CONNECTOR_DIR}/build/libim_net_sdk.dylib" "${CONNECTOR_DIR}/build/lib/release/libim_net_sdk.dylib"; do
-        [[ -f "${libfile}" ]] && rm -f "${INSTALL_DIR}/$(basename "${libfile}")" && cp "${libfile}" "${INSTALL_DIR}/" && break
+        [[ -f "${libfile}" ]] && LOCAL_LIBS+=("${libfile}") && break
       done
+      install_staged_binaries "${CONNECTOR_DIR}/build/agent-pocket" "${LOCAL_LIBS[@]}"
       install_plugins "${CONNECTOR_DIR}/plugins"
       INSTALLED=1
     else

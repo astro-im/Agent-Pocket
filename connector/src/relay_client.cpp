@@ -721,17 +721,30 @@ bool RelayClient::RejectFriendRequest(int64_t request_id,
 
 void RelayClient::RemoveContact(const std::string& target_uid, bool wait_sync) {
   if (!client_ || target_uid.empty()) return;
+  // Server ContactWorkerActor#handleRemoveContact parses ContactProtos.Contact
+  // from message.content() (field 1 = string contact_user_id).
+  std::vector<uint8_t> body;
+  body.reserve(2 + target_uid.size());
+  body.push_back(0x0a);  // (1 << 3) | 2 (length-delimited)
+  size_t len = target_uid.size();
+  while (len >= 0x80) {
+    body.push_back(static_cast<uint8_t>((len & 0x7f) | 0x80));
+    len >>= 7;
+  }
+  body.push_back(static_cast<uint8_t>(len & 0x7f));
+  body.insert(body.end(), target_uid.begin(), target_uid.end());
+
   if (!wait_sync) {
     im_sdk_client_request_to(
         client_, "CONTACT", "remove", target_uid.c_str(),
-        nullptr, 0, 10000, &OnOperationCallback, nullptr);
+        body.data(), body.size(), 10000, &OnOperationCallback, nullptr);
     return;
   }
   std::promise<OpOutcome> prom;
   auto fut = prom.get_future();
   uint64_t id = im_sdk_client_request_to(
       client_, "CONTACT", "remove", target_uid.c_str(),
-      nullptr, 0, 4000, &OnSyncOpCallback, &prom);
+      body.data(), body.size(), 4000, &OnSyncOpCallback, &prom);
   if (id != 0) {
     fut.wait_for(std::chrono::seconds(6));
   }

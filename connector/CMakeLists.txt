@@ -1,4 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
+if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET AND "$ENV{MACOSX_DEPLOYMENT_TARGET}" STREQUAL "")
+  set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS deployment version")
+endif()
 project(agent_pocket_connector LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -142,7 +145,7 @@ execute_process(
 if(_ap_git_tag)
   string(REGEX REPLACE "^v" "" AGENT_POCKET_VERSION "${_ap_git_tag}")
 else()
-  set(AGENT_POCKET_VERSION "0.3.26")
+  set(AGENT_POCKET_VERSION "0.3.27")
 endif()
 get_filename_component(AGENT_POCKET_REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 
@@ -202,8 +205,9 @@ target_compile_definitions(agent-pocket PRIVATE
 if(APPLE)
   target_compile_options(agent-pocket PRIVATE -Wall -Wextra -Wno-unused-parameter)
   set_target_properties(agent-pocket PROPERTIES
-    BUILD_RPATH "@executable_path;@executable_path/../lib;@executable_path/lib/release"
+    BUILD_WITH_INSTALL_RPATH TRUE
     INSTALL_RPATH "@executable_path;@executable_path/../lib"
+    INSTALL_RPATH_USE_LINK_PATH FALSE
   )
 elseif(MSVC)
   target_compile_options(agent-pocket PRIVATE /utf-8 /W3)

@@ -31,9 +31,14 @@ mixin _ImSdkPresenceOps on _ImSdkBase {
 
   Future<void> removeContact(String targetUserId) async {
     if (_client == nullptr || targetUserId.isEmpty) return;
+    final body = _encodeContactRemove(targetUserId);
     final modPtr = 'CONTACT'.toNativeUtf8();
     final methodPtr = 'remove'.toNativeUtf8();
     final targetPtr = targetUserId.toNativeUtf8();
+    final bodyPtr = body.isEmpty ? nullptr : calloc<Uint8>(body.length);
+    if (body.isNotEmpty) {
+      bodyPtr.asTypedList(body.length).setAll(0, body);
+    }
     try {
       await _runGuardedOp(
         opName: 'removeContact',
@@ -46,8 +51,8 @@ mixin _ImSdkPresenceOps on _ImSdkBase {
           modPtr,
           methodPtr,
           targetPtr,
-          nullptr,
-          0,
+          bodyPtr,
+          body.length,
           8000,
           tramp,
           slot,
@@ -57,6 +62,7 @@ mixin _ImSdkPresenceOps on _ImSdkBase {
       calloc.free(modPtr);
       calloc.free(methodPtr);
       calloc.free(targetPtr);
+      if (bodyPtr != nullptr) calloc.free(bodyPtr);
     }
   }
 
@@ -380,6 +386,12 @@ void _appendPbStringField(List<int> out, int fieldNumber, String value) {
   out.addAll(_encodeVarint((fieldNumber << 3) | 2));
   out.addAll(_encodeVarint(bytes.length));
   out.addAll(bytes);
+}
+
+List<int> _encodeContactRemove(String targetUserId) {
+  final out = <int>[];
+  _appendPbStringField(out, 1, targetUserId);
+  return out;
 }
 
 List<int> _encodeContactRemark(String targetUserId, String remark) {

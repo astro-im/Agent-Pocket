@@ -30,7 +30,7 @@ namespace fs = std::filesystem;
 using namespace agent_pocket;
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.25"
+#define AGENT_POCKET_VERSION "0.3.27"
 #endif
 #ifndef AGENT_POCKET_DEFAULT_APP_ID
 #define AGENT_POCKET_DEFAULT_APP_ID ""
@@ -242,6 +242,12 @@ int main(int argc, char** argv) {
   std::string cmd = argv[1];
   if (cmd == "-h" || cmd == "--help" || cmd == "help") {
     PrintUsage();
+    return 0;
+  }
+  if (cmd == "-v" || cmd == "--version" || cmd == "version") {
+    std::cout << "agent-pocket " << AGENT_POCKET_VERSION
+              << " (" << AGENT_POCKET_GIT_SHA
+              << ", im_net_sdk " << RelayClient::SdkVersion() << ")\n";
     return 0;
   }
 

@@ -200,12 +200,21 @@ function Setup-CursorCli {
     }
 }
 
-# 停止旧进程，避免覆盖 exe / dll 时触发文件占用
-Get-Process -Name "agent-pocket" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 300
-
+# 延后到新版下载并通过冒烟预检后再停止旧进程，避免下载失败或坏包导致旧版本离线
 $TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("agent-pocket-install-" + [System.Guid]::NewGuid().ToString("N").Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $TempDir | Out-Null
+
+function Test-AgentPocketBinary {
+    param([string]$ExePath)
+    try {
+        & $ExePath --version *> $null
+        if ($LASTEXITCODE -eq 0) { return $true }
+        & $ExePath --help *> $null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    }
+}
 
 try {
     $ZipPath = Join-Path $TempDir $AssetName
@@ -238,7 +247,17 @@ try {
         if (-not $ExeFile) {
             throw "预编译压缩包中未找到 agent-pocket.exe"
         }
+        if (-not (Test-AgentPocketBinary -ExePath $ExeFile.FullName)) {
+            throw "新版 agent-pocket.exe 启动预检失败（可能缺少运行库 DLL），已中止覆盖以保护现有版本"
+        }
         $PkgRoot = $ExeFile.DirectoryName
+        # 备份现有文件以便覆盖后校验失败时自动回滚
+        $BackupDir = Join-Path $TempDir "backup"
+        New-Item -ItemType Directory -Force -Path $BackupDir | Out-Null
+        if (Test-Path $BinDst) { Copy-Item -Path $BinDst -Destination $BackupDir -Force }
+        Get-ChildItem -Path $InstallDir -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item -Path $_.FullName -Destination $BackupDir -Force
+        }
         # 若已有运行中的 agent-pocket 进程，先停止以释放 exe/dll 文件锁
         Get-Process -Name "agent-pocket" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         Start-Sleep -Milliseconds 300
@@ -247,6 +266,13 @@ try {
         # 若伴随 im_net_sdk.dll / 依赖 dll，一并复制到同目录
         Get-ChildItem -Path $PkgRoot -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
             Copy-Item -Path $_.FullName -Destination (Join-Path $InstallDir $_.Name) -Force
+        }
+        if (-not (Test-AgentPocketBinary -ExePath $BinDst)) {
+            Write-Host "⚠ 安装后校验失败，正在自动回滚至上一版本..." -ForegroundColor Yellow
+            Get-ChildItem -Path $BackupDir -File -ErrorAction SilentlyContinue | ForEach-Object {
+                Copy-Item -Path $_.FullName -Destination (Join-Path $InstallDir $_.Name) -Force
+            }
+            throw "安装后校验失败，已回滚至上一版本"
         }
         Write-Host "✓ 已安装 agent-pocket.exe 到 $BinDst" -ForegroundColor Green
 

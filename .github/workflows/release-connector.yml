@@ -104,6 +104,8 @@ jobs:
             fi
           done
           cp -R connector/plugins "${STAGE}/plugins"
+          "${STAGE}/agent-pocket" --version
+          "${STAGE}/agent-pocket" selftest
           mkdir -p dist
           tar -czf dist/agent-pocket-linux-x64.tar.gz -C "${STAGE}" .
 
@@ -239,13 +241,87 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Build Tools
-        run: brew install ninja openssl@3 protobuf
+        run: brew install ninja openssl@3
+
+      - name: Cache Static Protobuf 29.6 + Abseil (macOS arm64, minos 12.0)
+        id: cache-protobuf
+        uses: actions/cache@v4
+        with:
+          path: ~/agent-pocket-static-protobuf-29.6
+          key: static-protobuf-29.6-absl-20240116.0-macos-arm64-deploy12.0-v1
+
+      - name: Build Static Protobuf 29.6 + Abseil (when cache miss)
+        env:
+          PREBUILT_URL: ${{ secrets.IM_NET_SDK_MACOS_ARM64_URL }}
+        run: |
+          set -euo pipefail
+          PROTOBUF_ROOT="${HOME}/agent-pocket-static-protobuf-29.6"
+          echo "PROTOBUF_ROOT=${PROTOBUF_ROOT}" >> "${GITHUB_ENV}"
+          if [ -n "${PREBUILT_URL}" ]; then
+            echo "Using prebuilt im_net_sdk URL; skipping static protobuf build."
+            exit 0
+          fi
+          if [ -f "${PROTOBUF_ROOT}/lib/cmake/protobuf/protobuf-config.cmake" ] \
+             && [ -f "${PROTOBUF_ROOT}/lib/libprotobuf.a" ] \
+             && [ -x "${PROTOBUF_ROOT}/bin/protoc" ] \
+             && [ ! -e "${PROTOBUF_ROOT}/lib/libprotobuf.dylib" ]; then
+            echo "Static protobuf 29.6 cache hit: ${PROTOBUF_ROOT}"
+            exit 0
+          fi
+
+          rm -rf "${PROTOBUF_ROOT}"
+          SRC_DIR="${RUNNER_TEMP}/protobuf-29.6-src"
+          mkdir -p "${SRC_DIR}"
+          curl -fsSL --retry 5 --retry-delay 2 \
+            "https://github.com/protocolbuffers/protobuf/releases/download/v29.6/protobuf-29.6.tar.gz" \
+            -o "${RUNNER_TEMP}/protobuf-29.6.tar.gz"
+          tar -xzf "${RUNNER_TEMP}/protobuf-29.6.tar.gz" -C "${SRC_DIR}" --strip-components=1
+
+          if [ ! -f "${SRC_DIR}/third_party/abseil-cpp/CMakeLists.txt" ]; then
+            curl -fsSL --retry 5 --retry-delay 2 \
+              "https://github.com/abseil/abseil-cpp/archive/refs/tags/20240116.0.tar.gz" \
+              -o "${RUNNER_TEMP}/abseil-20240116.0.tar.gz"
+            mkdir -p "${SRC_DIR}/third_party/abseil-cpp"
+            tar -xzf "${RUNNER_TEMP}/abseil-20240116.0.tar.gz" -C "${SRC_DIR}/third_party/abseil-cpp" --strip-components=1
+            ABSL_COPTS="${SRC_DIR}/third_party/abseil-cpp/absl/copts/AbseilConfigureCopts.cmake"
+            if [ -f "${ABSL_COPTS}" ]; then
+              sed -i '' 's/foreach(_arch IN ITEMS "x86_64" "arm64")/foreach(_arch IN ITEMS ${CMAKE_OSX_ARCHITECTURES})/' "${ABSL_COPTS}"
+            fi
+          fi
+
+          cmake -G Ninja \
+            -S "${SRC_DIR}" \
+            -B "${RUNNER_TEMP}/protobuf-29.6-build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DCMAKE_INSTALL_PREFIX="${PROTOBUF_ROOT}" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DCMAKE_CXX_STANDARD=17 \
+            -Dprotobuf_BUILD_TESTS=OFF \
+            -Dprotobuf_BUILD_SHARED_LIBS=OFF \
+            -Dprotobuf_BUILD_PROTOC_BINARIES=ON \
+            -Dprotobuf_BUILD_LIBUPB=OFF \
+            -Dprotobuf_INSTALL=ON \
+            -Dprotobuf_WITH_ZLIB=OFF \
+            -Dutf8_range_ENABLE_TESTS=OFF \
+            -DABSL_PROPAGATE_CXX_STD=ON \
+            -DABSL_ENABLE_INSTALL=ON
+          cmake --build "${RUNNER_TEMP}/protobuf-29.6-build" -j
+          cmake --install "${RUNNER_TEMP}/protobuf-29.6-build"
+
+          if [ ! -f "${PROTOBUF_ROOT}/lib/libprotobuf.a" ] || [ -e "${PROTOBUF_ROOT}/lib/libprotobuf.dylib" ]; then
+            echo "::error::Static protobuf build failed or produced shared libraries"
+            exit 1
+          fi
 
       - name: Prepare im_net_sdk (prebuilt or build via packaging/)
         env:
           PREBUILT_URL: ${{ secrets.IM_NET_SDK_MACOS_ARM64_URL }}
           SDK_TOKEN: ${{ secrets.IM_NET_SDK_TOKEN }}
         run: |
+          set -euo pipefail
           PREBUILT="${RUNNER_TEMP}/im_net_sdk_prebuilt"
           mkdir -p "${PREBUILT}"
           if [ -n "${PREBUILT_URL}" ]; then
@@ -259,7 +335,7 @@ jobs:
 
             HGEN="${RUNNER_TEMP}/handshake_gen"
             mkdir -p "${HGEN}/astro/im/proto"
-            protoc --proto_path="${RUNNER_TEMP}/im-proto/src/main/proto" \
+            "${PROTOBUF_ROOT}/bin/protoc" --proto_path="${RUNNER_TEMP}/im-proto/src/main/proto" \
               --cpp_out="${HGEN}/astro/im/proto" handshake_pb.proto
 
             BREW_PREFIX="$(brew --prefix)"
@@ -267,8 +343,15 @@ jobs:
               -S "${RUNNER_TEMP}/im_net_sdk/packaging" \
               -B "${RUNNER_TEMP}/im_net_sdk_build" \
               -DCMAKE_BUILD_TYPE=Release \
-              -DCMAKE_PREFIX_PATH="${BREW_PREFIX};${BREW_PREFIX}/opt/openssl@3" \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+              -DCMAKE_OSX_ARCHITECTURES=arm64 \
+              -DPROTOBUF_ROOT="${PROTOBUF_ROOT}" \
+              -DCMAKE_PREFIX_PATH="${PROTOBUF_ROOT};${BREW_PREFIX}/opt/openssl@3" \
               -DOPENSSL_ROOT_DIR="${BREW_PREFIX}/opt/openssl@3" \
+              -DOPENSSL_USE_STATIC_LIBS=TRUE \
+              -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+              -DCMAKE_INSTALL_RPATH="@loader_path" \
+              -DCMAKE_INSTALL_NAME_DIR="@rpath" \
               -DASTRO_IM_PROTO_ROOT="/nonexistent" \
               -DHANDSHAKE_GEN_DIR="${HGEN}"
             cmake --build "${RUNNER_TEMP}/im_net_sdk_build" --target im_net_sdk -j
@@ -288,15 +371,21 @@ jobs:
           AGENT_POCKET_CLIENT_SECRET: ${{ secrets.AGENT_POCKET_CLIENT_SECRET }}
           AGENT_POCKET_NAV_URL: ${{ secrets.AGENT_POCKET_NAV_URL }}
         run: |
+          set -euo pipefail
           cmake -G Ninja -S connector -B connector/build \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DIM_NET_SDK_PREBUILT_DIR="${IM_NET_SDK_PREBUILT_DIR}"
           cmake --build connector/build --target agent-pocket -j
+          ./connector/build/agent-pocket --version
           ./connector/build/agent-pocket selftest
 
-      - name: Package agent-pocket-macos-arm64.tar.gz
+      - name: Package & Verify Standalone macOS arm64 Artifact
         run: |
+          set -euo pipefail
           STAGE="${RUNNER_TEMP}/pkg-macos-arm64"
+          rm -rf "${STAGE}"
           mkdir -p "${STAGE}"
           cp connector/build/agent-pocket "${STAGE}/"
           chmod 755 "${STAGE}/agent-pocket"
@@ -306,6 +395,56 @@ jobs:
               break
             fi
           done
+
+          # Strip any leaked absolute LC_RPATHs (CI temp dir, /opt/homebrew, etc.) and re-sign ad-hoc
+          if [ -f "${STAGE}/libim_net_sdk.dylib" ]; then
+            install_name_tool -id "@rpath/libim_net_sdk.dylib" "${STAGE}/libim_net_sdk.dylib"
+          fi
+          for bin in "${STAGE}/agent-pocket" "${STAGE}/libim_net_sdk.dylib"; do
+            [ -f "$bin" ] || continue
+            while IFS= read -r rp; do
+              [ -n "$rp" ] || continue
+              install_name_tool -delete_rpath "$rp" "$bin"
+            done < <(otool -l "$bin" | awk '/cmd LC_RPATH/{f=1;next} f && /path /{print $2; f=0}' | grep -E '^/' || true)
+            codesign --force --sign - "$bin"
+          done
+
+          # Gate 1: Zero non-system absolute dylib dependencies (blocks /opt/homebrew, /usr/local, CI paths)
+          echo "=== otool -L ==="
+          otool -L "${STAGE}/agent-pocket" "${STAGE}/libim_net_sdk.dylib"
+          if otool -L "${STAGE}/agent-pocket" "${STAGE}/libim_net_sdk.dylib" \
+              | grep -E '^[[:space:]]+/' \
+              | grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)'; then
+            echo "::error::Detected non-system dynamic library dependency! Refusing to publish."
+            exit 1
+          fi
+
+          # Gate 2: Zero leaked host absolute LC_RPATH entries
+          echo "=== LC_RPATH ==="
+          for bin in "${STAGE}/agent-pocket" "${STAGE}/libim_net_sdk.dylib"; do
+            LEAKED_RPATHS="$(otool -l "$bin" | awk '/cmd LC_RPATH/{f=1;next} f && /path /{print $2; f=0}' | grep -E '^/' || true)"
+            if [ -n "${LEAKED_RPATHS}" ]; then
+              echo "::error::Detected leaked absolute LC_RPATH in ${bin}: ${LEAKED_RPATHS}"
+              exit 1
+            fi
+          done
+
+          # Gate 3: Minimum macOS version (minos) must be <= 12.0
+          echo "=== LC_BUILD_VERSION ==="
+          for bin in "${STAGE}/agent-pocket" "${STAGE}/libim_net_sdk.dylib"; do
+            MINOS="$(otool -l "$bin" | awk '/cmd LC_BUILD_VERSION/{f=1;next} f && /minos /{print $2; f=0}' | head -n 1)"
+            echo "${bin}: minos=${MINOS}"
+            MINOS_MAJOR="${MINOS%%.*}"
+            if [ -z "${MINOS_MAJOR}" ] || [ "${MINOS_MAJOR}" -gt 12 ]; then
+              echo "::error::${bin} has minos=${MINOS} (> 12.0). Refusing to publish."
+              exit 1
+            fi
+          done
+
+          # Gate 4: Standalone smoke test from isolated staging directory
+          "${STAGE}/agent-pocket" --version
+          "${STAGE}/agent-pocket" selftest
+
           cp -R connector/plugins "${STAGE}/plugins"
           mkdir -p dist
           tar -czf dist/agent-pocket-macos-arm64.tar.gz -C "${STAGE}" .
