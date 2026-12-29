@@ -225,15 +225,25 @@ bool RunPlatformAppServerSession(const std::string& codex_bin,
   HANDLE nul_err = ::CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 
+  auto utf8_to_wide = [](const std::string& s) -> std::wstring {
+    if (s.empty()) return std::wstring();
+    int n = ::MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (n <= 0) return std::wstring();
+    std::wstring w(static_cast<size_t>(n), L'\0');
+    ::MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), &w[0], n);
+    return w;
+  };
   const std::string args = use_proxy ? " app-server proxy" : " app-server";
   const bool is_exe = IsExeBinary(codex_bin);
   std::string cmdline =
       is_exe ? ("\"" + codex_bin + "\"" + args)
              : ("cmd.exe /d /s /c \"\"" + codex_bin + "\"" + args + "\"");
-  std::vector<char> cmd_buf(cmdline.begin(), cmdline.end());
-  cmd_buf.push_back('\0');
+  std::wstring cmdline_w = utf8_to_wide(cmdline);
+  std::vector<wchar_t> cmd_buf(cmdline_w.begin(), cmdline_w.end());
+  cmd_buf.push_back(L'\0');
+  std::wstring app_w = is_exe ? utf8_to_wide(codex_bin) : std::wstring();
 
-  STARTUPINFOA si{};
+  STARTUPINFOW si{};
   si.cb = sizeof(si);
   si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
   si.wShowWindow = SW_HIDE;
@@ -242,7 +252,7 @@ bool RunPlatformAppServerSession(const std::string& codex_bin,
   si.hStdError = (nul_err != INVALID_HANDLE_VALUE) ? nul_err : out_write;
 
   PROCESS_INFORMATION pi{};
-  BOOL started = ::CreateProcessA(is_exe ? codex_bin.c_str() : nullptr, cmd_buf.data(), nullptr,
+  BOOL started = ::CreateProcessW(is_exe ? app_w.c_str() : nullptr, cmd_buf.data(), nullptr,
                                   nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
   ::CloseHandle(in_read);
   ::CloseHandle(out_write);

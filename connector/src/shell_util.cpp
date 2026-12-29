@@ -31,6 +31,75 @@ namespace fs = std::filesystem;
 namespace agent_pocket {
 
 namespace {
+#ifdef _WIN32
+std::wstring Utf8ToWide(const std::string& s) {
+  if (s.empty()) return std::wstring();
+  int needed = ::MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+  if (needed <= 0) return std::wstring();
+  std::wstring out(static_cast<size_t>(needed), L'\0');
+  ::MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), &out[0], needed);
+  return out;
+}
+
+std::string WideToUtf8(const std::wstring& w) {
+  if (w.empty()) return std::string();
+  int needed = ::WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0,
+                                     nullptr, nullptr);
+  if (needed <= 0) return std::string();
+  std::string out(static_cast<size_t>(needed), '\0');
+  ::WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), &out[0], needed, nullptr,
+                        nullptr);
+  return out;
+}
+
+bool IsValidUtf8(const std::string& s) {
+  bool has_non_ascii = false;
+  for (unsigned char c : s) {
+    if (c >= 0x80) {
+      has_non_ascii = true;
+      break;
+    }
+  }
+  if (!has_non_ascii) return true;
+  return ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(),
+                               static_cast<int>(s.size()), nullptr, 0) > 0;
+}
+
+std::string NormalizeWindowsLineToUtf8(const std::string& raw) {
+  if (raw.empty() || IsValidUtf8(raw)) return raw;
+  int wlen = ::MultiByteToWideChar(CP_OEMCP, MB_ERR_INVALID_CHARS, raw.data(),
+                                   static_cast<int>(raw.size()), nullptr, 0);
+  UINT cp = CP_OEMCP;
+  if (wlen <= 0) {
+    cp = CP_ACP;
+    wlen = ::MultiByteToWideChar(CP_ACP, 0, raw.data(), static_cast<int>(raw.size()), nullptr, 0);
+  }
+  if (wlen <= 0) return raw;
+  std::wstring wide(static_cast<size_t>(wlen), L'\0');
+  ::MultiByteToWideChar(cp, 0, raw.data(), static_cast<int>(raw.size()), &wide[0], wlen);
+  std::string utf8 = WideToUtf8(wide);
+  return utf8.empty() ? raw : utf8;
+}
+
+std::string NormalizeWindowsOutputToUtf8(const std::string& raw) {
+  if (raw.empty() || IsValidUtf8(raw)) return raw;
+  std::string out;
+  out.reserve(raw.size());
+  size_t pos = 0;
+  while (pos < raw.size()) {
+    size_t nl = raw.find('\n', pos);
+    if (nl == std::string::npos) {
+      out += NormalizeWindowsLineToUtf8(raw.substr(pos));
+      break;
+    }
+    out += NormalizeWindowsLineToUtf8(raw.substr(pos, nl - pos));
+    out.push_back('\n');
+    pos = nl + 1;
+  }
+  return out;
+}
+#endif
+
 // Emits every complete line in `buf` starting at `*consumed` to `cb`, advancing `*consumed`.
 void EmitCompleteLines(const std::string& buf,
                        size_t* consumed,
@@ -42,6 +111,9 @@ void EmitCompleteLines(const std::string& buf,
     std::string line = buf.substr(*consumed, nl - *consumed);
     *consumed = nl + 1;
     if (!line.empty() && line.back() == '\r') line.pop_back();
+#ifdef _WIN32
+    line = NormalizeWindowsLineToUtf8(line);
+#endif
     if (!line.empty()) cb(line);
   }
 }
@@ -182,8 +254,16 @@ std::string ShellQuote(const std::string& s) {
 #ifdef _WIN32
   std::string out = "\"";
   size_t backslashes = 0;
-  for (char c : s) {
-    if (c == '\\') {
+  for (size_t i = 0; i < s.size(); ++i) {
+    char c = s[i];
+    if (c == '\r' || c == '\n') {
+      if (backslashes > 0) {
+        out.append(backslashes, '\\');
+        backslashes = 0;
+      }
+      if (c == '\r' && i + 1 < s.size() && s[i + 1] == '\n') ++i;
+      out.push_back(' ');
+    } else if (c == '\\') {
       ++backslashes;
     } else if (c == '"') {
       out.append(backslashes * 2 + 1, '\\');
@@ -385,26 +465,33 @@ ExecResult RunCommand(const std::string& command,
   ::SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0);
   ::SetHandleInformation(err_read, HANDLE_FLAG_INHERIT, 0);
 
-  STARTUPINFOA si{};
+  HANDLE nul_in = ::CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+
+  STARTUPINFOW si{};
   si.cb = sizeof(si);
   si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
   si.wShowWindow = SW_HIDE;
   si.hStdOutput = out_write;
   si.hStdError = err_write;
-  si.hStdInput = ::GetStdHandle(STD_INPUT_HANDLE);
+  si.hStdInput = (nul_in != INVALID_HANDLE_VALUE) ? nul_in : ::GetStdHandle(STD_INPUT_HANDLE);
 
   PROCESS_INFORMATION pi{};
-  std::string cmdline = "cmd.exe /C " + command;
-  std::vector<char> cmd_buf(cmdline.begin(), cmdline.end());
-  cmd_buf.push_back('\0');
+  // Wrap with /d /s /c "..." so cmd.exe strips ONLY the outer quotes and preserves
+  // every quoted executable path / argument inside `command` (fixes multi-quote stripping).
+  std::wstring cmdline_w = Utf8ToWide("cmd.exe /d /s /c \"" + command + "\"");
+  std::vector<wchar_t> cmd_buf(cmdline_w.begin(), cmdline_w.end());
+  cmd_buf.push_back(L'\0');
 
-  const char* cwd_ptr = cwd.empty() ? nullptr : cwd.c_str();
-  BOOL ok = ::CreateProcessA(
+  std::wstring cwd_w = cwd.empty() ? std::wstring() : Utf8ToWide(cwd);
+  const wchar_t* cwd_ptr = cwd_w.empty() ? nullptr : cwd_w.c_str();
+  BOOL ok = ::CreateProcessW(
       nullptr, cmd_buf.data(), nullptr, nullptr, TRUE,
       CREATE_NO_WINDOW, nullptr, cwd_ptr, &si, &pi);
 
   ::CloseHandle(out_write);
   ::CloseHandle(err_write);
+  if (nul_in != INVALID_HANDLE_VALUE) ::CloseHandle(nul_in);
 
   if (!ok) {
     ::CloseHandle(out_read);
@@ -462,6 +549,8 @@ ExecResult RunCommand(const std::string& command,
   ::CloseHandle(err_read);
   ::CloseHandle(pi.hThread);
   ::CloseHandle(pi.hProcess);
+  res.stdout_text = NormalizeWindowsOutputToUtf8(res.stdout_text);
+  res.stderr_text = NormalizeWindowsOutputToUtf8(res.stderr_text);
   return res;
 }
 

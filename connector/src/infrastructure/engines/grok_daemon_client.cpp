@@ -461,7 +461,7 @@ void AppendMirrorFallback(const std::string& session_id, int64_t native_mtime_ms
     if (!native_msgs.empty() && native_mtime_ms > 0 && ts <= native_mtime_ms) continue;
     if (role == "user") {
       bool in_tail = false;
-      size_t start = native_msgs.size() > 4 ? native_msgs.size() - 4 : 0;
+      size_t start = native_msgs.size() > 20 ? native_msgs.size() - 20 : 0;
       for (size_t i = start; i < native_msgs.size(); ++i) {
         if (native_msgs[i].role == "user" && Trim(native_msgs[i].text) == txt) in_tail = true;
       }
@@ -470,7 +470,11 @@ void AppendMirrorFallback(const std::string& session_id, int64_t native_mtime_ms
     } else if (!last_user_missing && (native_msgs.empty() || native_msgs.back().role != "user")) {
       continue;
     }
-    if (!out->empty() && out->back().role == role && Trim(out->back().text) == txt) continue;
+    if (!out->empty() && out->back().role == role &&
+        (Trim(out->back().text) == txt ||
+         (role == "assistant" && out->back().text.find(txt) != std::string::npos))) {
+      continue;
+    }
     out->push_back({std::move(role), std::move(txt)});
   }
 }
@@ -561,6 +565,11 @@ std::vector<SessionMessage> MergeGrokSessionMessages(const std::string& session_
         for (size_t u = std::max(t.base_user_count, cursor); u < user_pos.size(); ++u) {
           if (Trim(native_msgs[user_pos[u]].text) == t.user_text) { matched = u; break; }
         }
+        if (matched == user_pos.size() && t.base_user_count > cursor) {
+          for (size_t u = cursor; u < user_pos.size(); ++u) {
+            if (Trim(native_msgs[user_pos[u]].text) == t.user_text) { matched = u; break; }
+          }
+        }
         if (matched < user_pos.size()) {
           cursor = matched + 1;
           size_t end_i = (matched + 1 < user_pos.size()) ? user_pos[matched + 1] : native_msgs.size();
@@ -568,11 +577,34 @@ std::vector<SessionMessage> MergeGrokSessionMessages(const std::string& session_
           for (size_t i = user_pos[matched] + 1; i < end_i; ++i) {
             if (native_msgs[i].role == "assistant") { has_asst = true; break; }
           }
-          if (!has_asst && !t.assistant_text.empty()) out.push_back({"assistant", t.assistant_text});
+          if (!has_asst && !t.assistant_text.empty()) {
+            if (out.empty() || out.back().role != "assistant" ||
+                Trim(out.back().text) != t.assistant_text) {
+              out.push_back({"assistant", t.assistant_text});
+            }
+          }
           if (!(t.completed && has_asst)) remaining.push_back(std::move(t));
         } else {
-          if (!t.user_text.empty()) out.push_back({"user", t.user_text});
-          if (!t.assistant_text.empty()) out.push_back({"assistant", t.assistant_text});
+          bool tail_has_user = false;
+          bool tail_has_asst = false;
+          for (size_t i = out.size(); i > 0; --i) {
+            if (out[i - 1].role == "user") {
+              if (Trim(out[i - 1].text) == t.user_text) {
+                tail_has_user = true;
+                for (size_t j = i; j < out.size(); ++j) {
+                  if (out[j].role == "assistant" && !Trim(out[j].text).empty()) {
+                    tail_has_asst = true;
+                    break;
+                  }
+                }
+              }
+              break;
+            }
+          }
+          if (!tail_has_user && !t.user_text.empty()) out.push_back({"user", t.user_text});
+          if (!tail_has_asst && !t.assistant_text.empty()) {
+            out.push_back({"assistant", t.assistant_text});
+          }
           if (!t.completed || (now_ms - t.updated_at_ms) < 30 * 60 * 1000) {
             remaining.push_back(std::move(t));
           }

@@ -462,15 +462,20 @@ IGrokInteractionAdapter& DefaultGrokInteractionAdapter() {
   return instance;
 }
 
-std::string FindLatestGrokTranscriptPath(const std::string& session_id) {
-  if (session_id.empty()) return "";
+std::vector<std::string> FindAllGrokTranscriptPaths(const std::string& session_id) {
+  std::vector<std::string> out;
+  if (session_id.empty()) return out;
   namespace fs = std::filesystem;
   const std::string home = HomeDir();
   const std::string exact_name = session_id + ".jsonl";
-  std::string best_path;
-  bool best_exact = false;
-  int64_t best_mt = -1;
-  uintmax_t best_sz = 0;
+  struct Candidate {
+    std::string path;
+    bool exact = false;
+    int64_t mt = 0;
+    uintmax_t sz = 0;
+  };
+  std::vector<Candidate> cands;
+  bool has_exact = false;
   std::error_code ec;
   for (const std::string& root :
        {home + "/.grok/agent-host-daemon/projects", home + "/.cursor/projects"}) {
@@ -484,20 +489,31 @@ std::string FindLatestGrokTranscriptPath(const std::string& session_id) {
       bool prefix = !exact && fn.size() > 6 && fn.rfind(session_id, 0) == 0 &&
                     fn.compare(fn.size() - 6, 6, ".jsonl") == 0;
       if (!exact && !prefix) continue;
+      if (exact) has_exact = true;
       std::string p = entry.path().string();
       int64_t mt = FileMtimeMs(p);
       uintmax_t sz = fs::file_size(entry.path(), ec);
       if (ec) sz = 0;
-      if (best_path.empty() || (exact && !best_exact) ||
-          (exact == best_exact && (mt > best_mt || (mt == best_mt && sz > best_sz)))) {
-        best_path = std::move(p);
-        best_exact = exact;
-        best_mt = mt;
-        best_sz = sz;
-      }
+      cands.push_back({std::move(p), exact, mt, sz});
     }
   }
-  return best_path;
+  if (has_exact) {
+    cands.erase(std::remove_if(cands.begin(), cands.end(),
+                               [](const Candidate& c) { return !c.exact; }),
+                cands.end());
+  }
+  std::sort(cands.begin(), cands.end(), [](const Candidate& a, const Candidate& b) {
+    if (a.mt != b.mt) return a.mt < b.mt;
+    return a.sz < b.sz;
+  });
+  out.reserve(cands.size());
+  for (auto& c : cands) out.push_back(std::move(c.path));
+  return out;
+}
+
+std::string FindLatestGrokTranscriptPath(const std::string& session_id) {
+  auto paths = FindAllGrokTranscriptPaths(session_id);
+  return paths.empty() ? std::string() : paths.back();
 }
 
 }  // namespace agent_pocket

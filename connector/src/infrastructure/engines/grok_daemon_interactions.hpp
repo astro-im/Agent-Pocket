@@ -69,6 +69,10 @@ class GrokDaemonInteractionAdapter final : public IGrokInteractionAdapter {
 // Returns the process-wide default Grok Build interaction adapter.
 IGrokInteractionAdapter& DefaultGrokInteractionAdapter();
 
+// Finds all native `.jsonl` transcripts for `session_id` across Grok Build and
+// Cursor project directories (ignoring subagent transcripts), ordered oldest-first.
+std::vector<std::string> FindAllGrokTranscriptPaths(const std::string& session_id);
+
 // Finds the most recently modified native `.jsonl` transcript for `session_id`
 // across Grok Build and Cursor project directories, ignoring subagent transcripts.
 std::string FindLatestGrokTranscriptPath(const std::string& session_id);

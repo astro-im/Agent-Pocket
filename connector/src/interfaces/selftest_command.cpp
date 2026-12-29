@@ -3,6 +3,7 @@
 #include "application/attachment_resolver.hpp"
 #include "dispatcher.hpp"
 #include "infrastructure/engines/antigravity_project_rpc.hpp"
+#include "infrastructure/engines/grok_daemon_client.hpp"
 #include "infrastructure/os/engine_helpers.hpp"
 #include "infrastructure/os/remote_fs_service.hpp"
 #include "infrastructure/qr/pairing_qr.hpp"
@@ -13,6 +14,7 @@
 #include "shell_util.hpp"
 
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -109,6 +111,53 @@ int RunConnectorSelfTest() {
     if (uri != "file:///tmp/my%20app/demo" ||
         agy_projects::FileUriToPath(uri) != "/tmp/my app/demo") {
       return fail("agy_projects PathToFileUri / FileUriToPath round-trip");
+    }
+  }
+
+  // 0d. RunCommand multi-quoted path & UTF-8 argument round-trip (regression for Windows cmd /S /C)
+  {
+    fs::path space_dir = fs::path(tmp_dir) / "dir with space";
+    fs::create_directories(space_dir, ec);
+#ifdef _WIN32
+    fs::path script_path = space_dir / "echo_args.cmd";
+    {
+      std::ofstream ofs(script_path, std::ios::binary);
+      ofs << "@echo off\r\nchcp 65001 >nul\r\necho %~1^|%~2^|%~3\r\n";
+    }
+    std::string cmd = ShellQuote(script_path.string()) + " " + ShellQuote("sid-123") + " " +
+                      ShellQuote(space_dir.string()) + " " +
+                      ShellQuote("重新写一版产品手册");
+#else
+    fs::path script_path = space_dir / "echo_args.sh";
+    {
+      std::ofstream ofs(script_path, std::ios::binary);
+      ofs << "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$1\" \"$2\" \"$3\"\n";
+    }
+    std::string cmd = "/bin/sh " + ShellQuote(script_path.string()) + " " + ShellQuote("sid-123") +
+                      " " + ShellQuote(space_dir.string()) + " " +
+                      ShellQuote("重新写一版产品手册");
+#endif
+    auto rr = RunCommand(cmd, space_dir.string(), 5000);
+    if (rr.exit_code != 0 || rr.stdout_text.find("sid-123|") == std::string::npos ||
+        rr.stdout_text.find("重新写一版产品手册") == std::string::npos) {
+      return fail("RunCommand multi-quoted path & UTF-8 argument round-trip");
+    }
+  }
+
+  // 0e. MergeGrokSessionMessages must not duplicate a turn when base_user_count > native size
+  {
+    const std::string sid = "selftest-grok-merge-dedup";
+    ClearGrokTrackedSession(sid);
+    uint64_t seq = BeginGrokTrackedTurn(sid, "重新写一版产品手册", 5);
+    CompleteGrokTrackedTurn(sid, seq, "这是新版产品手册");
+    std::vector<SessionMessage> native = {
+        {"user", "重新写一版产品手册"},
+        {"assistant", "这是新版产品手册"},
+    };
+    auto merged = MergeGrokSessionMessages(sid, "", native, 50);
+    ClearGrokTrackedSession(sid);
+    if (merged.size() != 2 || merged[0].role != "user" || merged[1].role != "assistant") {
+      return fail("MergeGrokSessionMessages must not duplicate turn when base_user_count > native");
     }
   }
 

@@ -62,6 +62,8 @@ inline void LoadCursorMirrorState(std::set<std::string>* out_deleted,
         has_meta = true;
         std::string s = Trim(JsonString(d, "session_id"));
         if (!s.empty()) m.sid = s;
+        std::string csid = Trim(JsonString(d, "cli_sid"));
+        if (!csid.empty() && csid != m.sid) out_deleted->insert(csid);
         std::string c = Trim(JsonString(d, "cwd"));
         if (!c.empty()) m.cwd = JsonlMirrorStore::NormalizeWorkspacePath(c);
         std::string ti = SanitizeInlineText(JsonString(d, "title"));

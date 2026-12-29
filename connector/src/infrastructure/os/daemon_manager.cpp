@@ -102,26 +102,36 @@ int SpawnDetachedUpProcess(const std::string& self_exe,
                            const std::vector<std::string>& extra_args,
                            const std::string& log_path) {
 #ifdef _WIN32
+  auto utf8_to_wide = [](const std::string& s) -> std::wstring {
+    if (s.empty()) return std::wstring();
+    int n = ::MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (n <= 0) return std::wstring();
+    std::wstring w(static_cast<size_t>(n), L'\0');
+    ::MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), &w[0], n);
+    return w;
+  };
   SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-  HANDLE log_h = ::CreateFileA(log_path.c_str(), FILE_APPEND_DATA,
+  std::wstring log_w = utf8_to_wide(log_path);
+  HANDLE log_h = ::CreateFileW(log_w.c_str(), FILE_APPEND_DATA,
                                FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
                                OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (log_h == INVALID_HANDLE_VALUE) return 0;
-  HANDLE nul_h = ::CreateFileA("NUL", GENERIC_READ,
+  HANDLE nul_h = ::CreateFileW(L"NUL", GENERIC_READ,
                                FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
   std::string cmd_line = "\"" + self_exe + "\" up";
   for (const auto& a : extra_args) cmd_line += " \"" + a + "\"";
-  STARTUPINFOA si{};
+  STARTUPINFOW si{};
   si.cb = sizeof(si);
   si.dwFlags = STARTF_USESTDHANDLES;
   si.hStdInput = (nul_h != INVALID_HANDLE_VALUE) ? nul_h : nullptr;
   si.hStdOutput = log_h;
   si.hStdError = log_h;
   PROCESS_INFORMATION pi{};
-  std::vector<char> mutable_cmd(cmd_line.begin(), cmd_line.end());
-  mutable_cmd.push_back('\0');
-  BOOL ok = ::CreateProcessA(nullptr, mutable_cmd.data(), nullptr, nullptr, TRUE,
+  std::wstring cmd_w = utf8_to_wide(cmd_line);
+  std::vector<wchar_t> mutable_cmd(cmd_w.begin(), cmd_w.end());
+  mutable_cmd.push_back(L'\0');
+  BOOL ok = ::CreateProcessW(nullptr, mutable_cmd.data(), nullptr, nullptr, TRUE,
                              CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr, nullptr, &si, &pi);
   if (nul_h != INVALID_HANDLE_VALUE) ::CloseHandle(nul_h);
   ::CloseHandle(log_h);
