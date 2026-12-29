@@ -184,9 +184,11 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
 
           auto pending_q = DetectPendingToolQuestion(tool, res.session_id);
           if (pending_q.found) {
-            RememberPendingQuestion(tool, res.session_id, client_sid, pending_q.data_json);
-            if (pending_q.data_json != last_question_sig) {
-              last_question_sig = pending_q.data_json;
+            std::string q_sig =
+                (pending_q.can_reply_remotely ? "1:" : "0:") + pending_q.data_json;
+            RememberPendingQuestion(tool, res.session_id, client_sid, q_sig);
+            if (q_sig != last_question_sig) {
+              last_question_sig = q_sig;
               emit("question.request",
                    "{\"session_id\":\"" + JsonEscape(client_sid) +
                        "\",\"tool\":\"" + JsonEscape(tool) +
@@ -322,7 +324,10 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
         }
         if (tool == "antigravity" || tool == "codex") {
           auto before_q = DetectPendingToolQuestion(tool, sid);
-          if (before_q.found) prev_question_sig = before_q.data_json;
+          if (before_q.found) {
+            prev_question_sig =
+                (before_q.can_reply_remotely ? "1:" : "0:") + before_q.data_json;
+          }
         }
       }
 
@@ -441,9 +446,11 @@ bool ConnectorDispatcher::HandleTurnCommand(const std::string& kind,
 
           auto pending_q = DetectPendingToolQuestion("antigravity", res.session_id);
           if (pending_q.found) {
-            RememberPendingQuestion("antigravity", res.session_id, client_sid, pending_q.data_json);
-            if (pending_q.data_json != last_question_sig) {
-              last_question_sig = pending_q.data_json;
+            std::string q_sig =
+                (pending_q.can_reply_remotely ? "1:" : "0:") + pending_q.data_json;
+            RememberPendingQuestion("antigravity", res.session_id, client_sid, q_sig);
+            if (q_sig != last_question_sig) {
+              last_question_sig = q_sig;
               emitted_new_question = true;
               emit("question.request",
                    "{\"session_id\":\"" + JsonEscape(client_sid) +

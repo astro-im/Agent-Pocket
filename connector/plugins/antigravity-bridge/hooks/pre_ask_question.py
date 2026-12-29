@@ -93,7 +93,7 @@ def main() -> int:
             except Exception:
                 pass
 
-    deadline = time.time() + 165.0
+    deadline = time.time() + 580.0
     answer = ""
     try:
         while time.time() < deadline:

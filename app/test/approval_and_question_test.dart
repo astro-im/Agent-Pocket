@@ -765,4 +765,180 @@ void main() {
     expect(prompt, contains('2. 需要覆盖哪些平台：iOS；Android'));
     expect(prompt, contains('3. 发布方式：先发给测试群'));
   });
+
+  test('desktop-only approval (can_reply_remotely=false) blocks remote submission', () async {
+    sdk.emitCustom(CustomMessageEvent(
+      messageId: 'msg_apr_native_1',
+      conversationId: 'c_node_mac_1',
+      senderUserId: 'node_mac_1',
+      targetId: 'u_owner',
+      serverSeq: 31,
+      isPersistent: true,
+      customData: jsonEncode({
+        'v': 1,
+        'kind': 'approval.request',
+        'payload': {
+          'session_id': 'r_antigravity_native_1',
+          'tool': 'antigravity',
+          'runtime_session_id': 'native_1',
+          'can_reply_remotely': false,
+          'data': {
+            'approval_id': 'agy_native_12',
+            'action_type': 'run_command',
+            'action_title': '桌面授权 · 部署服务',
+            'command': 'scp foo root@1.2.3.4:/opt/ && ssh root@1.2.3.4 "bash /opt/install.sh"',
+            'risk': 'high',
+            'source': 'antigravity_native',
+          },
+        },
+      }),
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+
+    final sess = ctrl.sessions.first;
+    final apr = sess.messages.single;
+    expect(apr.kind, MessageKind.approval);
+    expect(apr.canReplyRemotely, isFalse);
+    expect(apr.approvalDecision, isNull);
+
+    await ctrl.openSession(sess);
+    sdk.sentEnvelopes.clear();
+
+    await ctrl.submitApprovalDecision(apr, 'allow_once');
+    expect(sdk.sentEnvelopes.where((e) => e['kind'] == 'approval.decision'), isEmpty);
+    expect(apr.approvalDecision, isNull);
+    expect(sess.needsAttention, isTrue);
+    expect(sess.running, isFalse);
+  });
+
+  test('failed approval.ack reverts optimistic decision and surfaces connector error', () async {
+    sdk.emitCustom(CustomMessageEvent(
+      messageId: 'msg_apr_fail_1',
+      conversationId: 'c_node_mac_1',
+      senderUserId: 'node_mac_1',
+      targetId: 'u_owner',
+      serverSeq: 32,
+      isPersistent: true,
+      customData: jsonEncode({
+        'v': 1,
+        'kind': 'approval.request',
+        'payload': {
+          'session_id': 'r_antigravity_fail_1',
+          'tool': 'antigravity',
+          'runtime_session_id': 'fail_1',
+          'can_reply_remotely': true,
+          'data': {
+            'approval_id': 'apr_fail_1',
+            'action_type': 'run_command',
+            'action_title': '运行终端命令',
+            'command': 'rm -rf /tmp/demo',
+            'risk': 'high',
+          },
+        },
+      }),
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+
+    final sess = ctrl.sessions.first;
+    final apr = sess.messages.single;
+    await ctrl.openSession(sess);
+    await ctrl.submitApprovalDecision(apr, 'allow_once');
+    expect(apr.approvalDecision, 'allow_once');
+    expect(sess.running, isTrue);
+
+    sdk.emitCustom(CustomMessageEvent(
+      messageId: 'msg_apr_fail_ack',
+      conversationId: 'c_node_mac_1',
+      senderUserId: 'node_mac_1',
+      targetId: 'u_owner',
+      serverSeq: 33,
+      isPersistent: true,
+      customData: jsonEncode({
+        'v': 1,
+        'kind': 'approval.ack',
+        'payload': {
+          'session_id': sess.localId,
+          'tool': 'antigravity',
+          'runtime_session_id': 'fail_1',
+          'approval_id': 'apr_fail_1',
+          'decision': 'allow_once',
+          'ok': false,
+          'code': 'DESKTOP_APPROVAL_ONLY',
+          'message': '请在电脑 Antigravity 窗口点击确认或拒绝',
+        },
+      }),
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+
+    expect(apr.approvalDecision, isNull);
+    expect(sess.needsAttention, isTrue);
+    expect(sess.running, isFalse);
+    expect(
+      sess.messages.any(
+        (m) => m.kind == MessageKind.error && m.text.contains('请在电脑 Antigravity 窗口'),
+      ),
+      isTrue,
+    );
+  });
+
+  test('expired approval.ack marks approval handled_on_desktop instead of pending forever', () async {
+    sdk.emitCustom(CustomMessageEvent(
+      messageId: 'msg_apr_exp_1',
+      conversationId: 'c_node_mac_1',
+      senderUserId: 'node_mac_1',
+      targetId: 'u_owner',
+      serverSeq: 34,
+      isPersistent: true,
+      customData: jsonEncode({
+        'v': 1,
+        'kind': 'approval.request',
+        'payload': {
+          'session_id': 'r_antigravity_exp_1',
+          'tool': 'antigravity',
+          'runtime_session_id': 'exp_1',
+          'can_reply_remotely': true,
+          'data': {
+            'approval_id': 'apr_exp_1',
+            'action_type': 'run_command',
+            'action_title': '运行终端命令',
+            'command': 'npm run build',
+            'risk': 'medium',
+          },
+        },
+      }),
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+
+    final sess = ctrl.sessions.first;
+    final apr = sess.messages.single;
+    await ctrl.openSession(sess);
+    await ctrl.submitApprovalDecision(apr, 'allow_once');
+
+    sdk.emitCustom(CustomMessageEvent(
+      messageId: 'msg_apr_exp_ack',
+      conversationId: 'c_node_mac_1',
+      senderUserId: 'node_mac_1',
+      targetId: 'u_owner',
+      serverSeq: 35,
+      isPersistent: true,
+      customData: jsonEncode({
+        'v': 1,
+        'kind': 'approval.ack',
+        'payload': {
+          'session_id': sess.localId,
+          'tool': 'antigravity',
+          'runtime_session_id': 'exp_1',
+          'approval_id': 'apr_exp_1',
+          'decision': 'allow_once',
+          'ok': false,
+          'code': 'APPROVAL_EXPIRED',
+          'message': '该审批请求已超时或已在电脑端处理',
+        },
+      }),
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+
+    expect(apr.approvalDecision, 'handled_on_desktop');
+    expect(sess.needsAttention, isFalse);
+  });
 }

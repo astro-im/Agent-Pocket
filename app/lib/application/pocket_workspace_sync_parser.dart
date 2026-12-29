@@ -177,8 +177,7 @@ extension PocketWorkspaceSyncParserExtension on PocketController {
         if (pPath.isNotEmpty) existing.cwd = pPath;
         if (model.isNotEmpty) existing.model = model;
         if (permMode.isNotEmpty) existing.permissionMode = permMode;
-        final shortUpd = _shortTime(updated);
-        if (shortUpd.isNotEmpty) existing.updatedAt = shortUpd;
+        _applyRemoteUpdatedAt(existing, updated);
         final isRunning = status == 'RUN_STATE_RUNNING';
         if (item['has_pending_approval'] == false) {
           final resolvedDecision = existing.permissionMode == 'auto'
@@ -212,6 +211,7 @@ extension PocketWorkspaceSyncParserExtension on PocketController {
         cwd: pPath,
         title: title,
         updatedAt: _shortTime(updated),
+        updatedAtMs: _parseUpdatedAtMs(updated),
         running: status == 'RUN_STATE_RUNNING',
         model: model,
         permissionMode: permMode,
@@ -260,8 +260,8 @@ extension PocketWorkspaceSyncParserExtension on PocketController {
       }
     }
 
-    // Keep most recently updated sessions on top.
-    sessions.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    // Keep most recently updated sessions on top by true epoch timestamp.
+    _sortSessionsByRecent();
   }
 
   int? _parseMessageSeq(Map<String, dynamic> payload) {
@@ -371,6 +371,37 @@ extension PocketWorkspaceSyncParserExtension on PocketController {
       }
     }
     target.messages.add(entry);
+  }
+
+  int _parseUpdatedAtMs(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return 0;
+    final parsed = DateTime.tryParse(trimmed);
+    if (parsed != null) return parsed.millisecondsSinceEpoch;
+    final numeric = int.tryParse(trimmed);
+    if (numeric != null && numeric > 0) {
+      return numeric > 100000000000 ? numeric : numeric * 1000;
+    }
+    return 0;
+  }
+
+  void _applyRemoteUpdatedAt(PocketSession session, String raw) {
+    final ms = _parseUpdatedAtMs(raw);
+    final shortUpd = _shortTime(raw);
+    if (ms > 0) {
+      session.updatedAtMs = ms;
+      if (shortUpd.isNotEmpty) session.updatedAt = shortUpd;
+    } else if (shortUpd.isNotEmpty && session.updatedAt.isEmpty) {
+      session.updatedAt = shortUpd;
+    }
+  }
+
+  void _sortSessionsByRecent() {
+    sessions.sort((a, b) {
+      final cmp = b.updatedAtMs.compareTo(a.updatedAtMs);
+      if (cmp != 0) return cmp;
+      return b.updatedAt.compareTo(a.updatedAt);
+    });
   }
 
   String _shortTime(String iso) {

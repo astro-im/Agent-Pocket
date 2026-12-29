@@ -124,7 +124,9 @@ bool ConnectorDispatcher::HandleSessionCommand(const std::string& kind,
       }
 
       if (pending_q.found) {
-        RememberPendingQuestion(tool, sid, client_sid, pending_q.data_json);
+        std::string q_sig =
+            (pending_q.can_reply_remotely ? "1:" : "0:") + pending_q.data_json;
+        RememberPendingQuestion(tool, sid, client_sid, q_sig);
         SendReply(owner_user_id_, "question.request",
                   "{\"session_id\":\"" + JsonEscape(client_sid) +
                       "\",\"tool\":\"" + JsonEscape(tool) +
@@ -230,7 +232,8 @@ bool ConnectorDispatcher::HandleSessionCommand(const std::string& kind,
                   "\",\"approval_id\":\"" + JsonEscape(approval_id) +
                   "\",\"decision\":\"" + JsonEscape(decision) +
                   "\",\"ok\":" + (res.ok ? "true" : "false") +
-                  ",\"mode\":\"" + JsonEscape(res.mode) +
+                  ",\"code\":\"" + JsonEscape(res.ok ? "" : res.error_code) +
+                  "\",\"mode\":\"" + JsonEscape(res.mode) +
                   "\",\"message\":\"" + JsonEscape(res.ok ? res.reply_text : res.error_message) +
                   "\"}",
               true, false);

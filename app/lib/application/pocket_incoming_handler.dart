@@ -506,6 +506,8 @@ extension PocketIncomingHandlerExtension on PocketController {
             ? '${cleanPreview.substring(0, 60)}...'
             : cleanPreview;
         target.updatedAt = '刚刚';
+        target.updatedAtMs = DateTime.now().millisecondsSinceEpoch;
+        _sortSessionsByRecent();
         _applyAssistantStreamEntry(
           target,
           text: md,
@@ -571,6 +573,7 @@ extension PocketIncomingHandlerExtension on PocketController {
             cwd: pPath,
             title: title,
             updatedAt: '刚刚',
+            updatedAtMs: DateTime.now().millisecondsSinceEpoch,
           );
           sessions.insert(0, target);
         }

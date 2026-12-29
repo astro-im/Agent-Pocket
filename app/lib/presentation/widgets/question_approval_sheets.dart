@@ -510,7 +510,7 @@ class _ApprovalDecisionSheetState extends State<_ApprovalDecisionSheet> {
               Row(
                 children: [
                   Text(
-                    '需要你的批准',
+                    m.canReplyRemotely ? '需要你的批准' : '请在电脑端确认授权',
                     style: TextStyle(
                       fontSize: 17,
                       fontWeight: FontWeight.w700,
@@ -636,79 +636,117 @@ class _ApprovalDecisionSheetState extends State<_ApprovalDecisionSheet> {
                   ),
                 ],
               ],
-              if (isHigh) ...[
-                const SizedBox(height: 10),
-                CheckboxListTile(
-                  value: _highRiskConfirmed,
-                  onChanged: (v) => setState(() => _highRiskConfirmed = v == true),
-                  contentPadding: EdgeInsets.zero,
-                  controlAffinity: ListTileControlAffinity.leading,
-                  activeColor: p.danger,
-                  title: Text(
-                    '我已确认此高风险操作的影响，允许仅本次执行',
-                    style: TextStyle(fontSize: 12.5, color: p.danger),
+              if (!m.canReplyRemotely) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: p.warning.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: p.warning.withValues(alpha: 0.35)),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.desktop_windows_rounded, size: 18, color: p.warning),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '该操作由电脑端原生安全弹窗触发，上游未提供远程提交接口。请在电脑窗口完成确认或拒绝，处理后手机端会自动同步状态。',
+                          style: TextStyle(fontSize: 12.5, color: p.text, height: 1.45),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-              ],
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: p.danger,
-                        side: BorderSide(color: p.danger.withValues(alpha: 0.5)),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                      ),
-                      onPressed: () => _decide('deny'),
-                      child: const Text('拒绝', style: TextStyle(fontWeight: FontWeight.w600)),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: FilledButton(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: isHigh ? p.danger : p.accent,
-                        foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                      ),
-                      onPressed: (isExpired || (isHigh && !_highRiskConfirmed))
-                          ? null
-                          : () => _decide('allow_once'),
-                      child: const Text(
-                        '仅本次允许',
-                        style: TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              if (!isHigh)
+                const SizedBox(height: 12),
                 OutlinedButton(
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: p.accent,
-                    side: BorderSide(color: p.accent.withValues(alpha: 0.45)),
+                    foregroundColor: p.text,
+                    side: BorderSide(color: p.border),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    padding: const EdgeInsets.symmetric(vertical: 11),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
                   ),
-                  onPressed: isExpired ? null : () => _decide('allow_session'),
-                  child: const Text('本任务允许（中低风险不再询问）'),
-                )
-              else
-                TextButton(
-                  style: TextButton.styleFrom(foregroundColor: p.text2),
-                  onPressed: () => _decide('abort'),
-                  child: const Text('中断当前任务'),
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('知道了', style: TextStyle(fontWeight: FontWeight.w600)),
                 ),
+              ] else ...[
+                if (isHigh) ...[
+                  const SizedBox(height: 10),
+                  CheckboxListTile(
+                    value: _highRiskConfirmed,
+                    onChanged: (v) => setState(() => _highRiskConfirmed = v == true),
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    activeColor: p.danger,
+                    title: Text(
+                      '我已确认此高风险操作的影响，允许仅本次执行',
+                      style: TextStyle(fontSize: 12.5, color: p.danger),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: p.danger,
+                          side: BorderSide(color: p.danger.withValues(alpha: 0.5)),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                        onPressed: () => _decide('deny'),
+                        child: const Text('拒绝', style: TextStyle(fontWeight: FontWeight.w600)),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: isHigh ? p.danger : p.accent,
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                        onPressed: (isExpired || (isHigh && !_highRiskConfirmed))
+                            ? null
+                            : () => _decide('allow_once'),
+                        child: const Text(
+                          '仅本次允许',
+                          style: TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                if (!isHigh)
+                  OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: p.accent,
+                      side: BorderSide(color: p.accent.withValues(alpha: 0.45)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      padding: const EdgeInsets.symmetric(vertical: 11),
+                    ),
+                    onPressed: isExpired ? null : () => _decide('allow_session'),
+                    child: const Text('本任务允许（中低风险不再询问）'),
+                  )
+                else
+                  TextButton(
+                    style: TextButton.styleFrom(foregroundColor: p.text2),
+                    onPressed: () => _decide('abort'),
+                    child: const Text('中断当前任务'),
+                  ),
+              ],
             ],
           ),
         ),

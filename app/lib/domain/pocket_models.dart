@@ -628,6 +628,7 @@ class PocketSession {
   String cwd;
   String title;
   String updatedAt;
+  int updatedAtMs;
   final List<ChatEntry> messages;
   bool running;
   bool loadingHistory;
@@ -648,6 +649,7 @@ class PocketSession {
     required this.cwd,
     required this.title,
     this.updatedAt = '',
+    this.updatedAtMs = 0,
     List<ChatEntry>? messages,
     this.running = false,
     this.loadingHistory = false,
@@ -718,6 +720,7 @@ class PocketSession {
       'cwd': cwd,
       'title': title,
       if (updatedAt.isNotEmpty) 'updated_at': updatedAt,
+      if (updatedAtMs > 0) 'updated_at_ms': updatedAtMs,
       if (unreadCount > 0) 'unread_count': unreadCount,
       if (lastPreview.isNotEmpty) 'last_preview': lastPreview,
       if (needsAttention) 'needs_attention': true,
@@ -750,6 +753,7 @@ class PocketSession {
       cwd: (j['cwd'] ?? '').toString(),
       title: (j['title'] ?? '').toString(),
       updatedAt: (j['updated_at'] ?? '').toString(),
+      updatedAtMs: (j['updated_at_ms'] as num?)?.toInt() ?? 0,
       messages: parsedMsgs,
       running: false,
       loadingHistory: false,

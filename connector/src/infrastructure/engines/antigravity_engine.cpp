@@ -902,6 +902,19 @@ PendingInteraction AntigravityEngine::DetectPendingQuestion(const std::string& s
           bool answered = (done_generics >= std::max<size_t>(1, tcs.size())) || answered_text;
           if (!answered && tc.contains("args") && tc["args"].is_object() &&
               tc["args"].contains("questions")) {
+            // For active mobile-driven sessions, give pre_ask_question.py a short grace window
+            // after PLANNER_RESPONSE is written to transcript.jsonl to create
+            // pending/<sid>.question.json before falling back to read-only desktop mode.
+            std::string active_path =
+                HomeDir() + "/.agent-pocket/agy-bridge/sessions/" + session_id + ".active";
+            if (PathExists(active_path)) {
+              int64_t created_sec =
+                  agy_approval::ParseIso8601UtcEpochSec(JsonString(d, "created_at"));
+              int64_t now_sec = agy_approval::NowEpochSec();
+              if (created_sec > 0 && (now_sec - created_sec) < 8) {
+                return out;
+              }
+            }
             nlohmann::json qs;
             const auto& raw_qs = tc["args"]["questions"];
             if (raw_qs.is_string()) {

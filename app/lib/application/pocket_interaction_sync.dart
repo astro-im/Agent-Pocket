@@ -148,6 +148,7 @@ extension PocketInteractionSyncExtension on PocketController {
         cwd: (payload['project_path'] ?? '').toString(),
         title: (payload['title'] ?? rsid).toString(),
         updatedAt: '刚刚',
+        updatedAtMs: DateTime.now().millisecondsSinceEpoch,
       );
       sessions.insert(0, target);
       return target;
@@ -224,10 +225,43 @@ extension PocketInteractionSyncExtension on PocketController {
           _findSession(payload, senderUid: ev.senderUserId);
       final approvalId = (payload['approval_id'] ?? '').toString().trim();
       final decision = (payload['decision'] ?? '').toString();
-      if (approvalId.isNotEmpty && payload['ok'] != false) {
+      final ok = payload['ok'] != false;
+      final code = (payload['code'] ?? '').toString().trim();
+      final message = (payload['message'] ?? '').toString().trim();
+      if (approvalId.isNotEmpty && ok) {
         _approvalSync.rememberResolved(approvalId);
       }
       if (target != null && approvalId.isNotEmpty) {
+        if (!ok) {
+          if (code == 'APPROVAL_EXPIRED') {
+            _approvalSync.rememberResolved(approvalId);
+            _approvalSync.openedFromApprovalNoticeSessions.remove(target.localId);
+            for (final m in target.messages) {
+              if (m.kind == MessageKind.approval && m.approvalId == approvalId) {
+                m.approvalDecision = 'handled_on_desktop';
+              }
+            }
+            _recomputeSessionAttention(target);
+            target.running = false;
+          } else {
+            for (final m in target.messages) {
+              if (m.kind == MessageKind.approval && m.approvalId == approvalId) {
+                m.approvalDecision = null;
+              }
+            }
+            _recomputeSessionAttention(target);
+            target.running = false;
+          }
+          if (message.isNotEmpty) {
+            target.messages.add(ChatEntry(
+              kind: MessageKind.error,
+              text: message,
+            ));
+          }
+          _scheduleSaveWorkspaceCache(immediate: true);
+          _emitChange();
+          return true;
+        }
         _approvalSync.openedFromApprovalNoticeSessions.remove(target.localId);
         _markPendingApprovalsResolved(
           target,
@@ -350,14 +384,15 @@ extension PocketInteractionSyncExtension on PocketController {
               }
             }
             bool addedAny = false;
+            bool updatedAny = false;
             for (final item in parsedItems) {
-              final dup = target.messages.any(
+              final existingIdx = target.messages.indexWhere(
                 (m) =>
                     m.kind == MessageKind.question &&
                     m.selectedOption == null &&
                     m.text == item.text,
               );
-              if (!dup) {
+              if (existingIdx < 0) {
                 addedAny = true;
                 target.messages.add(ChatEntry(
                   kind: MessageKind.question,
@@ -368,6 +403,34 @@ extension PocketInteractionSyncExtension on PocketController {
                   allowCustom: item.allowCustom,
                   questionGroupId: batchGroupId,
                 ));
+              } else {
+                final existing = target.messages[existingIdx];
+                final nextOptions =
+                    item.options.isNotEmpty ? item.options : existing.options;
+                final nextGroupId = existing.questionGroupId.isNotEmpty
+                    ? existing.questionGroupId
+                    : batchGroupId;
+                final changed = existing.canReplyRemotely != canReply ||
+                    existing.isMultiSelect != item.isMulti ||
+                    existing.allowCustom != item.allowCustom ||
+                    existing.questionGroupId != nextGroupId ||
+                    existing.options.join('\u0000') != nextOptions.join('\u0000');
+                if (changed) {
+                  updatedAny = true;
+                  target.messages[existingIdx] = ChatEntry(
+                    kind: MessageKind.question,
+                    text: existing.text,
+                    options: nextOptions,
+                    canReplyRemotely: canReply,
+                    isMultiSelect: item.isMulti,
+                    allowCustom: item.allowCustom,
+                    questionGroupId: nextGroupId,
+                    at: existing.at,
+                    messageId: existing.messageId,
+                    clientNonce: existing.clientNonce,
+                    status: existing.status,
+                  );
+                }
               }
             }
             if (addedAny) {
@@ -376,8 +439,10 @@ extension PocketInteractionSyncExtension on PocketController {
                   isBatch ? '共 ${parsedItems.length} 题 · $firstQ' : firstQ;
               _notifyNewReply(target, noticeText, isQuestion: true);
             }
-            _scheduleSaveWorkspaceCache(immediate: true);
-            _emitChange();
+            if (addedAny || updatedAny || target.needsAttention) {
+              _scheduleSaveWorkspaceCache(immediate: true);
+              _emitChange();
+            }
           }
         }
       }
@@ -407,8 +472,8 @@ extension PocketInteractionSyncExtension on PocketController {
     if (kind == 'session.status') {
       final target = _findSessionExact(payload, senderUid: ev.senderUserId);
       if (target != null) {
-        final shortUpd = _shortTime((payload['updated_at'] ?? '').toString());
-        if (shortUpd.isNotEmpty) target.updatedAt = shortUpd;
+        _applyRemoteUpdatedAt(target, (payload['updated_at'] ?? '').toString());
+        _sortSessionsByRecent();
         if (payload.containsKey('running') &&
             !target.hasPendingApproval &&
             !target.hasUnansweredQuestion) {

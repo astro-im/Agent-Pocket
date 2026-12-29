@@ -173,6 +173,31 @@ void main() {
     ]);
   });
 
+  testWidgets('ApprovalCardMessageRenderer hides remote decision buttons when canReplyRemotely is false', (
+    tester,
+  ) async {
+    final actions = _FakeMessageActions();
+    final entry = ChatEntry(
+      kind: MessageKind.approval,
+      text: '桌面授权 · 部署服务',
+      canReplyRemotely: false,
+      approvalId: 'agy_native_10',
+      approvalActionTitle: '桌面授权 · 部署服务',
+      approvalCommand: 'scp a root@host:/opt/',
+      approvalRisk: 'high',
+    );
+
+    await tester.pumpWidget(_wrapShell(entry, actions));
+    expect(find.text('拒绝'), findsNothing);
+    expect(find.text('查看详情并处理'), findsNothing);
+    expect(find.text('查看详情'), findsOneWidget);
+    expect(find.textContaining('电脑端原生安全弹窗'), findsOneWidget);
+
+    await tester.tap(find.text('查看详情'));
+    await tester.pump();
+    expect(actions.log, ['approvalSheet:agy_native_10']);
+  });
+
   testWidgets('MessageRowShell renders recalled pill and user failed resend button', (
     tester,
   ) async {

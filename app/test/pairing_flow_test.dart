@@ -583,4 +583,54 @@ void main() {
     expect(sdk.deletedConversations, contains('c_HOST_UNINST'));
     expect(sdk.removedContacts, contains('HOST_UNINST'));
   });
+
+  test('sessions sort by true epoch timestamp across machines and year boundaries', () async {
+    ctrl.machines.addAll([
+      PairedMachine(nodeUid: 'MAC_MINI', hostName: 'Mac-mini', online: true),
+      PairedMachine(nodeUid: 'MAC_BOOK', hostName: 'MacBook', online: true),
+    ]);
+    ctrl.pairedNodeUid = 'MAC_MINI';
+    ctrl.pairedHostName = 'Mac-mini';
+
+    // Mac mini has an older December 2026 session; MacBook has a newer January 2027 session.
+    // Lexicographical MM-DD sort would wrongly put "12-29" ahead of "01-01".
+    sdk.emitCustom(_customEvent('MAC_MINI', {
+      'v': 1,
+      'kind': 'node.sessions',
+      'payload': {
+        'sig': 's_mini',
+        'sessions': [
+          {
+            'tool_id': 'antigravity',
+            'runtime_session_id': 's_dec',
+            'title': 'Dec 2026 Mini',
+            'updated_at': '2026-12-29T10:00:00Z',
+          },
+        ],
+      },
+    }, 20));
+    sdk.emitCustom(_customEvent('MAC_BOOK', {
+      'v': 1,
+      'kind': 'node.sessions',
+      'payload': {
+        'sig': 's_book',
+        'sessions': [
+          {
+            'tool_id': 'antigravity',
+            'runtime_session_id': 's_jan',
+            'title': 'Jan 2027 Book',
+            'updated_at': '2027-01-01T08:00:00Z',
+          },
+        ],
+      },
+    }, 21));
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(ctrl.sessions.map((s) => s.runtimeSessionId).toList(), ['s_jan', 's_dec']);
+    expect(ctrl.sessions.first.updatedAtMs, greaterThan(ctrl.sessions.last.updatedAtMs));
+
+    // Verify updatedAtMs round-trips through JSON cache serialization.
+    final roundTripped = PocketSession.fromJson(ctrl.sessions.first.toJson());
+    expect(roundTripped.updatedAtMs, ctrl.sessions.first.updatedAtMs);
+  });
 }

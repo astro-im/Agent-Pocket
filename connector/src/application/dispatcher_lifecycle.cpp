@@ -605,7 +605,9 @@ void ConnectorDispatcher::PollDesktopActivity() {
       if (has_state_change) {
         auto pending_q = DetectPendingToolQuestion(s.tool_id, s.session_id);
         if (pending_q.found) {
-          if (RememberPendingQuestionLocked(s.tool_id, s.session_id, client_sid, pending_q.data_json)) {
+          std::string q_sig =
+              (pending_q.can_reply_remotely ? "1:" : "0:") + pending_q.data_json;
+          if (RememberPendingQuestionLocked(s.tool_id, s.session_id, client_sid, q_sig)) {
             emit_interaction("question.request", pending_q);
           }
           continue;

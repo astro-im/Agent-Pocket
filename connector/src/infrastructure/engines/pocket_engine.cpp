@@ -3,6 +3,7 @@
 #include "application/engine_registry.hpp"
 #include "infrastructure/engines/codex_engine.hpp"
 #include "infrastructure/os/engine_helpers.hpp"
+#include "infrastructure/storage/json_sqlite_helpers.hpp"
 #include "infrastructure/storage/jsonl_mirror_store.hpp"
 #include "shell_util.hpp"
 
@@ -150,9 +151,10 @@ ActionResult PocketEngine::CreateSession(const std::string& cwd,
     fs::create_directories(managed_dir, ec);
     std::string safe_title = title.empty() ? JsonlMirrorStore::TruncateUtf8Safe(prompt, 42) : title;
     std::ofstream out(managed_dir + "/" + sid + ".jsonl");
+    std::string now_iso = FormatEpochIsoUtc(static_cast<double>(JsonlMirrorStore::NowMs()));
     out << "{\"type\":\"meta\",\"backend\":\"codex\",\"backend_tid\":\"" << JsonEscape(tid)
         << "\",\"cwd\":\"" << JsonEscape(cwd) << "\",\"title\":\"" << JsonEscape(safe_title)
-        << "\",\"updated_at\":\"刚刚\"}\n";
+        << "\",\"updated_at\":\"" << JsonEscape(now_iso) << "\"}\n";
     out << "{\"role\":\"user\",\"text\":\"" << JsonEscape(prompt) << "\"}\n";
     out << "{\"role\":\"assistant\",\"text\":\"" << JsonEscape(reply) << "\"}\n";
     res.ok = true;

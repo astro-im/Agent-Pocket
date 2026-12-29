@@ -255,6 +255,8 @@ extension PocketMediaActionsExtension on PocketController {
     sess.running = true;
     sess.lastPreview = _attachmentPreviewLabel(cleanText, uploaded);
     sess.updatedAt = '刚刚';
+    sess.updatedAtMs = DateTime.now().millisecondsSinceEpoch;
+    _sortSessionsByRecent();
     _scheduleSaveWorkspaceCache(immediate: true);
     _emitChange();
 

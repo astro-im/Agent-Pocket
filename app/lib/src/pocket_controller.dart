@@ -238,12 +238,8 @@ class PocketController extends ChangeNotifier {
     final clean = stripMarkdownForPreview(preview);
     target.lastPreview = clean.length > 60 ? '${clean.substring(0, 60)}...' : clean;
     target.updatedAt = '刚刚';
-    // Move session with fresh activity to top of list
-    final idx = sessions.indexOf(target);
-    if (idx > 0) {
-      sessions.removeAt(idx);
-      sessions.insert(0, target);
-    }
+    target.updatedAtMs = DateTime.now().millisecondsSinceEpoch;
+    _sortSessionsByRecent();
     final currentlyViewing = isViewingDetail && activeSession?.localId == target.localId;
     final attention = isQuestion || isApproval;
     unawaited(CompletionFeedback.play(

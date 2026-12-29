@@ -268,7 +268,43 @@ class ApprovalCardMessageRenderer implements IMessageRenderer {
             ),
           ],
           const SizedBox(height: 10),
-          if (pending)
+          if (pending && !m.canReplyRemotely) ...[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: p.warning.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: p.warning.withValues(alpha: 0.35)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.desktop_windows_rounded, size: 15, color: p.warning),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '此授权由电脑端原生安全弹窗触发，请在电脑窗口点击确认或拒绝，处理后手机端将自动同步',
+                      style: TextStyle(fontSize: 12, color: p.text2, height: 1.4),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: p.text,
+                side: BorderSide(color: p.border),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                padding: const EdgeInsets.symmetric(vertical: 10),
+              ),
+              icon: const Icon(Icons.visibility_outlined, size: 16),
+              label: const Text('查看详情', style: TextStyle(fontSize: 13)),
+              onPressed: () => ctx.actions.onOpenApprovalSheet(context, m),
+            ),
+          ] else if (pending)
             Row(
               children: [
                 Expanded(

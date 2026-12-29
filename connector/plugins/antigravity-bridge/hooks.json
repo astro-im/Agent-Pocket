@@ -21,7 +21,7 @@
           {
             "type": "command",
             "command": "python3 ./hooks/pre_ask_question.py",
-            "timeout": 180
+            "timeout": 600
           }
         ]
       },

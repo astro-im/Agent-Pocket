@@ -152,6 +152,7 @@ extension PocketSessionActionsExtension on PocketController {
       cwd: cwd,
       title: prompt.length > 24 ? '${prompt.substring(0, 24)}...' : prompt,
       updatedAt: '刚刚',
+      updatedAtMs: DateTime.now().millisecondsSinceEpoch,
       messages: [entry],
       running: true,
       model: model,
@@ -326,7 +327,12 @@ extension PocketSessionActionsExtension on PocketController {
     String reason = '',
   }) async {
     final sess = activeSession;
-    if (!isPaired || sess == null || entry.approvalDecision != null) return;
+    if (!isPaired ||
+        sess == null ||
+        !entry.canReplyRemotely ||
+        entry.approvalDecision != null) {
+      return;
+    }
     if (entry.approvalId.isEmpty) return;
     entry.approvalDecision = decision;
     final stillPending = sess.messages.any(
