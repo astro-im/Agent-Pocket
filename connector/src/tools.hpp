@@ -22,7 +22,7 @@ struct SessionOptions {
 };
 
 struct ToolCheckResult {
-  std::string id;            // "antigravity" | "codex" | "dsh" | "cursor" | "workbuddy" | "qwen"
+  std::string id;            // "antigravity" | "codex" | "dsh" | "cursor" | "workbuddy" | "qwen" | "opencode"
   std::string display_name;
   ToolState state = ToolState::kNotInstalled;
   bool app_running = false;

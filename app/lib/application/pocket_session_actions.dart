@@ -6,7 +6,57 @@ extension PocketSessionActionsExtension on PocketController {
     return uid.isNotEmpty ? uid : (pairedNodeUid ?? '');
   }
 
-  Future<void> _requestSessionHistory(PocketSession sess, {required bool showLoading}) async {
+  Future<void> _requestSessionHistory(
+    PocketSession sess, {
+    required bool showLoading,
+    bool coalesce = false,
+  }) async {
+    final targetNodeUid = _targetNodeUidFor(sess);
+    if (!relayReady || targetNodeUid.isEmpty || sess.runtimeSessionId.isEmpty) return;
+
+    if (coalesce && !showLoading) {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final lastMs = _lastHistorySendMs[sess.localId] ?? 0;
+      const minGapMs = 1200;
+      if (lastMs > 0 && nowMs - lastMs < minGapMs) {
+        if (!_historyDebounceTimers.containsKey(sess.localId)) {
+          final waitMs = minGapMs - (nowMs - lastMs);
+          _historyDebounceTimers[sess.localId] = Timer(
+            Duration(milliseconds: waitMs < 250 ? 250 : waitMs),
+            () {
+              _historyDebounceTimers.remove(sess.localId);
+              unawaited(_sendSessionHistoryRequest(
+                sess,
+                showLoading: false,
+                recordCoalesceTimestamp: true,
+              ));
+            },
+          );
+        }
+        return;
+      }
+      _historyDebounceTimers.remove(sess.localId)?.cancel();
+      await _sendSessionHistoryRequest(
+        sess,
+        showLoading: false,
+        recordCoalesceTimestamp: true,
+      );
+      return;
+    }
+
+    _historyDebounceTimers.remove(sess.localId)?.cancel();
+    await _sendSessionHistoryRequest(
+      sess,
+      showLoading: showLoading,
+      recordCoalesceTimestamp: false,
+    );
+  }
+
+  Future<void> _sendSessionHistoryRequest(
+    PocketSession sess, {
+    required bool showLoading,
+    required bool recordCoalesceTimestamp,
+  }) async {
     final targetNodeUid = _targetNodeUidFor(sess);
     if (!relayReady || targetNodeUid.isEmpty || sess.runtimeSessionId.isEmpty) return;
     _historyTimers.remove(sess.localId)?.cancel();
@@ -25,6 +75,9 @@ extension PocketSessionActionsExtension on PocketController {
     }
     try {
       final nowMs = DateTime.now().millisecondsSinceEpoch;
+      if (recordCoalesceTimestamp) {
+        _lastHistorySendMs[sess.localId] = nowMs;
+      }
       _historyReqSentAtMs[sess.localId] = nowMs;
       _traceLog(
         'sync',

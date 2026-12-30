@@ -348,7 +348,9 @@ void RelayClient::OnConnectionWatch(const void* raw_snapshot, void* user_data) {
   auto* self = static_cast<RelayClient*>(user_data);
   const auto* snap = static_cast<const im_sdk_connection_snapshot_t*>(raw_snapshot);
   if (!self || !snap) return;
-  const bool is_online = (snap->availability == 2 || snap->availability == 3);
+  // SdkAvailability: 0=offline, 1=connecting, 2=online, 3=reconnecting, 4=degraded, 5=suspended
+  const bool is_online =
+      (snap->availability == 2 || snap->availability == 4) && snap->reconnect_active == 0;
   if (is_online) {
     if (self->conn_had_online_ && self->conn_was_disconnected_) {
       self->conn_was_disconnected_ = false;

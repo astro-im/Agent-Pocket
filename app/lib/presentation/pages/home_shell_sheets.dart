@@ -476,6 +476,7 @@ extension _HomeShellSheets on _HomeShellState {
                         'cursor',
                         'workbuddy',
                         'qwen',
+                        'opencode',
                       ];
                       if (c.tools.isEmpty) return fallbackIds;
                       final installed = c.tools

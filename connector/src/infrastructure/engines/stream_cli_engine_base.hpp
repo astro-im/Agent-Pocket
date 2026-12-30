@@ -30,7 +30,20 @@ class StreamCliEngineBase : public IAgentEngine {
   ActionResult DeleteSession(const std::string& session_id) override;
 
  protected:
+  struct StreamEventSlice {
+    std::string session_id;
+    std::string assistant_text;
+    std::string result_text;
+    bool has_result = false;
+    bool result_is_error = false;
+  };
+
   // Hooks implemented by each concrete CLI / Buddy engine.
+  virtual std::string ExecutionMode() const { return "summary_handoff"; }
+  virtual bool ParseStreamJsonLine(const std::string& /*line*/,
+                                   StreamEventSlice* /*out*/) const {
+    return false;
+  }
   virtual bool IsCliAvailable() const = 0;
   virtual bool IsCliLoggedIn() const = 0;
   virtual std::string CliMissingMessage() const = 0;

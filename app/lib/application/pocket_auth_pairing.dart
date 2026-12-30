@@ -385,7 +385,11 @@ extension PocketAuthPairingExtension on PocketController {
         unawaited(syncMachinesFromContacts());
         final active = activeSession;
         if (isViewingDetail && active != null && active.runtimeSessionId.isNotEmpty) {
-          unawaited(_requestSessionHistory(active, showLoading: active.messages.isEmpty));
+          unawaited(_requestSessionHistory(
+            active,
+            showLoading: active.messages.isEmpty,
+            coalesce: active.messages.isNotEmpty,
+          ));
         }
         return true;
       }
@@ -408,7 +412,11 @@ extension PocketAuthPairingExtension on PocketController {
         unawaited(syncMachinesFromContacts());
         final active = activeSession;
         if (isViewingDetail && active != null && active.runtimeSessionId.isNotEmpty) {
-          unawaited(_requestSessionHistory(active, showLoading: active.messages.isEmpty));
+          unawaited(_requestSessionHistory(
+            active,
+            showLoading: active.messages.isEmpty,
+            coalesce: active.messages.isNotEmpty,
+          ));
         }
         return true;
       }
@@ -745,6 +753,11 @@ extension PocketAuthPairingExtension on PocketController {
       t.cancel();
     }
     _historyTimers.clear();
+    for (final t in _historyDebounceTimers.values) {
+      t.cancel();
+    }
+    _historyDebounceTimers.clear();
+    _lastHistorySendMs.clear();
     syncing = false;
     try {
       await _sdk.logout();
@@ -861,9 +874,11 @@ extension PocketAuthPairingExtension on PocketController {
         _emitChange();
         return;
       }
-      // Fallback: if the peer already accepted the friend request (is now in our
-      // contact list) but the large pair.ack packet was dropped or delayed, send
-      // a lightweight node.sync so node.meta can complete pairing immediately.
+      // Fallback: if the peer already accepted the friend request (or IM
+      // auto-restored a one-sided friendship without pushing FriendRequest),
+      // send CUSTOM(pair.verify) carrying the 6-char pairing code so an
+      // unpaired desktop can verify & lock owner directly, plus node.sync
+      // for legacy desktops whose pair.ack was dropped after locking owner.
       try {
         final contacts = await _sdk.listContacts();
         if (pairState != PairState.connecting || _pendingPairUid != uid) return;
@@ -872,7 +887,8 @@ extension PocketAuthPairingExtension on PocketController {
           final nowMs = DateTime.now().millisecondsSinceEpoch;
           if (_shouldSendAutoNodeSync(uid, nowMs)) {
             _lastNodeSyncSentMs[uid] = nowMs;
-            _traceLog('pair', 'contact $uid already accepted -> sending fallback node.sync');
+            _traceLog('pair', 'contact $uid already in friends -> sending pair.verify + node.sync');
+            _sendPairVerifyEnvelope(uid, code);
             unawaited(_sdk
                 .sendCustom(
                   toUid: uid,
@@ -884,6 +900,24 @@ extension PocketAuthPairingExtension on PocketController {
         }
       } catch (_) {}
     } catch (_) {}
+  }
+
+  void _sendPairVerifyEnvelope(String uid, String code) {
+    final attemptTs = _pairSentAtMs > 0
+        ? _pairSentAtMs
+        : DateTime.now().millisecondsSinceEpoch;
+    unawaited(_sdk
+        .sendCustom(
+          toUid: uid,
+          envelope: {
+            'v': 1,
+            'kind': 'pair.verify',
+            'id': 'pair_verify_${uid}_$attemptTs',
+            'code': code.trim().toUpperCase(),
+          },
+          needPersist: false,
+        )
+        .catchError((_) {}));
   }
 
   Future<void> pairWithCode(String rawInput) async {
@@ -914,6 +948,7 @@ extension PocketAuthPairingExtension on PocketController {
     _emitChange();
 
     try {
+      var retriedAlreadyFriend = false;
       try {
         await _sdk.sendFriendRequest(uid, code);
       } catch (e) {
@@ -926,11 +961,20 @@ extension PocketAuthPairingExtension on PocketController {
           _traceLog('pair', 'sendFriendRequest reported already-friend for $uid; removing & retrying');
           await _sdk.removeContact(uid);
           await _sdk.sendFriendRequest(uid, code);
+          retriedAlreadyFriend = true;
         } else {
           rethrow;
         }
       }
       if (pairState == PairState.connecting && _pendingPairUid == uid) {
+        if (retriedAlreadyFriend) {
+          // One-sided removeContact + re-add may be auto-accepted by IM without
+          // pushing FriendRequest to desktop; send direct pair.verify immediately.
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          _lastNodeSyncSentMs[uid] = nowMs;
+          _traceLog('pair', 'already-friend retry succeeded for $uid -> sending direct pair.verify');
+          _sendPairVerifyEnvelope(uid, code);
+        }
         _startPairRejectPoll(uid, code);
       }
     } catch (e) {

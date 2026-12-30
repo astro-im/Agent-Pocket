@@ -41,6 +41,30 @@ bool ConnectorDispatcher::HandleSessionCommand(const std::string& kind,
     std::string client_sid = ExtractJsonStringField(ev.custom_data, "session_id");
     std::string tool = ExtractJsonStringField(ev.custom_data, "tool");
     std::string sid = ExtractJsonStringField(ev.custom_data, "runtime_session_id");
+    {
+      const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 t0.time_since_epoch())
+                                 .count();
+      const std::string dedup_key = owner_user_id_ + "|" + client_sid + "|" + tool + "|" + sid;
+      std::lock_guard<std::mutex> lk(read_dedup_mu_);
+      auto it = last_session_read_ms_.find(dedup_key);
+      if (it != last_session_read_ms_.end() && (now_ms - it->second) < 500) {
+        std::cout << "[PC perf] session.read deduped tool=" << tool
+                  << " sid=" << sid << " dt=" << (now_ms - it->second) << "ms\n"
+                  << std::flush;
+        return true;
+      }
+      if (last_session_read_ms_.size() > 256) {
+        for (auto mit = last_session_read_ms_.begin(); mit != last_session_read_ms_.end();) {
+          if (now_ms - mit->second > 5000) {
+            mit = last_session_read_ms_.erase(mit);
+          } else {
+            ++mit;
+          }
+        }
+      }
+      last_session_read_ms_[dedup_key] = now_ms;
+    }
     auto msgs = ReadToolSession(tool, sid, 30);
     const auto t1 = std::chrono::steady_clock::now();
     PendingInteraction pending_a;

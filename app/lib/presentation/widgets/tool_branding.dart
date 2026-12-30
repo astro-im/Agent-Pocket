@@ -43,6 +43,8 @@ class _ToolAvatar extends StatelessWidget {
         return 'assets/tools/workbuddy.png';
       case 'qwen':
         return 'assets/tools/qwen.png';
+      case 'opencode':
+        return 'assets/tools/opencode.png';
       default:
         return null;
     }
@@ -57,6 +59,7 @@ class _ToolAvatar extends StatelessWidget {
       case 'qwen':
         return const [Color(0xFFFFFFFF), Color(0xFFF3F5F9)];
       case 'cursor': // Grok Build
+      case 'opencode':
         return p.isDark
             ? const [Color(0xFF1E222B), Color(0xFF0B0D12)]
             : const [Color(0xFF232733), Color(0xFF10131A)];
@@ -587,6 +590,8 @@ String _toolDisplayName(String toolId, [AppL10n? l]) {
       return 'WorkBuddy';
     case 'qwen':
       return l?.t('千问', 'QwenWork') ?? '千问';
+    case 'opencode':
+      return 'OpenCode';
     case 'pocket':
       return l?.t('托管线程', 'Managed Thread') ?? '托管线程';
     default:

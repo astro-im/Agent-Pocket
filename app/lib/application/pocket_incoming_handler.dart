@@ -468,7 +468,7 @@ extension PocketIncomingHandlerExtension on PocketController {
         _scheduleSaveWorkspaceCache();
         _emitChange();
         if (boundNewRsid && target == activeSession) {
-          unawaited(_requestSessionHistory(target, showLoading: false));
+          unawaited(_requestSessionHistory(target, showLoading: false, coalesce: true));
         }
       }
       return;
@@ -599,7 +599,7 @@ extension PocketIncomingHandlerExtension on PocketController {
         if (!silent &&
             activeSession == target &&
             !target.messages.any((m) => m.streaming)) {
-          unawaited(_requestSessionHistory(target, showLoading: false));
+          unawaited(_requestSessionHistory(target, showLoading: false, coalesce: true));
         }
       }
       return;
@@ -786,6 +786,29 @@ extension PocketIncomingHandlerExtension on PocketController {
       final code = (payload['code'] ?? '').toString();
       final msg = (payload['message'] ?? payload['code'] ?? '未知错误').toString();
       final hint = (payload['fix_hint'] ?? '').toString();
+      if (pairState == PairState.connecting &&
+          ev.senderUserId == _pendingPairUid &&
+          (code == 'PAIR_CODE_INVALID' ||
+              code == 'PAIR_CODE_ROTATED' ||
+              code == 'ALREADY_PAIRED')) {
+        _pairTimer?.cancel();
+        _pairTimer = null;
+        _pairRejectPollTimer?.cancel();
+        _pairRejectPollTimer = null;
+        _pendingPairUid = null;
+        busy = false;
+        pairState = PairState.failed;
+        if (code == 'PAIR_CODE_ROTATED') {
+          pairMessage = '配对码错误或已过期，电脑端已自动换新码，请重新查看后输入。';
+        } else if (code == 'ALREADY_PAIRED') {
+          pairMessage = '该电脑已绑定其他账号。请在电脑终端执行 agent-pocket unpair && agent-pocket restart 后重新连接。';
+        } else {
+          pairMessage = '配对码错误或已过期，请核对电脑端显示的 6 位配对码后重试。';
+        }
+        statusBanner = pairMessage;
+        _emitChange();
+        return;
+      }
       busy = false;
       syncing = false;
       _syncTimeoutTimer?.cancel();

@@ -2,7 +2,7 @@
 name: tool-lifecycle-monitoring
 description: >-
   Guidelines and reference for monitoring desktop AI tool running state
-  (Antigravity, Codex, DSH, Grok Build/Cursor, WorkBuddy, QwenWorkCN), maintaining
+  (Antigravity, Codex, DSH, Grok Build/Cursor, WorkBuddy, QwenWorkCN, OpenCode), maintaining
   the 4-state tool model (ready / not_running / needs_setup / not_installed), and
   implementing remote desktop app launch (tool.launch) and auth (tool.login) across
   Connector (C++) and App (Flutter). Use when adding or modifying tool adapters,
@@ -33,7 +33,8 @@ Connector (`connector/src/tools.hpp`, `dispatcher.cpp`) 与 Flutter (`app/lib/sr
   - `cursor`: `(Grok Build|Cursor)\.app/Contents/MacOS/(Grok Build|Cursor)`（避免误命中系统 `CursorUIViewService`）
   - `workbuddy`: `ps -axo command` 匹配 `WorkBuddy.app/Contents/MacOS/`，并剔除 `--type=`（Electron 子进程）与 `codebuddy-lite-wb.mjs`（Connector 自身无头 CLI 子进程）
   - `qwen`: `ps -axo command` 匹配 `(QwenWorkCN|QwenWork).app/Contents/MacOS/(QwenWorkCN|QwenWork)`，并剔除 `--type=`、`cli.js`、`flash-cli-acp.mjs`
-- **Windows**：使用 `tasklist /FO CSV /NH` 匹配 `"<ExeName>.exe"`（小写比对，含 `WorkBuddy.exe`、`QwenWorkCN.exe` / `QwenWork.exe`）。
+  - `opencode`: `ps -axo command` 匹配 `OpenCode.app/Contents/MacOS/`，并剔除 `--type=`、`opencode-cli`、`serve --service`（防止将后台常驻 `opencode serve --service` 误判为桌面 GUI 窗口已启动）
+- **Windows**：使用 `tasklist /FO CSV /NH` 匹配 `"<ExeName>.exe"`（小写比对，含 `WorkBuddy.exe`、`QwenWorkCN.exe` / `QwenWork.exe`、`OpenCode.exe`）。
 - **Linux**：使用 `pgrep -fi` 匹配可执行名。
 
 ## 3. 四款工具判定矩阵
@@ -59,6 +60,10 @@ Connector (`connector/src/tools.hpp`, `dispatcher.cpp`) 与 Flutter (`app/lib/sr
 6. **千问 (QwenWorkCN)**：
    - 复用 `QwenWorkCN.app` 内置 `Contents/Resources/bin/qoderclicn`；
    - `qoderclicn status` 已登录（或配置 `QODER_PERSONAL_ACCESS_TOKEN`）即 `ready`；未登录报 `needs_setup`（同时可读 `~/.qwenworkcn/.harness/flash-cli/qwenwork/qwenwork.db` 桌面会话与工区，支持 `tool.login` 一键远程执行 `qoderclicn login` 唤起浏览器授权）。
+7. **OpenCode (`opencode`)**：
+   - 查找 `~/.opencode/bin/opencode`、`/opt/homebrew/bin/opencode`、PATH `opencode` 或桌面端内置 CLI；
+   - 走 `cli_native` 无头流式模式（`opencode run --format json --auto` + `--session <sid>` 原生续聊 + `--model` / `--agent plan` / `--file`），只读共享 `~/.local/share/opencode/opencode.db`（`project` / `session_v2` / `session_message` / `session_part`）；
+   - 本地 `opencode.db`（`credential` / `account` / `control_account`）、`auth.json` 或常见模型 API Key 环境变量就绪即 `ready`；未登录报 `needs_setup`（支持 `tool.login` 一键打开 `opencode auth login` 授权终端）；桌面端与 CLI 均未安装时严格报 `not_installed`。
 
 ## 4. 远程启动协议 (`tool.launch` / `tool.launched`)
 

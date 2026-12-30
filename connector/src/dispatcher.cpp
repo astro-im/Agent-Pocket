@@ -179,6 +179,37 @@ bool ConnectorDispatcher::ConsumeClearedQuestion(const std::string& tool,
   return ConsumeClearedQuestionLocked(tool, sid, out_client_sid, out_data_json);
 }
 
+ConnectorDispatcher::PairVerifyStatus ConnectorDispatcher::VerifyPairingCode(
+    const std::string& requester_id,
+    const std::string& raw_code,
+    PairingCode* out_rotated_pair) {
+  std::string code = Trim(raw_code);
+  for (char& c : code) {
+    if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+  }
+
+  std::lock_guard<std::mutex> plk(pair_mu_);
+  if (!owner_user_id_.empty()) {
+    return owner_user_id_ == requester_id ? PairVerifyStatus::kSameOwner
+                                          : PairVerifyStatus::kAlreadyOtherOwner;
+  }
+  if (NowSec() > pairing_.expires_at_sec || code.empty() || code != pairing_.one_time_code) {
+    ++pairing_.failed_attempts;
+    if (pairing_.failed_attempts >= 3 || NowSec() > pairing_.expires_at_sec) {
+      pairing_ = RelayClient::GeneratePairingCode(pairing_.endpoint_short_id);
+      WritePairingQrFiles(state_dir_, pairing_);
+      if (out_rotated_pair) *out_rotated_pair = pairing_;
+      return PairVerifyStatus::kRotated;
+    }
+    return PairVerifyStatus::kInvalid;
+  }
+  owner_user_id_ = requester_id;
+  owner_pub_key_ = "im_friend_verified";
+  SaveOwnerState();
+  RemovePairingQrFiles(state_dir_);
+  return PairVerifyStatus::kAccepted;
+}
+
 bool ConnectorDispatcher::HandleFriendRequest(const FriendRequestEvent& req) {
   if (revoked_.load()) return false;
   if (req.status != 0 || req.request_id <= 0 || req.requester_id.empty()) return false;
@@ -188,46 +219,14 @@ bool ConnectorDispatcher::HandleFriendRequest(const FriendRequestEvent& req) {
   if (seen_friend_req_ids_.size() > 1024) seen_friend_req_ids_.clear();
   seen_friend_req_ids_.insert(req.request_id);
 
-  std::string code = Trim(req.message);
-  for (char& c : code) {
-    if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
-  }
-
-  bool already_other_owner = false;
-  bool same_owner = false;
-  bool invalid = false;
-  bool rotated = false;
   PairingCode rotated_pair;
-  {
-    std::lock_guard<std::mutex> plk(pair_mu_);
-    if (!owner_user_id_.empty()) {
-      if (owner_user_id_ == req.requester_id) {
-        same_owner = true;
-      } else {
-        already_other_owner = true;
-      }
-    } else if (NowSec() > pairing_.expires_at_sec || code != pairing_.one_time_code) {
-      invalid = true;
-      ++pairing_.failed_attempts;
-      if (pairing_.failed_attempts >= 3 || NowSec() > pairing_.expires_at_sec) {
-        pairing_ = RelayClient::GeneratePairingCode(pairing_.endpoint_short_id);
-        WritePairingQrFiles(state_dir_, pairing_);
-        rotated = true;
-        rotated_pair = pairing_;
-      }
-    } else {
-      owner_user_id_ = req.requester_id;
-      owner_pub_key_ = "im_friend_verified";
-      SaveOwnerState();
-      RemovePairingQrFiles(state_dir_);
-    }
-  }
-
-  if (already_other_owner) {
+  PairVerifyStatus st = VerifyPairingCode(req.requester_id, req.message, &rotated_pair);
+  if (st == PairVerifyStatus::kAlreadyOtherOwner) {
     if (friend_actions_.reject) friend_actions_.reject(req.request_id, "ALREADY_PAIRED");
     return false;
   }
-  if (invalid) {
+  if (st == PairVerifyStatus::kInvalid || st == PairVerifyStatus::kRotated) {
+    bool rotated = (st == PairVerifyStatus::kRotated);
     if (rotated) {
       std::cout << "\n  [安全换码] 配对码已失效并自动换新: " << rotated_pair.Formatted() << "\n"
                 << RenderPairingQrTerminal(rotated_pair, "    ") << std::flush;
@@ -239,7 +238,7 @@ bool ConnectorDispatcher::HandleFriendRequest(const FriendRequestEvent& req) {
   }
 
   if (friend_actions_.accept && !friend_actions_.accept(req.request_id)) {
-    if (!same_owner) {
+    if (st == PairVerifyStatus::kAccepted) {
       std::lock_guard<std::mutex> plk(pair_mu_);
       ClearOwnerState();
       WritePairingQrFiles(state_dir_, pairing_);
@@ -251,6 +250,38 @@ bool ConnectorDispatcher::HandleFriendRequest(const FriendRequestEvent& req) {
   // Send a tiny, instant pair.ack first so the mobile sheet closes immediately
   // without waiting for a full tool/session scan or risking single-packet size limits.
   SendReply(req.requester_id, "pair.ack",
+            "{\"host\":\"" + JsonEscape(HostName()) + "\"," + BuildVersionFieldsJson() + "}",
+            true, true);
+  return true;
+}
+
+bool ConnectorDispatcher::HandlePairVerify(const IncomingCustomEvent& ev) {
+  std::string code = ExtractJsonStringField(ev.custom_data, "code");
+  PairingCode rotated_pair;
+  PairVerifyStatus st = VerifyPairingCode(ev.sender_user_id, code, &rotated_pair);
+  if (st == PairVerifyStatus::kAlreadyOtherOwner) {
+    SendReply(ev.sender_user_id, "error",
+              "{\"code\":\"ALREADY_PAIRED\",\"message\":\"该电脑已绑定其他账号\","
+              "\"fix_hint\":\"请在电脑终端执行 agent-pocket unpair && agent-pocket restart 后重新连接\"}",
+              true, true);
+    return false;
+  }
+  if (st == PairVerifyStatus::kInvalid || st == PairVerifyStatus::kRotated) {
+    bool rotated = (st == PairVerifyStatus::kRotated);
+    if (rotated) {
+      std::cout << "\n  [安全换码] 配对码已失效并自动换新: " << rotated_pair.Formatted() << "\n"
+                << RenderPairingQrTerminal(rotated_pair, "    ") << std::flush;
+    }
+    SendReply(ev.sender_user_id, "error",
+              std::string("{\"code\":\"") + (rotated ? "PAIR_CODE_ROTATED" : "PAIR_CODE_INVALID") +
+                  "\",\"message\":\"" +
+                  (rotated ? "配对码错误或已过期，电脑端已自动换新码" : "配对码错误或已过期") + "\"}",
+              true, true);
+    return false;
+  }
+
+  std::cout << "\n  ✓ 好友直连配对验证通过，已绑定主人账号: " << ev.sender_user_id << "\n" << std::flush;
+  SendReply(ev.sender_user_id, "pair.ack",
             "{\"host\":\"" + JsonEscape(HostName()) + "\"," + BuildVersionFieldsJson() + "}",
             true, true);
   return true;
@@ -273,6 +304,13 @@ bool ConnectorDispatcher::HandleIncoming(const IncomingCustomEvent& ev) {
     if (seen_cmd_ids_.count(cmd_id) > 0) return false;
     if (seen_cmd_ids_.size() > 4096) seen_cmd_ids_.clear();
     seen_cmd_ids_.insert(cmd_id);
+  }
+
+  // Allow direct code verification when peers are already IM friends
+  // (e.g. after one-sided contact removal / unpair where IM auto-restores friendship
+  // without pushing a pending FriendRequest).
+  if (kind == "pair.verify") {
+    return HandlePairVerify(ev);
   }
 
   // Strict owner gate for every operational command

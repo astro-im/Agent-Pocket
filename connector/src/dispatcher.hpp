@@ -70,6 +70,18 @@ class ConnectorDispatcher {
   }
 
  private:
+  enum class PairVerifyStatus {
+    kAccepted,
+    kSameOwner,
+    kAlreadyOtherOwner,
+    kInvalid,
+    kRotated,
+  };
+
+  PairVerifyStatus VerifyPairingCode(const std::string& requester_id,
+                                     const std::string& raw_code,
+                                     PairingCode* out_rotated_pair);
+  bool HandlePairVerify(const IncomingCustomEvent& ev);
   void MarkPhoneActivity(const std::string& tool, const std::string& sid);
   void SyncWatchAssistantWatermark(const std::string& tool,
                                    const std::string& sid,
@@ -176,6 +188,8 @@ class ConnectorDispatcher {
   std::unordered_map<std::string, int64_t> phone_recent_sec_;
   std::string watch_tools_sig_;
   int watch_poll_count_ = 0;
+  std::mutex read_dedup_mu_;
+  std::unordered_map<std::string, int64_t> last_session_read_ms_;
   std::unordered_map<std::string, uint64_t> login_watch_gen_;
 };
 

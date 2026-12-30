@@ -18,7 +18,7 @@ ActionResult StreamCliEngineBase::CreateSession(const std::string& cwd,
   if (!JsonlMirrorStore::EnsureWorkspaceDir(cwd, &effective_cwd, &dir_err)) {
     ActionResult err_res;
     err_res.tool_id = Id();
-    err_res.mode = "summary_handoff";
+    err_res.mode = ExecutionMode();
     err_res.error_code = "WORKDIR_CREATE_FAILED";
     err_res.error_message = dir_err;
     err_res.fix_hint = "请检查目录路径与读写权限，或通过「浏览」选择有效目录后重试";
@@ -41,7 +41,7 @@ ActionResult StreamCliEngineBase::SendMessage(const std::string& session_id,
   ActionResult res;
   res.tool_id = Id();
   res.session_id = session_id;
-  res.mode = "summary_handoff";
+  res.mode = ExecutionMode();
 
   if (!IsCliAvailable()) {
     res.error_code = "TOOL_NOT_READY";
@@ -171,6 +171,22 @@ StreamCliEngineBase::TurnRunOutput StreamCliEngineBase::RunStreamTurn(
 
   auto on_line = [&](const std::string& line) {
     if (line.empty() || line[0] != '{') return;
+    StreamEventSlice custom;
+    if (ParseStreamJsonLine(line, &custom)) {
+      if (!custom.session_id.empty()) runtime_sid = custom.session_id;
+      if (!Trim(custom.assistant_text).empty()) {
+        if (!accumulated.empty()) accumulated += "\n\n";
+        accumulated += custom.assistant_text;
+        std::string report_sid = logical_session_id.empty() ? runtime_sid : logical_session_id;
+        if (on_progress) on_progress(report_sid, accumulated);
+      }
+      if (custom.has_result) {
+        got_result = true;
+        result_is_error = custom.result_is_error;
+        if (!custom.result_text.empty()) result_text = custom.result_text;
+      }
+      return;
+    }
     std::string type = ExtractJsonStringField(line, "type");
     std::string sid = ExtractJsonStringField(line, "session_id");
     if (!sid.empty()) runtime_sid = sid;

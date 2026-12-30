@@ -4,6 +4,7 @@
 #include "dispatcher.hpp"
 #include "infrastructure/engines/antigravity_project_rpc.hpp"
 #include "infrastructure/engines/grok_daemon_client.hpp"
+#include "infrastructure/engines/opencode_engine.hpp"
 #include "infrastructure/os/engine_helpers.hpp"
 #include "infrastructure/os/remote_fs_service.hpp"
 #include "infrastructure/qr/pairing_qr.hpp"
@@ -161,6 +162,30 @@ int RunConnectorSelfTest() {
     }
   }
 
+  // 0f. OpenCode NDJSON stream event & model JSON parsing
+  {
+    std::string sid, text, err_msg;
+    bool has_err = false;
+    if (!OpenCodeEngine::ParseOpenCodeJsonEvent(
+            R"({"type":"text","sessionID":"ses_abc123","part":{"type":"text","text":"你好 OpenCode"}})",
+            &sid, &text, &has_err, &err_msg) ||
+        sid != "ses_abc123" || text != "你好 OpenCode" || has_err) {
+      return fail("OpenCodeEngine::ParseOpenCodeJsonEvent text chunk");
+    }
+    sid.clear();
+    text.clear();
+    if (!OpenCodeEngine::ParseOpenCodeJsonEvent(
+            R"({"type":"error","sessionID":"ses_abc123","error":{"name":"ProviderAuthError","data":{"message":"Invalid API key"}}})",
+            &sid, &text, &has_err, &err_msg) ||
+        !has_err || err_msg != "Invalid API key") {
+      return fail("OpenCodeEngine::ParseOpenCodeJsonEvent error event");
+    }
+    if (OpenCodeEngine::FormatOpenCodeModelJson(R"({"id":"deepseek-v4.1-flash","providerID":"opencode"})") !=
+        "opencode/deepseek-v4.1-flash") {
+      return fail("OpenCodeEngine::FormatOpenCodeModelJson provider/id");
+    }
+  }
+
   // 1. 3 wrong friend-request pairing attempts must rotate code & reject with reason
   for (int i = 0; i < 3; ++i) {
     if (d.HandleFriendRequest({100 + i, "phone_1", "WRONG0", 0})) {
@@ -241,8 +266,41 @@ int RunConnectorSelfTest() {
     return fail("revoke shutdown/uninstall/remove_friend");
   }
 
+  // 7. Direct CUSTOM pair.verify fallback (when peers are already IM friends)
+  {
+    std::string tmp_dir2 = tmp_dir + "_verify";
+    fs::create_directories(tmp_dir2, ec);
+    std::vector<OutgoingEnvelope> sent2;
+    PairingCode p2 = RelayClient::GeneratePairingCode("204829");
+    ConnectorDispatcher d2(tmp_dir2, p2, [&](const OutgoingEnvelope& env) {
+      sent2.push_back(env);
+      return true;
+    });
+    if (d2.HandleIncoming({"mv1", "phone_v", "pc_2",
+                           "{\"v\":1,\"kind\":\"pair.verify\",\"id\":\"pv_bad\",\"code\":\"WRONG1\"}", "", 1, true, ""}) ||
+        sent2.empty() || sent2.back().json.find("PAIR_CODE_INVALID") == std::string::npos) {
+      return fail("pair.verify invalid code rejection");
+    }
+    if (!d2.HandleIncoming({"mv2", "phone_v", "pc_2",
+                            "{\"v\":1,\"kind\":\"pair.verify\",\"id\":\"pv_ok\",\"code\":\"" +
+                                p2.one_time_code + "\"}",
+                            "", 2, true, ""}) ||
+        !d2.IsPaired() || d2.OwnerUserId() != "phone_v" ||
+        sent2.back().json.find("\"kind\":\"pair.ack\"") == std::string::npos) {
+      return fail("pair.verify valid code lock & pair.ack");
+    }
+    if (d2.HandleIncoming({"mv3", "phone_other", "pc_2",
+                           "{\"v\":1,\"kind\":\"pair.verify\",\"id\":\"pv_other\",\"code\":\"" +
+                               p2.one_time_code + "\"}",
+                           "", 3, true, ""}) ||
+        sent2.back().json.find("ALREADY_PAIRED") == std::string::npos) {
+      return fail("pair.verify already-paired rejection");
+    }
+    fs::remove_all(tmp_dir2, ec);
+  }
+
   fs::remove_all(tmp_dir, ec);
-  std::cout << "✓ selftest 全部通过（6/6：配对错3次换码 / 公钥锁主 / 陌生人拦截 / 幂等去重 / cli.exec / pair.revoke 停机），共发出 "
+  std::cout << "✓ selftest 全部通过（7/7：配对错3次换码 / 公钥锁主 / 陌生人拦截 / 幂等去重 / cli.exec / pair.revoke 停机 / pair.verify 好友直连配对），共发出 "
             << sent.size() << " 条协议回执。\n";
   return 0;
 }

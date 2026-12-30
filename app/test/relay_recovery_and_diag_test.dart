@@ -325,6 +325,16 @@ void main() {
       sdk.calls.where((c) => c == 'sendFriendRequest:GZCZWPHT:PMLWJ6').length,
       2,
     );
+    expect(
+      sdk.sentCustomEnvelopes.any((e) {
+        final env = e['envelope'] as Map<String, dynamic>?;
+        return e['to'] == 'GZCZWPHT' &&
+            env != null &&
+            env['kind'] == 'pair.verify' &&
+            env['code'] == 'PMLWJ6';
+      }),
+      isTrue,
+    );
     expect(ctrl.pairState, PairState.connecting);
 
     // Simulate desktop responding with node.meta (even if pair.ack was dropped)
@@ -343,5 +353,47 @@ void main() {
     expect(ctrl.pairState, PairState.idle);
     expect(ctrl.pairedNodeUid, 'GZCZWPHT');
     expect(ctrl.machines.any((m) => m.nodeUid == 'GZCZWPHT'), isTrue);
+  });
+
+  test('pair.verify error (PAIR_CODE_INVALID) fails pairing immediately', () async {
+    final tmpDir = await Directory.systemTemp.createTemp('ap_pair_verify_err_');
+    addTearDown(() => tmpDir.delete(recursive: true));
+
+    SharedPreferences.setMockInitialValues({
+      'phone_account': 'alice',
+      'phone_password': 'secret',
+      'phone_uid': 'U_TEST01',
+      'im_access_token': 'at_cached',
+      'im_token_expires_at': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600,
+    });
+
+    final sdk = _RecoverySpySdk();
+    final ctrl = PocketController(
+      sdk: sdk,
+      docsDirProvider: () async => tmpDir,
+      clientSecretOverride: 'test-secret',
+    );
+    addTearDown(ctrl.dispose);
+
+    await ctrl.bootstrap();
+
+    sdk.failNextFriendRequestWith =
+        StateError('sendFriendRequest failed (11011110): 已经是好友');
+    await ctrl.pairWithCode('GZCZWPHT-WRONG1');
+    expect(ctrl.pairState, PairState.connecting);
+
+    sdk.emitCustom(CustomMessageEvent(
+      messageId: 'm_err_1',
+      conversationId: 'conv_new_pc',
+      senderUserId: 'GZCZWPHT',
+      targetId: 'U_TEST01',
+      customData: '{"v":1,"kind":"error","payload":{"code":"PAIR_CODE_INVALID","message":"配对码错误或已过期"}}',
+      serverSeq: 2,
+      isPersistent: true,
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(ctrl.pairState, PairState.failed);
+    expect(ctrl.pairMessage, contains('配对码错误或已过期'));
   });
 }

@@ -309,7 +309,7 @@ extension PocketInteractionSyncExtension on PocketController {
         _scheduleSaveWorkspaceCache(immediate: true);
         _emitChange();
         if (activeSession == target && !target.messages.any((m) => m.streaming)) {
-          unawaited(_requestSessionHistory(target, showLoading: false));
+          unawaited(_requestSessionHistory(target, showLoading: false, coalesce: true));
         }
       }
       return true;
@@ -463,7 +463,7 @@ extension PocketInteractionSyncExtension on PocketController {
         _scheduleSaveWorkspaceCache(immediate: true);
         _emitChange();
         if (activeSession == target && !target.messages.any((m) => m.streaming)) {
-          unawaited(_requestSessionHistory(target, showLoading: false));
+          unawaited(_requestSessionHistory(target, showLoading: false, coalesce: true));
         }
       }
       return true;

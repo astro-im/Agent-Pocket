@@ -1,6 +1,7 @@
 #include "dispatcher.hpp"
 #include "infrastructure/os/daemon_manager.hpp"
 #include "infrastructure/os/engine_helpers.hpp"
+#include "infrastructure/os/sleep_inhibitor.hpp"
 #include "infrastructure/qr/pairing_qr.hpp"
 #include "infrastructure/qr/qr_encoder.hpp"
 #include "interfaces/selftest_command.hpp"
@@ -30,7 +31,7 @@ namespace fs = std::filesystem;
 using namespace agent_pocket;
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.27"
+#define AGENT_POCKET_VERSION "0.3.28"
 #endif
 #ifndef AGENT_POCKET_DEFAULT_APP_ID
 #define AGENT_POCKET_DEFAULT_APP_ID ""
@@ -92,7 +93,7 @@ void PrintUsage() {
       << "  agent-pocket qr                                      在终端直接显示当前有效配对二维码与配对码\n"
       << "  agent-pocket setup [--force]                         桌面端一次性安装引导（初始化目录、体检本机工具与配对码）\n"
       << "  agent-pocket doctor                                  体检本机 AI 工具并给出 1 步补齐引导\n"
-      << "  agent-pocket sessions [--tool all|antigravity|codex|dsh|cursor|workbuddy|qwen] [--limit 5]\n"
+      << "  agent-pocket sessions [--tool all|antigravity|codex|dsh|cursor|workbuddy|qwen|opencode] [--limit 5]\n"
       << "                                                       读取本地会话列表\n"
       << "  agent-pocket read --tool T --session ID [--limit 6]  读取指定会话的最近消息正文\n"
       << "  agent-pocket create --tool T --cwd PATH --prompt P   在指定工具创建会话\n"
@@ -107,7 +108,7 @@ void PrintUsage() {
 
 int PrintDoctorReport(const std::vector<ToolCheckResult>& results) {
   int ready_count = 0;
-  std::cout << "\n  [1/2] 本机工具体检（Antigravity / GPT Codex / DSH / Grok Build / WorkBuddy / 千问）\n";
+  std::cout << "\n  [1/2] 本机工具体检（Antigravity / GPT Codex / DSH / Grok Build / WorkBuddy / 千问 / OpenCode）\n";
   for (const auto& t : results) {
     const char* icon = "✗";
     const char* label = "未安装";
@@ -158,7 +159,10 @@ std::vector<std::string> CollectRelayOverrideArgs(int argc, char** argv) {
   return out;
 }
 
-void TryRemoteCleanupBeforeUninstall(int argc, char** argv, const std::string& state_dir) {
+void TryRemoteCleanupBeforeUninstall(int argc,
+                                     char** argv,
+                                     const std::string& state_dir,
+                                     bool deactivate_account = true) {
   if (!PathExists(state_dir + "/endpoint.json")) return;
   auto dotenv = LoadDotEnv(state_dir + "/.env");
   auto get_cfg = [&](const std::string& flag, const char* env_key, const char* builtin_default) {
@@ -206,24 +210,28 @@ void TryRemoteCleanupBeforeUninstall(int argc, char** argv, const std::string& s
     owner_uid = ExtractJsonStringField(ss.str(), "owner_user_id");
   }
   if (!owner_uid.empty()) {
-    auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                      std::chrono::system_clock::now().time_since_epoch())
-                      .count();
-    std::string env_json =
-        "{\"v\":1,\"kind\":\"pair.revoked\",\"id\":\"uninstall_" + std::to_string(now_ms) +
-        "\",\"payload\":{\"stopped\":true,\"uninstalled\":true}}";
-    std::string serr;
-    if (relay.SendCustom(owner_uid, env_json, /*need_persist=*/true, /*need_push=*/false, &serr)) {
-      std::cout << "  ✓ 已通知手机端移除本机（" << owner_uid << "）。\n";
+    if (deactivate_account) {
+      auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::system_clock::now().time_since_epoch())
+                        .count();
+      std::string env_json =
+          "{\"v\":1,\"kind\":\"pair.revoked\",\"id\":\"uninstall_" + std::to_string(now_ms) +
+          "\",\"payload\":{\"stopped\":true,\"uninstalled\":true}}";
+      std::string serr;
+      if (relay.SendCustom(owner_uid, env_json, /*need_persist=*/true, /*need_push=*/false, &serr)) {
+        std::cout << "  ✓ 已通知手机端移除本机（" << owner_uid << "）。\n";
+      }
     }
     relay.RemoveContact(owner_uid, /*wait_sync=*/true);
   }
 
-  std::string derr;
-  if (relay.DeactivateAccount("connector_uninstall", 5000, &derr)) {
-    std::cout << "  ✓ 已向 Astro IM 注销本机账号（" << endpoint_uid << "）。\n";
-  } else if (!derr.empty()) {
-    std::cerr << "  ⚠ 本机账号注销未完成（不影响本地卸载）: " << derr << "\n";
+  if (deactivate_account) {
+    std::string derr;
+    if (relay.DeactivateAccount("connector_uninstall", 5000, &derr)) {
+      std::cout << "  ✓ 已向 Astro IM 注销本机账号（" << endpoint_uid << "）。\n";
+    } else if (!derr.empty()) {
+      std::cerr << "  ⚠ 本机账号注销未完成（不影响本地卸载）: " << derr << "\n";
+    }
   }
   relay.Shutdown();
 }
@@ -258,6 +266,7 @@ int main(int argc, char** argv) {
     std::error_code ec;
     auto st = QueryDaemonStatus(state_dir);
     if (fs::exists(owner_path, ec)) {
+      TryRemoteCleanupBeforeUninstall(argc, argv, state_dir, /*deactivate_account=*/false);
       fs::remove(owner_path, ec);
       std::cout << "✓ 已清空本机主人绑定（" << owner_path << "）。"
                 << (st.running
@@ -681,6 +690,10 @@ int main(int argc, char** argv) {
     ::signal(SIGINT, OnSignal);
     ::signal(SIGTERM, OnSignal);
     WriteDaemonPidFile(state_dir);
+    SleepInhibitor sleep_inhibitor("Agent-Pocket connector active");
+    if (sleep_inhibitor.active()) {
+      std::cout << "  ✓ 已启用防系统空闲休眠（屏幕仍可正常自动熄灭）\n";
+    }
     std::cout << "  ✓ 后台中转监听运行中（含电脑端新消息监控 · 按 Ctrl+C 退出）...\n" << std::flush;
     std::thread watcher_thread([&]() {
       int ticks = 0;

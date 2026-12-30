@@ -5,6 +5,7 @@
 #include "infrastructure/engines/codex_engine.hpp"
 #include "infrastructure/engines/cursor_engine.hpp"
 #include "infrastructure/engines/dsh_engine.hpp"
+#include "infrastructure/engines/opencode_engine.hpp"
 #include "infrastructure/engines/pocket_engine.hpp"
 #include "infrastructure/engines/qwen_engine.hpp"
 #include "infrastructure/engines/workbuddy_engine.hpp"
@@ -33,6 +34,7 @@ void EnsureEnginesRegistered() {
     reg.Register(std::make_unique<CursorEngine>());
     reg.Register(std::make_unique<WorkBuddyEngine>());
     reg.Register(std::make_unique<QwenEngine>());
+    reg.Register(std::make_unique<OpenCodeEngine>());
     reg.Register(std::make_unique<PocketEngine>());
   });
 }

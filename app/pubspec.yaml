@@ -1,7 +1,7 @@
 name: agent_pocket_app
 description: Agent-Pocket Flutter mobile & iPad client powered by im_net_sdk C++ FFI.
 publish_to: 'none'
-version: 0.3.27+30
+version: 0.3.28+31
 environment:
   sdk: '>=3.6.0 <4.0.0'
 
@@ -35,4 +35,5 @@ flutter:
     - assets/tools/codex.png
     - assets/tools/workbuddy.png
     - assets/tools/qwen.png
+    - assets/tools/opencode.png
     - assets/sounds/

@@ -14,6 +14,8 @@ String _sessionToolDisplayName(String toolId) {
       return 'WorkBuddy';
     case 'qwen':
       return 'QwenWork';
+    case 'opencode':
+      return 'OpenCode';
     case 'pocket':
       return 'Pocket';
     default:

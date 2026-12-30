@@ -62,6 +62,8 @@ class PocketController extends ChangeNotifier {
   Timer? _cacheSaveTimer;
   Timer? _syncTimeoutTimer;
   final Map<String, Timer> _historyTimers = <String, Timer>{};
+  final Map<String, Timer> _historyDebounceTimers = <String, Timer>{};
+  final Map<String, int> _lastHistorySendMs = <String, int>{};
   final Map<String, Timer> _deliveryAckTimers = <String, Timer>{};
   final _ApprovalSyncState _approvalSync = _ApprovalSyncState();
   Future<void>? _activeCacheWrite;
@@ -732,6 +734,9 @@ class PocketController extends ChangeNotifier {
     _syncTimeoutTimer?.cancel();
     for (final t in _historyTimers.values) { t.cancel(); }
     _historyTimers.clear();
+    for (final t in _historyDebounceTimers.values) { t.cancel(); }
+    _historyDebounceTimers.clear();
+    _lastHistorySendMs.clear();
     _clearAllDeliveryAckTimers();
     _pairTimer?.cancel();
     _pairRejectPollTimer?.cancel();

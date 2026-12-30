@@ -93,6 +93,7 @@ add_executable(agent-pocket
   src/infrastructure/os/engine_helpers.cpp
   src/infrastructure/os/image_preview_util.cpp
   src/infrastructure/os/remote_fs_service.cpp
+  src/infrastructure/os/sleep_inhibitor.cpp
   src/interfaces/selftest_command.cpp
   src/infrastructure/qr/qr_encoder.cpp
   src/infrastructure/qr/pairing_qr.cpp
@@ -113,6 +114,8 @@ add_executable(agent-pocket
   src/infrastructure/engines/grok_daemon_interactions.cpp
   src/infrastructure/engines/workbuddy_engine.cpp
   src/infrastructure/engines/qwen_engine.cpp
+  src/infrastructure/engines/opencode_engine.cpp
+  src/infrastructure/engines/opencode_store.cpp
   src/infrastructure/engines/pocket_engine.cpp
 )
 
@@ -145,7 +148,7 @@ execute_process(
 if(_ap_git_tag)
   string(REGEX REPLACE "^v" "" AGENT_POCKET_VERSION "${_ap_git_tag}")
 else()
-  set(AGENT_POCKET_VERSION "0.3.27")
+  set(AGENT_POCKET_VERSION "0.3.28")
 endif()
 get_filename_component(AGENT_POCKET_REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 
@@ -204,6 +207,7 @@ target_compile_definitions(agent-pocket PRIVATE
 
 if(APPLE)
   target_compile_options(agent-pocket PRIVATE -Wall -Wextra -Wno-unused-parameter)
+  target_link_libraries(agent-pocket PRIVATE "-framework IOKit" "-framework CoreFoundation")
   set_target_properties(agent-pocket PROPERTIES
     BUILD_WITH_INSTALL_RPATH TRUE
     INSTALL_RPATH "@executable_path;@executable_path/../lib"

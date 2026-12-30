@@ -15,6 +15,9 @@ bool _supportsRemoteLogin(ToolBadge tool) {
   if (tool.id == 'workbuddy') {
     return hint.contains('/login') || tool.detail.contains('/login');
   }
+  if (tool.id == 'opencode') {
+    return hint.contains('auth login') || tool.detail.contains('尚未登录');
+  }
   return false;
 }
 
@@ -54,6 +57,11 @@ String _buildAiSetupPrompt(ToolBadge tool) {
     return '帮我在当前电脑完成腾讯 WorkBuddy 命令行引擎的登录授权：'
         '${hint.isNotEmpty ? hint : "启动 WorkBuddy CLI 并输入 /login 完成浏览器授权"}，'
         '授权完成后告诉我结果。';
+  }
+  if (tool.id == 'opencode') {
+    return '帮我在当前电脑完成 OpenCode 的安装与模型凭证授权：'
+        '${hint.isNotEmpty ? hint : "在终端执行 opencode auth login 完成登录或配置 API Key"}，'
+        '完成后运行 opencode auth list 确认已就绪。';
   }
   final name = _toolDisplayName(tool.id);
   final detailPart = tool.detail.trim().isNotEmpty ? '当前状态是「${tool.detail.trim()}」，' : '';
