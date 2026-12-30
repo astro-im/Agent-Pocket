@@ -877,10 +877,7 @@ extension _HomeShellSheets on _HomeShellState {
                         permissionMode: selectedPermission,
                       );
                       if (sess != null && context.mounted && !isWide) {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(builder: (_) => _SessionDetailPage(ctrl: c)),
-                        );
+                        _openSessionDetailRoute(context, c);
                       }
                     },
                     child: Text(

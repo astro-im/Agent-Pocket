@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -26,6 +28,30 @@ namespace fs = std::filesystem;
 namespace agent_pocket {
 
 using namespace dispatcher_detail;
+
+namespace {
+
+int64_t ParseIsoUtcSec(const std::string& iso) {
+  int y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0;
+  if (std::sscanf(iso.c_str(), "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &s) != 6) {
+    return 0;
+  }
+  std::tm t{};
+  t.tm_year = y - 1900;
+  t.tm_mon = mo - 1;
+  t.tm_mday = d;
+  t.tm_hour = h;
+  t.tm_min = mi;
+  t.tm_sec = s;
+#ifdef _WIN32
+  time_t tt = _mkgmtime(&t);
+#else
+  time_t tt = timegm(&t);
+#endif
+  return tt > 0 ? static_cast<int64_t>(tt) : 0;
+}
+
+}  // namespace
 
 bool ConnectorDispatcher::HandleLifecycleCommand(const std::string& kind,
                                                  const IncomingCustomEvent& ev) {
@@ -532,6 +558,25 @@ void ConnectorDispatcher::PollDesktopActivity() {
       // smoke-test / temporary sessions deleted right away are never pushed to the phone.
       watch_pending_new_.insert(k);
       continue;
+    }
+
+    if (was_pending && !updated_changed && !started_running && !finished_running &&
+        !now_running) {
+      int64_t upd_sec = ParseIsoUtcSec(s.updated_at);
+      if (upd_sec > 0 && (now - upd_sec) > 300) {
+        // Historical session discovered after tool startup or daemon/disk fallback switch:
+        // record its watermark silently without spamming stale session.notify messages.
+        watch_pending_new_.erase(k);
+        auto init_msgs = ReadToolSession(s.tool_id, s.session_id, 10000);
+        auto init_asst = TurnMessageTracker::ExtractAssistantMessages(init_msgs);
+        watch_assistant_count_[k] = init_asst.size();
+        if (!init_asst.empty()) {
+          const std::string& tail = init_asst.back();
+          watch_last_reply_[k] =
+              std::to_string(std::hash<std::string>{}(tail)) + ":" + std::to_string(tail.size());
+        }
+        continue;
+      }
     }
 
     bool has_state_change =

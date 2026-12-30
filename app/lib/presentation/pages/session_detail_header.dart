@@ -164,6 +164,8 @@ extension _SessionDetailHeader on _SessionDetailBodyState {
           _dismissKeyboard();
           if (v == 'detail') {
             _showSessionInfoSheet(context, widget.ctrl, s, p);
+          } else if (v == 'share') {
+            _showSessionShareSheet(context, widget.ctrl, s, p);
           } else if (v == 'rename') {
             _showRenameSessionDialog(context, widget.ctrl, s, p);
           } else if (v == 'delete') {
@@ -179,6 +181,13 @@ extension _SessionDetailHeader on _SessionDetailBodyState {
             value: 'detail',
             child: Text(
               l.t('会话详情', 'Session Details'),
+              style: TextStyle(color: p.text, fontSize: 14),
+            ),
+          ),
+          PopupMenuItem(
+            value: 'share',
+            child: Text(
+              l.t('分享会话', 'Share Session'),
               style: TextStyle(color: p.text, fontSize: 14),
             ),
           ),

@@ -88,10 +88,7 @@ class _HomeShellState extends State<_HomeShell> {
           if (!mounted) return;
           final isWide = MediaQuery.of(context).size.width >= 768;
           if (!isWide) {
-            Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => _SessionDetailPage(ctrl: widget.ctrl)),
-            );
+            _openSessionDetailRoute(context, widget.ctrl);
           }
         },
       ),

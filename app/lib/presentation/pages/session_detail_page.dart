@@ -1,5 +1,27 @@
 part of '../../main.dart';
 
+const String _kSessionDetailRouteName = '/session_detail';
+
+void _openSessionDetailRoute(BuildContext context, PocketController ctrl) {
+  final nav = Navigator.of(context);
+  var foundDetail = false;
+  nav.popUntil((route) {
+    if (route.settings.name == _kSessionDetailRouteName) {
+      foundDetail = true;
+      return true;
+    }
+    return route.isFirst;
+  });
+  if (!foundDetail) {
+    nav.push(
+      MaterialPageRoute(
+        settings: const RouteSettings(name: _kSessionDetailRouteName),
+        builder: (_) => _SessionDetailPage(ctrl: ctrl),
+      ),
+    );
+  }
+}
+
 class _SessionDetailPage extends StatelessWidget {
   final PocketController ctrl;
   const _SessionDetailPage({required this.ctrl});

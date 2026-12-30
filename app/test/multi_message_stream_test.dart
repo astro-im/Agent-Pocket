@@ -386,4 +386,73 @@ void main() {
 
     ctrl.dispose();
   });
+
+  test('stale offline session.notify preserves real updated_at order and suppresses alert', () async {
+    final (ctrl, sdk, sess) = await _setupSession();
+    final now = DateTime.now().toUtc();
+    final recentTime = now.subtract(const Duration(seconds: 10));
+    final staleTime = now.subtract(const Duration(hours: 3));
+
+    sess.updatedAtMs = recentTime.millisecondsSinceEpoch;
+    sess.updatedAt = '刚刚';
+    ctrl.activeSession = null;
+    ctrl.isViewingDetail = false;
+
+    final notices = <PocketNotice>[];
+    final sub = ctrl.notices.listen(notices.add);
+    addTearDown(sub.cancel);
+
+    sdk.emitCustom({
+      'v': 1,
+      'kind': 'session.notify',
+      'payload': {
+        'session_id': 'r_cursor_old_1',
+        'tool_id': 'cursor',
+        'runtime_session_id': 'old_1',
+        'title': 'Project analysis',
+        'project_name': 'workspace',
+        'updated_at': staleTime.toIso8601String(),
+        'running': false,
+        'silent': false,
+        'markdown': '三小时前的历史 Grok Build 回复',
+      },
+    });
+    await Future<void>.delayed(Duration.zero);
+
+    expect(ctrl.sessions.length, 2);
+    // Newer session stays on top; stale replayed session is sorted strictly by its real timestamp.
+    expect(ctrl.sessions.first.localId, sess.localId);
+    final oldSess = ctrl.sessions.last;
+    expect(oldSess.runtimeSessionId, 'old_1');
+    expect(oldSess.updatedAtMs, staleTime.millisecondsSinceEpoch);
+    expect(oldSess.updatedAt, isNot('刚刚'));
+    expect(oldSess.unreadCount, 0);
+    expect(notices, isEmpty);
+
+    // A genuinely fresh session.notify still sorts to the top and triggers notice.
+    final freshTime = now;
+    sdk.emitCustom({
+      'v': 1,
+      'kind': 'session.notify',
+      'payload': {
+        'session_id': 'r_cursor_fresh_1',
+        'tool_id': 'cursor',
+        'runtime_session_id': 'fresh_1',
+        'title': 'Fresh task',
+        'project_name': 'workspace',
+        'updated_at': freshTime.toIso8601String(),
+        'running': false,
+        'silent': false,
+        'markdown': '刚刚完成的新回复',
+      },
+    });
+    await Future<void>.delayed(Duration.zero);
+
+    expect(ctrl.sessions.first.runtimeSessionId, 'fresh_1');
+    expect(ctrl.sessions.first.updatedAt, '刚刚');
+    expect(ctrl.sessions.first.unreadCount, 1);
+    expect(notices.length, 1);
+
+    ctrl.dispose();
+  });
 }

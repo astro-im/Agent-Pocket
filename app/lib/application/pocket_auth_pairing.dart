@@ -113,6 +113,8 @@ extension PocketAuthPairingExtension on PocketController {
         break;
       }
     }
+    final hasCachedTools = (_toolsByMachine[nodeUid]?.isNotEmpty ?? false);
+    final hasCachedProjects = (_projectsByMachine[nodeUid]?.isNotEmpty ?? false);
     return {
       'v': 1,
       'kind': 'node.sync',
@@ -120,8 +122,9 @@ extension PocketAuthPairingExtension on PocketController {
       'force': force,
       if (!force && machine != null) ...{
         if (machine.metaSig.isNotEmpty) 'meta_sig': machine.metaSig,
-        if (machine.toolsSig.isNotEmpty) 'tools_sig': machine.toolsSig,
-        if (machine.projectsSig.isNotEmpty) 'projects_sig': machine.projectsSig,
+        if (machine.toolsSig.isNotEmpty && hasCachedTools) 'tools_sig': machine.toolsSig,
+        if (machine.projectsSig.isNotEmpty && hasCachedProjects)
+          'projects_sig': machine.projectsSig,
         if (machine.sessionsSig.isNotEmpty) 'sessions_sig': machine.sessionsSig,
       },
     };

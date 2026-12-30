@@ -235,13 +235,26 @@ class PocketController extends ChangeNotifier {
     String preview, {
     bool isQuestion = false,
     bool isApproval = false,
+    int? eventTimeMs,
+    bool suppressStaleAlert = false,
   }) {
     if (isApproval && !target.hasPendingApproval) return;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final effectiveMs =
+        (eventTimeMs != null && eventTimeMs > 0) ? eventTimeMs : nowMs;
+    final isStale = suppressStaleAlert && (nowMs - effectiveMs) > 5 * 60 * 1000;
     final clean = stripMarkdownForPreview(preview);
-    target.lastPreview = clean.length > 60 ? '${clean.substring(0, 60)}...' : clean;
-    target.updatedAt = '刚刚';
-    target.updatedAtMs = DateTime.now().millisecondsSinceEpoch;
+    final previewSnippet =
+        clean.length > 60 ? '${clean.substring(0, 60)}...' : clean;
+    if (effectiveMs >= target.updatedAtMs || target.lastPreview.isEmpty) {
+      target.lastPreview = previewSnippet;
+    }
+    if (effectiveMs >= target.updatedAtMs) {
+      target.updatedAtMs = effectiveMs;
+      target.updatedAt = _formatEventTimeLabel(effectiveMs);
+    }
     _sortSessionsByRecent();
+    if (isStale) return;
     final currentlyViewing = isViewingDetail && activeSession?.localId == target.localId;
     final attention = isQuestion || isApproval;
     unawaited(CompletionFeedback.play(
@@ -545,7 +558,13 @@ class PocketController extends ChangeNotifier {
       'selected_project_filter': selectedProjectFilter,
       if (activeSession != null) 'active_session_id': activeSession!.localId,
       'tools': tools.map((t) => t.toJson()).toList(),
+      'tools_by_machine': _toolsByMachine.map(
+        (k, v) => MapEntry(k, v.map((t) => t.toJson()).toList()),
+      ),
       'projects': projects.map((p) => p.toJson()).toList(),
+      'projects_by_machine': _projectsByMachine.map(
+        (k, v) => MapEntry(k, v.map((p) => p.toJson()).toList()),
+      ),
       'sessions': cachedSessions
           .map((s) => s.toJson(maxMessages: _kMaxCachedMessagesPerSession))
           .toList(),
@@ -616,13 +635,53 @@ class PocketController extends ChangeNotifier {
       if (decoded is! Map) return;
       final data = Map<String, dynamic>.from(decoded);
 
+      final rawToolsByMachine = data['tools_by_machine'];
+      if (rawToolsByMachine is Map) {
+        rawToolsByMachine.forEach((k, v) {
+          final key = k.toString().trim();
+          if (key.isNotEmpty && v is List && !_toolsByMachine.containsKey(key)) {
+            final parsed = v
+                .whereType<Map>()
+                .map((e) => ToolBadge.fromJson(Map<String, dynamic>.from(e)))
+                .where((t) => t.id.isNotEmpty)
+                .toList();
+            if (parsed.isNotEmpty) _toolsByMachine[key] = parsed;
+          }
+        });
+      }
       final rawTools = data['tools'];
       if (rawTools is List && tools.isEmpty) {
         _parseTools(rawTools);
+        if (pairedNodeUid != null &&
+            pairedNodeUid!.isNotEmpty &&
+            tools.isNotEmpty &&
+            !_toolsByMachine.containsKey(pairedNodeUid)) {
+          _toolsByMachine[pairedNodeUid!] = List<ToolBadge>.from(tools);
+        }
+      }
+      final rawProjectsByMachine = data['projects_by_machine'];
+      if (rawProjectsByMachine is Map) {
+        rawProjectsByMachine.forEach((k, v) {
+          final key = k.toString().trim();
+          if (key.isNotEmpty && v is List && !_projectsByMachine.containsKey(key)) {
+            final parsed = v
+                .whereType<Map>()
+                .map((e) => ProjectItem.fromJson(Map<String, dynamic>.from(e)))
+                .where((p) => p.id.isNotEmpty)
+                .toList();
+            if (parsed.isNotEmpty) _projectsByMachine[key] = parsed;
+          }
+        });
       }
       final rawProjects = data['projects'];
       if (rawProjects is List && projects.isEmpty) {
         _parseProjects(rawProjects);
+        if (pairedNodeUid != null &&
+            pairedNodeUid!.isNotEmpty &&
+            projects.isNotEmpty &&
+            !_projectsByMachine.containsKey(pairedNodeUid)) {
+          _projectsByMachine[pairedNodeUid!] = List<ProjectItem>.from(projects);
+        }
       }
 
       final filter = (data['selected_machine_filter'] ?? 'all').toString();

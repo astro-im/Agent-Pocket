@@ -224,4 +224,63 @@ void main() {
     await tester.pump();
     expect(actions.log, ['resend:retry me']);
   });
+
+  testWidgets('ArtifactCardMessageRenderer renders daily report preview card and opens file', (
+    tester,
+  ) async {
+    const raw =
+        '[//]: # (ap:artifact:{"v":1,"title":"Daily Report Preview","file":"daily_report_preview.md","path":"/tmp/brain/s1/daily_report_preview.md","summary":"今日完成 3 项核心需求并修复同步延迟。","request_feedback":false})\n'
+        '📄 **Daily Report Preview**\n\n'
+        '> 今日完成 3 项核心需求并修复同步延迟。\n\n'
+        '[打开预览 · daily_report_preview.md](file:///tmp/brain/s1/daily_report_preview.md)';
+
+    final entry = ChatEntry(kind: MessageKind.assistant, text: raw);
+    expect(
+      defaultMessageRendererRegistry.resolve(entry),
+      isA<ArtifactCardMessageRenderer>(),
+    );
+    expect(
+      stripMarkdownForPreview(raw),
+      isNot(contains('ap:artifact')),
+    );
+    expect(stripMarkdownForPreview(raw), contains('Daily Report Preview'));
+
+    final actions = _FakeMessageActions();
+    await tester.pumpWidget(_wrapShell(entry, actions));
+
+    expect(find.text('文档预览'), findsOneWidget);
+    expect(find.text('Daily Report Preview'), findsOneWidget);
+    expect(find.text('daily_report_preview.md'), findsOneWidget);
+    expect(find.text('今日完成 3 项核心需求并修复同步延迟。'), findsOneWidget);
+    expect(find.byKey(const ValueKey('artifact_proceed_btn')), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('artifact_open_preview_btn')));
+    await tester.pump();
+    expect(actions.log, ['openLink:file:///tmp/brain/s1/daily_report_preview.md']);
+  });
+
+  testWidgets('ArtifactCardMessageRenderer shows Proceed button for request_feedback plan', (
+    tester,
+  ) async {
+    const raw =
+        '[//]: # (ap:artifact:{"v":1,"title":"Implementation Plan \\u0028v2\\u0029","file":"implementation_plan.md","path":"/tmp/brain/s1/implementation_plan.md","summary":"分三步完成 Artifact 兼容。","request_feedback":true})\n'
+        '📄 **Implementation Plan (v2)** · 待确认\n';
+
+    final entry = ChatEntry(kind: MessageKind.assistant, text: raw);
+    final actions = _FakeMessageActions();
+    await tester.pumpWidget(_wrapShell(entry, actions));
+
+    expect(find.text('方案预览 · 待确认'), findsOneWidget);
+    expect(find.text('Implementation Plan (v2)'), findsOneWidget);
+    expect(find.byKey(const ValueKey('artifact_proceed_btn')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('artifact_open_preview_btn')));
+    await tester.tap(find.byKey(const ValueKey('artifact_proceed_btn')));
+    await tester.pump();
+
+    expect(actions.log, [
+      'openLink:file:///tmp/brain/s1/implementation_plan.md',
+      'run:确认方案，请按此计划继续执行。',
+    ]);
+  });
 }

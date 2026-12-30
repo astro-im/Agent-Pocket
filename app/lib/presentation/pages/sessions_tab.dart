@@ -212,10 +212,7 @@ class _SessionsTabState extends State<_SessionsTab> {
     _dismissKeyboard();
     widget.ctrl.openSession(s);
     if (!widget.isWide) {
-      Navigator.push(
-        context,
-        MaterialPageRoute(builder: (_) => _SessionDetailPage(ctrl: widget.ctrl)),
-      );
+      _openSessionDetailRoute(context, widget.ctrl);
     }
   }
 

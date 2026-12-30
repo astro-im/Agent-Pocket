@@ -38,14 +38,88 @@ extension PocketProjectFilterExtension on PocketController {
     }
   }
 
+  List<ToolBadge> _sortToolsByActivityAndRecency(List<ToolBadge> raw) {
+    if (raw.length <= 1) return raw;
+    final ctxSessions = sessionsForSelectedContext;
+    final activityTier = <String, int>{};
+    final latestMs = <String, int>{};
+    final earliestIdx = <String, int>{};
+
+    for (var i = 0; i < ctxSessions.length; i++) {
+      final s = ctxSessions[i];
+      final tid = s.toolId;
+      if (tid.isEmpty) continue;
+      earliestIdx.putIfAbsent(tid, () => i);
+      final prevMs = latestMs[tid] ?? 0;
+      if (s.updatedAtMs > prevMs) latestMs[tid] = s.updatedAtMs;
+      final tier = s.hasUnansweredQuestion ? 2 : (s.running ? 1 : 0);
+      if (tier > (activityTier[tid] ?? 0)) {
+        activityTier[tid] = tier;
+      }
+    }
+
+    final indexed = raw.asMap().entries.toList();
+    indexed.sort((a, b) {
+      final ta = a.value;
+      final tb = b.value;
+      final tierCmp = (activityTier[tb.id] ?? 0).compareTo(activityTier[ta.id] ?? 0);
+      if (tierCmp != 0) return tierCmp;
+
+      final aHasSess = earliestIdx.containsKey(ta.id) ? 1 : 0;
+      final bHasSess = earliestIdx.containsKey(tb.id) ? 1 : 0;
+      if (aHasSess != bHasSess) return bHasSess.compareTo(aHasSess);
+
+      final msCmp = (latestMs[tb.id] ?? 0).compareTo(latestMs[ta.id] ?? 0);
+      if (msCmp != 0) return msCmp;
+
+      final idxA = earliestIdx[ta.id] ?? (1 << 30);
+      final idxB = earliestIdx[tb.id] ?? (1 << 30);
+      if (idxA != idxB) return idxA.compareTo(idxB);
+
+      final stateCmp = _toolStateRank(tb.state).compareTo(_toolStateRank(ta.state));
+      if (stateCmp != 0) return stateCmp;
+
+      return a.key.compareTo(b.key);
+    });
+    return indexed.map((e) => e.value).toList();
+  }
+
   List<ToolBadge> get toolsForSelectedContext {
     if (selectedMachineFilter != 'all') {
-      final list = _toolsByMachine[selectedMachineFilter] ??
-          (selectedMachineFilter == pairedNodeUid ? tools : const <ToolBadge>[]);
-      return list.where((t) => !t.isNotInstalled).toList();
+      final cached = _toolsByMachine[selectedMachineFilter];
+      List<ToolBadge> list;
+      if (cached != null && cached.isNotEmpty) {
+        list = cached;
+      } else if (selectedMachineFilter == pairedNodeUid && tools.isNotEmpty) {
+        list = tools;
+      } else {
+        // Fallback before node.tools arrives: infer tools from this machine's sessions
+        // so the top IDE bar is never empty after a cold restart.
+        final inferredIds = <String>{};
+        final inferred = <ToolBadge>[];
+        for (final s in sessionsForSelectedMachine) {
+          if (s.toolId.isNotEmpty && inferredIds.add(s.toolId)) {
+            inferred.add(ToolBadge(
+              id: s.toolId,
+              name: s.toolId,
+              state: 'ready',
+              mode: 'cli',
+              detail: '',
+              fixHint: '',
+              sessionCount: 0,
+            ));
+          }
+        }
+        list = inferred;
+      }
+      return _sortToolsByActivityAndRecency(
+        list.where((t) => !t.isNotInstalled).toList(),
+      );
     }
     if (_toolsByMachine.isEmpty) {
-      return tools.where((t) => !t.isNotInstalled).toList();
+      return _sortToolsByActivityAndRecency(
+        tools.where((t) => !t.isNotInstalled).toList(),
+      );
     }
     final merged = <String, ToolBadge>{};
     final order = <String>[];
@@ -65,9 +139,11 @@ extension PocketProjectFilterExtension on PocketController {
       }
     }
     if (order.isEmpty) {
-      return tools.where((t) => !t.isNotInstalled).toList();
+      return _sortToolsByActivityAndRecency(
+        tools.where((t) => !t.isNotInstalled).toList(),
+      );
     }
-    return order.map((id) => merged[id]!).toList();
+    return _sortToolsByActivityAndRecency(order.map((id) => merged[id]!).toList());
   }
 
   bool get isAllMachinesMultiView =>

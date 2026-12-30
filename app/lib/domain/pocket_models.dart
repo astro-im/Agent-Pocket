@@ -45,6 +45,8 @@ class RelayConnectionState {
 String stripMarkdownForPreview(String raw) {
   if (raw.isEmpty) return '';
   var text = raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+  // Remove hidden CommonMark reference comments such as `[//]: # (ap:artifact:...)`.
+  text = text.replaceAll(RegExp(r'^[ \t]*\[//\]:[ \t]*#[ \t]*\([^\n]*\)[ \t]*$', multiLine: true), '');
   // Remove fenced code block markers (```lang / ~~~lang) while keeping inner text.
   text = text.replaceAll(RegExp(r'^[ \t]*(`{3,}|~{3,})[^\n]*$', multiLine: true), '');
   // Images ![alt](url) -> alt

@@ -720,4 +720,173 @@ void main() {
       ctrl.dispose();
     });
   });
+
+  group('In-app notice navigation deduplication', () {
+    testWidgets('tapping top notice while already in a session detail switches in place without stacking duplicate detail routes',
+        (tester) async {
+      tester.view.physicalSize = const Size(430, 932);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final futureExp = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 7200;
+      SharedPreferences.setMockInitialValues({
+        'phone_account': 'alice',
+        'phone_password': 'secret',
+        'phone_uid': 'phone_u1',
+        'im_access_token': 'at_cached',
+        'im_refresh_token': 'rt_cached',
+        'im_token_expires_at': futureExp,
+        'app_locale_mode': 'zh',
+      });
+      final sdk = _TestRelaySdk();
+      final ctrl = _buildSeededController(sdk, tmpDir);
+      await tester.runAsync(() => ctrl.bootstrap());
+      ctrl.localeMode = AppLocaleMode.zh;
+      if (ctrl.machines.isEmpty) {
+        ctrl.machines.add(PairedMachine(
+          nodeUid: 'pc_mac',
+          hostName: 'Demo-MacBook',
+          online: true,
+        ));
+      }
+      ctrl.pairedNodeUid = 'pc_mac';
+      ctrl.pairedHostName = 'Demo-MacBook';
+      final sessA = PocketSession(
+        localId: 's_notice_a',
+        runtimeSessionId: 'rs_notice_a',
+        machineUid: 'pc_mac',
+        toolId: 'codex',
+        cwd: '/repo',
+        title: 'Session Alpha',
+        messages: [
+          ChatEntry(kind: MessageKind.assistant, text: 'Alpha reply body'),
+        ],
+      );
+      final sessB = PocketSession(
+        localId: 's_notice_b',
+        runtimeSessionId: 'rs_notice_b',
+        machineUid: 'pc_mac',
+        toolId: 'codex',
+        cwd: '/repo',
+        title: 'Session Beta',
+        messages: [
+          ChatEntry(kind: MessageKind.assistant, text: 'Beta initial body'),
+        ],
+      );
+      ctrl.sessions.addAll([sessA, sessB]);
+
+      await tester.pumpWidget(AgentPocketApp(controllerOverride: ctrl));
+      await tester.pumpAndSettle();
+
+      // Open Session Alpha detail page
+      await tester.tap(find.text('Session Alpha'));
+      await tester.pumpAndSettle();
+      expect(ctrl.isViewingDetail, isTrue);
+      expect(ctrl.activeSession?.localId, 's_notice_a');
+      expect(find.text('Alpha reply body'), findsOneWidget);
+
+      // Receive a completion event on Session Beta -> top in-app notice banner appears
+      sdk.emitIncoming('pc_mac', {
+        'v': 1,
+        'kind': 'stream.final',
+        'payload': {
+          'session_id': 's_notice_b',
+          'runtime_session_id': 'rs_notice_b',
+          'tool': 'codex',
+          'markdown': 'Beta fresh reply from notice',
+        },
+      });
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+
+      expect(find.text('Beta fresh reply from notice'), findsOneWidget);
+
+      // Tap the top notice banner to switch into Session Beta
+      await tester.tap(find.text('Beta fresh reply from notice'));
+      await tester.pumpAndSettle();
+
+      expect(ctrl.activeSession?.localId, 's_notice_b');
+      expect(ctrl.isViewingDetail, isTrue);
+
+      // A single back navigation must return directly to the session list (no duplicate detail page)
+      Navigator.of(tester.element(find.byType(TextField))).pop();
+      await tester.pumpAndSettle();
+
+      expect(ctrl.isViewingDetail, isFalse);
+      expect(find.text('Session Alpha'), findsOneWidget);
+      expect(find.text('Session Beta'), findsOneWidget);
+
+      ctrl.dispose();
+    });
+  });
+
+  group('Top IDE bar sorting', () {
+    test('orders active/working IDEs first, then by most recently used session, then ready before stopped',
+        () {
+      final sdk = _TestRelaySdk();
+      final ctrl = _buildSeededController(sdk, tmpDir);
+      ctrl.tools = [
+        ToolBadge(id: 'antigravity', name: 'Antigravity', state: 'not_running', mode: 'bridge', detail: '', fixHint: '', sessionCount: 0),
+        ToolBadge(id: 'codex', name: 'Codex', state: 'ready', mode: 'cli', detail: '', fixHint: '', sessionCount: 0),
+        ToolBadge(id: 'cursor', name: 'Cursor', state: 'ready', mode: 'cli', detail: '', fixHint: '', sessionCount: 0),
+        ToolBadge(id: 'dsh', name: 'DSH', state: 'ready', mode: 'bridge', detail: '', fixHint: '', sessionCount: 0),
+        ToolBadge(id: 'opencode', name: 'OpenCode', state: 'ready', mode: 'cli_native', detail: '', fixHint: '', sessionCount: 0),
+        ToolBadge(id: 'qwen', name: 'Qwen', state: 'ready', mode: 'cli', detail: '', fixHint: '', sessionCount: 0),
+      ];
+      ctrl.sessions.addAll([
+        PocketSession(
+          localId: 's_old_codex',
+          runtimeSessionId: 'rs_1',
+          machineUid: 'pc_mac',
+          toolId: 'codex',
+          cwd: '/repo',
+          title: 'Old Codex',
+          updatedAtMs: 1000,
+        ),
+        PocketSession(
+          localId: 's_recent_opencode',
+          runtimeSessionId: 'rs_2',
+          machineUid: 'pc_mac',
+          toolId: 'opencode',
+          cwd: '/repo',
+          title: 'Recent OpenCode',
+          updatedAtMs: 5000,
+        ),
+        PocketSession(
+          localId: 's_running_cursor',
+          runtimeSessionId: 'rs_3',
+          machineUid: 'pc_mac',
+          toolId: 'cursor',
+          cwd: '/repo',
+          title: 'Working Cursor',
+          running: true,
+          updatedAtMs: 2000,
+        ),
+        PocketSession(
+          localId: 's_pending_dsh',
+          runtimeSessionId: 'rs_4',
+          machineUid: 'pc_mac',
+          toolId: 'dsh',
+          cwd: '/repo',
+          title: 'Pending DSH',
+          updatedAtMs: 1500,
+          messages: [
+            ChatEntry(
+              kind: MessageKind.question,
+              text: 'Choose one',
+              options: const ['A', 'B'],
+            ),
+          ],
+        ),
+      ]);
+
+      final orderedIds = ctrl.toolsForSelectedContext.map((t) => t.id).toList();
+      expect(
+        orderedIds,
+        equals(['dsh', 'cursor', 'opencode', 'codex', 'qwen', 'antigravity']),
+      );
+      ctrl.dispose();
+    });
+  });
 }

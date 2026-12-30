@@ -1,6 +1,7 @@
 #include "infrastructure/engines/antigravity_engine.hpp"
 
 #include "infrastructure/engines/antigravity_approval_helpers.hpp"
+#include "infrastructure/engines/antigravity_artifact_helpers.hpp"
 #include "infrastructure/engines/antigravity_project_rpc.hpp"
 #include "infrastructure/engines/antigravity_project_store.hpp"
 #include "infrastructure/os/engine_helpers.hpp"
@@ -528,6 +529,7 @@ std::vector<SessionMessage> AntigravityEngine::ReadSession(const std::string& se
       awaiting_ask_answer = (line.find("\"name\":\"ask_question\"") != std::string::npos ||
                              line.find("\"name\": \"ask_question\"") != std::string::npos);
       push_trimmed("assistant", ExtractJsonStringField(line, "content"));
+      agy_artifacts::AppendArtifactsFromPlannerLine(line, &msgs);
     } else if (awaiting_ask_answer && line.find("\"type\":\"GENERIC\"") != std::string::npos) {
       std::string content = ExtractJsonStringField(line, "content");
       size_t a1_pos = content.find("\nA1:");

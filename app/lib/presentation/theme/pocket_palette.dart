@@ -114,6 +114,11 @@ bool _isPadLayout(BuildContext context) => MediaQuery.sizeOf(context).width >= 7
 
 void _dismissKeyboard() {
   FocusManager.instance.primaryFocus?.unfocus();
+  unawaited(
+    SystemChannels.textInput
+        .invokeMethod<void>('TextInput.hide')
+        .catchError((_) {}),
+  );
 }
 
 Future<T?> _showAdaptiveSheet<T>({

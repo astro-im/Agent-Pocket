@@ -404,6 +404,25 @@ extension PocketWorkspaceSyncParserExtension on PocketController {
     });
   }
 
+  int _resolveIncomingEventTimeMs(
+    Map<String, dynamic> payload,
+    CustomMessageEvent ev,
+  ) {
+    final payloadMs = _parseUpdatedAtMs((payload['updated_at'] ?? '').toString());
+    if (payloadMs > 0) return payloadMs;
+    if (ev.createdAtMs > 0) return ev.createdAtMs;
+    return DateTime.now().millisecondsSinceEpoch;
+  }
+
+  String _formatEventTimeLabel(int epochMs) {
+    if (epochMs <= 0) return '刚刚';
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if ((nowMs - epochMs).abs() < 2 * 60 * 1000) return '刚刚';
+    final local = DateTime.fromMillisecondsSinceEpoch(epochMs).toLocal();
+    String two(int n) => n < 10 ? '0$n' : '$n';
+    return '${two(local.month)}-${two(local.day)} ${two(local.hour)}:${two(local.minute)}';
+  }
+
   String _shortTime(String iso) {
     final trimmed = iso.trim();
     if (trimmed.isEmpty) return '';

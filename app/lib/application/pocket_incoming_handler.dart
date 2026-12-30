@@ -501,12 +501,17 @@ extension PocketIncomingHandlerExtension on PocketController {
         _markSessionOutgoingDelivered(target);
         _markPendingApprovalsResolved(target);
         target.running = true;
+        final eventMs = _resolveIncomingEventTimeMs(payload, ev);
         final cleanPreview = stripMarkdownForPreview(md);
-        target.lastPreview = cleanPreview.length > 60
-            ? '${cleanPreview.substring(0, 60)}...'
-            : cleanPreview;
-        target.updatedAt = '刚刚';
-        target.updatedAtMs = DateTime.now().millisecondsSinceEpoch;
+        if (eventMs >= target.updatedAtMs || target.lastPreview.isEmpty) {
+          target.lastPreview = cleanPreview.length > 60
+              ? '${cleanPreview.substring(0, 60)}...'
+              : cleanPreview;
+        }
+        if (eventMs >= target.updatedAtMs) {
+          target.updatedAtMs = eventMs;
+          target.updatedAt = _formatEventTimeLabel(eventMs);
+        }
         _sortSessionsByRecent();
         _applyAssistantStreamEntry(
           target,
@@ -544,7 +549,12 @@ extension PocketIncomingHandlerExtension on PocketController {
         for (final m in target.messages) {
           if (m.streaming) m.streaming = false;
         }
-        _notifyNewReply(target, md);
+        _notifyNewReply(
+          target,
+          md,
+          eventTimeMs: _resolveIncomingEventTimeMs(payload, ev),
+          suppressStaleAlert: true,
+        );
         _scheduleSaveWorkspaceCache(immediate: true);
         _emitChange();
       }
@@ -558,6 +568,7 @@ extension PocketIncomingHandlerExtension on PocketController {
       final seq = _parseMessageSeq(payload);
       final silent = payload['silent'] == true;
       if (tool.isNotEmpty && rsid.isNotEmpty) {
+        final eventMs = _resolveIncomingEventTimeMs(payload, ev);
         var target = _findSessionExact(payload, senderUid: ev.senderUserId);
         if (target == null) {
           final title = (payload['title'] ?? rsid).toString();
@@ -572,10 +583,13 @@ extension PocketIncomingHandlerExtension on PocketController {
             projectName: pName.isNotEmpty ? pName : tool,
             cwd: pPath,
             title: title,
-            updatedAt: '刚刚',
-            updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+            updatedAt: _formatEventTimeLabel(eventMs),
+            updatedAtMs: eventMs,
           );
-          sessions.insert(0, target);
+          sessions.add(target);
+        } else if (eventMs >= target.updatedAtMs) {
+          target.updatedAtMs = eventMs;
+          target.updatedAt = _formatEventTimeLabel(eventMs);
         }
         _markPendingApprovalsResolved(target);
         _markPendingQuestionsResolved(target);
@@ -592,7 +606,14 @@ extension PocketIncomingHandlerExtension on PocketController {
           );
         }
         if (!silent) {
-          _notifyNewReply(target, md.isEmpty ? '电脑端会话有新进展' : md);
+          _notifyNewReply(
+            target,
+            md.isEmpty ? '电脑端会话有新进展' : md,
+            eventTimeMs: eventMs,
+            suppressStaleAlert: true,
+          );
+        } else {
+          _sortSessionsByRecent();
         }
         _scheduleSaveWorkspaceCache();
         _emitChange();

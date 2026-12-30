@@ -424,6 +424,7 @@ const MessageRendererRegistry defaultMessageRendererRegistry =
     UserTextMessageRenderer(),
     CliOutputMessageRenderer(),
     ErrorMessageRenderer(),
+    ArtifactCardMessageRenderer(),
     AssistantMarkdownRenderer(),
   ],
   fallback: AssistantMarkdownRenderer(),
