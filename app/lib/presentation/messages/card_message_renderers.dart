@@ -173,7 +173,9 @@ class ApprovalCardMessageRenderer implements IMessageRenderer {
         : (m.approvalRisk == 'low' ? '低风险' : '中风险');
     final decisionLabel = switch (m.approvalDecision) {
       'allow_once' => '已仅本次允许',
+      'allow_command' => '已在此对话始终允许此操作',
       'allow_session' => '已本任务允许',
+      'skip' => '已跳过此操作',
       'deny' => '已拒绝',
       'abort' => '已中断任务',
       'auto_handled' => '已自动处理',
@@ -181,9 +183,11 @@ class ApprovalCardMessageRenderer implements IMessageRenderer {
       _ => '已在电脑端处理',
     };
     final allowed = m.approvalDecision == 'allow_once' ||
+        m.approvalDecision == 'allow_command' ||
         m.approvalDecision == 'allow_session' ||
         m.approvalDecision == 'auto_handled' ||
         m.approvalDecision == 'handled_on_desktop';
+    final skipped = m.approvalDecision == 'skip';
 
     return Container(
       padding: const EdgeInsets.all(14),
@@ -233,6 +237,15 @@ class ApprovalCardMessageRenderer implements IMessageRenderer {
               ),
             ],
           ),
+          if (m.approvalImpact.isNotEmpty) ...[
+            const SizedBox(height: 7),
+            Text(
+              m.approvalImpact,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: p.text2, height: 1.4),
+            ),
+          ],
           if (m.approvalCommand.isNotEmpty) ...[
             const SizedBox(height: 8),
             Container(
@@ -244,7 +257,7 @@ class ApprovalCardMessageRenderer implements IMessageRenderer {
               ),
               child: Text(
                 m.approvalCommand,
-                maxLines: 3,
+                maxLines: 5,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontFamily: 'Menlo',
@@ -347,9 +360,15 @@ class ApprovalCardMessageRenderer implements IMessageRenderer {
             Row(
               children: [
                 Icon(
-                  allowed ? Icons.check_circle_rounded : Icons.cancel_rounded,
+                  allowed
+                      ? Icons.check_circle_rounded
+                      : (skipped
+                          ? Icons.skip_next_rounded
+                          : Icons.cancel_rounded),
                   size: 15,
-                  color: allowed ? p.success : p.danger,
+                  color: allowed
+                      ? p.success
+                      : (skipped ? p.warning : p.danger),
                 ),
                 const SizedBox(width: 6),
                 Text(
@@ -357,7 +376,9 @@ class ApprovalCardMessageRenderer implements IMessageRenderer {
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w600,
-                    color: allowed ? p.success : p.danger,
+                    color: allowed
+                        ? p.success
+                        : (skipped ? p.warning : p.danger),
                   ),
                 ),
               ],

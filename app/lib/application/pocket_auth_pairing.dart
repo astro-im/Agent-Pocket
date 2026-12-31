@@ -180,6 +180,7 @@ extension PocketAuthPairingExtension on PocketController {
           : '已在线（$phoneUid）· 请连接电脑';
       if (!prevReady) {
         unawaited(refreshMachinePresence(ensureFriends: true));
+        unawaited(syncMachinesFromContacts());
         if (isPaired) {
           unawaited(syncVisibleMachines(silent: true));
           unawaited(_pullMissedCustomMessages());
@@ -607,11 +608,17 @@ extension PocketAuthPairingExtension on PocketController {
   /// (pairing is completed by verified friend request, so contacts == paired computers).
   Future<void> syncMachinesFromContacts() async {
     if (!relayReady || phoneUid.isEmpty) return;
+    final sw = Stopwatch()..start();
     try {
       final contacts = await _sdk.listContacts();
+      sw.stop();
       final validContacts = contacts
           .where((c) => c.userId.isNotEmpty && c.userId != phoneUid)
           .toList();
+      _traceLog(
+        'contacts',
+        'listContacts count=${validContacts.length} elapsed=${sw.elapsedMilliseconds}ms',
+      );
       if (validContacts.isEmpty) return;
 
       var changed = false;
@@ -633,6 +640,10 @@ extension PocketAuthPairingExtension on PocketController {
             changed = true;
           }
           if (m.remark != cleanRemark) {
+            _traceLog(
+              'contacts',
+              'remark sync uid=${m.nodeUid} prev="${m.remark}" next="$cleanRemark"',
+            );
             m.remark = cleanRemark;
             changed = true;
             for (final s in sessions) {
@@ -645,6 +656,10 @@ extension PocketAuthPairingExtension on PocketController {
             }
           }
         } else {
+          _traceLog(
+            'contacts',
+            'discovered machine uid=${c.userId} host="$displayName" remark="$cleanRemark"',
+          );
           machines.add(PairedMachine(
             nodeUid: c.userId,
             hostName: displayName,
@@ -684,7 +699,12 @@ extension PocketAuthPairingExtension on PocketController {
             )
             .catchError((_) {}));
       }
-    } catch (_) {
+    } catch (e) {
+      sw.stop();
+      _traceLog(
+        'contacts',
+        'syncMachinesFromContacts failed after ${sw.elapsedMilliseconds}ms: $e',
+      );
       // Non-fatal: keep local machine cache if contact sync fails.
     }
   }

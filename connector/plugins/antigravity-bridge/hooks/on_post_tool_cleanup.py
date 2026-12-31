@@ -33,7 +33,9 @@ def main() -> int:
         return 0
 
     cid = str(payload.get("conversationId") or "").strip()
-    if not cid:
+    root_cid = str(payload.get("rootConversationId") or "").strip()
+    cids = [x for x in (cid, root_cid) if x]
+    if not cids:
         return 0
     try:
         step_idx = int(payload.get("stepIdx") or 0)
@@ -43,10 +45,11 @@ def main() -> int:
     tool_call = payload.get("toolCall") or {}
     tool_name = str(tool_call.get("name") or payload.get("toolName") or "").strip().lower()
 
-    if tool_name == "ask_question":
-        _clear_if_matching_step(PENDING_DIR / f"{cid}.question.json", step_idx)
-    else:
-        _clear_if_matching_step(PENDING_DIR / f"{cid}.approval.json", step_idx)
+    for target_cid in dict.fromkeys(cids):
+        if tool_name == "ask_question":
+            _clear_if_matching_step(PENDING_DIR / f"{target_cid}.question.json", step_idx)
+        else:
+            _clear_if_matching_step(PENDING_DIR / f"{target_cid}.approval.json", step_idx)
     return 0
 
 

@@ -394,7 +394,11 @@ extension PocketSessionActionsExtension on PocketController {
           (m.kind == MessageKind.approval && m.approvalDecision == null),
     );
     sess.needsAttention = stillPending;
-    if (decision == 'allow_once' || decision == 'allow_session') {
+    if (decision == 'allow_once' ||
+        decision == 'allow_command' ||
+        decision == 'allow_session' ||
+        decision == 'skip' ||
+        (decision == 'deny' && reason.trim().isNotEmpty)) {
       sess.running = true;
     } else if (decision == 'abort') {
       sess.running = false;

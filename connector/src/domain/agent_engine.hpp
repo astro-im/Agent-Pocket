@@ -78,6 +78,7 @@ class IAgentEngine {
   virtual ActionResult DeleteSession(const std::string& session_id) = 0;
 
   // Optional live-session / interactive hooks.
+  virtual void NotifyMobileSessionViewed(const std::string& /*session_id*/) {}
   virtual bool IsSessionRunning(const std::string& /*session_id*/) { return false; }
   virtual PendingInteraction DetectPendingQuestion(const std::string& /*session_id*/) { return {}; }
   virtual PendingInteraction DetectPendingApproval(const std::string& /*session_id*/) { return {}; }

@@ -438,6 +438,7 @@ std::vector<ProjectSummary> AntigravityEngine::ListProjects() {
 }
 
 std::vector<SessionSummary> AntigravityEngine::ListSessions(int limit) {
+  agy_approval::TouchConnectorHeartbeat();
   std::vector<SessionSummary> out;
   auto ep = ResolveEndpoint();
   if (ep.ls_addr.empty() || ep.csrf.empty()) return out;
@@ -640,6 +641,7 @@ ActionResult AntigravityEngine::CreateSession(const std::string& cwd,
       fs::create_directories(sess_dir, ec);
       std::ofstream af(sess_dir + "/" + res.session_id + ".active");
       af << "1\n";
+      agy_approval::TouchConnectorHeartbeat();
       if (!options.permission_mode.empty()) {
         ApplySessionOptions(res.session_id, options);
       }
@@ -728,6 +730,7 @@ ActionResult AntigravityEngine::SendMessage(const std::string& session_id,
   bool had_active = PathExists(active_path);
   fs::create_directories(sess_dir, ec);
   { std::ofstream af(active_path); af << "1\n"; }
+  agy_approval::TouchConnectorHeartbeat();
 
   std::string sidecar_err;
   auto st = SendViaSidecar(session_id, prompt, &sidecar_err);
@@ -819,6 +822,10 @@ ActionResult AntigravityEngine::DeleteSession(const std::string& session_id) {
   res.error_code = "DELETE_FAILED";
   res.error_message = err;
   return res;
+}
+
+void AntigravityEngine::NotifyMobileSessionViewed(const std::string& session_id) {
+  agy_approval::MarkSessionMobileViewed(session_id);
 }
 
 bool AntigravityEngine::IsSessionRunning(const std::string& session_id) {
@@ -944,6 +951,7 @@ PendingInteraction AntigravityEngine::DetectPendingQuestion(const std::string& s
 
 PendingInteraction AntigravityEngine::DetectPendingApproval(const std::string& session_id) {
   if (session_id.empty()) return {};
+  agy_approval::TouchConnectorHeartbeat();
   auto hook = agy_approval::ReadValidHookApproval(session_id);
   if (hook.found) return hook;
   return agy_approval::DetectNativeAntigravityApproval(

@@ -8,6 +8,7 @@
 #include "tools.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstdint>
@@ -30,6 +31,47 @@ inline int64_t NowEpochSec() {
 inline int64_t NowEpochMs() {
   using namespace std::chrono;
   return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+}
+
+inline bool IsSafeBridgeId(const std::string& s) {
+  if (s.empty() || s.size() > 160 || s.find("..") != std::string::npos) return false;
+  for (unsigned char c : s) {
+    if (!(std::isalnum(c) || c == '_' || c == '-' || c == '.')) return false;
+  }
+  return true;
+}
+
+inline void TouchConnectorHeartbeat() {
+  static std::atomic<int64_t> last_touch_ms{0};
+  int64_t now_ms = NowEpochMs();
+  int64_t prev = last_touch_ms.load(std::memory_order_relaxed);
+  if (now_ms - prev < 5000) return;
+  last_touch_ms.store(now_ms, std::memory_order_relaxed);
+  std::string bridge_root = HomeDir() + "/.agent-pocket/agy-bridge";
+  std::error_code ec;
+  std::filesystem::create_directories(bridge_root, ec);
+  std::string tmp = bridge_root + "/connector_heartbeat.tmp";
+  {
+    std::ofstream out(tmp, std::ios::trunc);
+    if (!out.is_open()) return;
+    out << now_ms << "\n";
+  }
+  std::filesystem::rename(tmp, bridge_root + "/connector_heartbeat", ec);
+}
+
+inline void MarkSessionMobileViewed(const std::string& session_id) {
+  if (!IsSafeBridgeId(session_id)) return;
+  TouchConnectorHeartbeat();
+  std::string sess_dir = HomeDir() + "/.agent-pocket/agy-bridge/sessions";
+  std::error_code ec;
+  std::filesystem::create_directories(sess_dir, ec);
+  std::string tmp = sess_dir + "/" + session_id + ".mobile_watching.tmp";
+  {
+    std::ofstream out(tmp, std::ios::trunc);
+    if (!out.is_open()) return;
+    out << NowEpochMs() << "\n";
+  }
+  std::filesystem::rename(tmp, sess_dir + "/" + session_id + ".mobile_watching", ec);
 }
 
 // Portable UTC ISO-8601 ("YYYY-MM-DDTHH:MM:SSZ" / fractional seconds) parser without timegm.
@@ -103,6 +145,11 @@ inline std::string ToLowerAscii(std::string s) {
   return s;
 }
 
+inline bool IsTruthyFlag(const std::string& raw) {
+  std::string lo = ToLowerAscii(Trim(raw));
+  return lo == "true" || lo == "1" || lo == "yes";
+}
+
 inline std::string ReadAntigravityEffectivePermMode(const std::string& session_id) {
   if (session_id.empty()) return "";
   std::string perm_path =
@@ -149,12 +196,28 @@ inline bool IsSafeReadonlyAntigravityCommand(const std::string& cmd) {
 inline bool IsHighRiskAntigravityCommand(const std::string& cmd) {
   std::string lo = ToLowerAscii(cmd);
   for (const char* kw :
-       {"rm -rf", "rm -fr", "sudo ", "git push", "git reset --hard", "dd if=", "mkfs",
-        "chmod -r", "rsync ", "scp ", "sftp ", "ssh ", "npm publish", "kubectl apply",
-        "kubectl delete", "docker push", "terraform apply", "terraform destroy", "systemctl ",
-        "launchctl ", "conversationservice/updateconversation",
-        "conversationservice/deleteconversation", "languageserverservice/", "shutdown",
-        "reboot", "drop table", "truncate table"}) {
+       {"rm -rf", "rm -fr", "sudo ", "git push", "git reset --hard", "git clean -f", "dd if=",
+        "mkfs", "chmod -r", "chown ", "kill -9", "pkill ", "killall ", "rsync ", "scp ", "sftp ",
+        "ssh ", "npm publish", "pnpm publish", "yarn publish", "cargo publish", "twine upload",
+        "kubectl apply", "kubectl delete", "kubectl exec", "docker push", "docker rm",
+        "terraform apply", "terraform destroy", "systemctl ", "launchctl ",
+        "conversationservice/updateconversation", "conversationservice/deleteconversation",
+        "languageserverservice/", "shutdown", "reboot", "drop table", "drop database",
+        "truncate table"}) {
+    if (lo.find(kw) != std::string::npos) return true;
+  }
+  return false;
+}
+
+// Commands that access HTTP/loopback services or escape the terminal sandbox,
+// which Antigravity's Auto security policy intercepts with a review card.
+inline bool IsNetworkOrSandboxEscapeCommand(const std::string& cmd) {
+  std::string lo = ToLowerAscii(cmd);
+  for (const char* kw :
+       {"http://", "https://", "127.0.0.1", "localhost", "0.0.0.0", "[::1]", "urllib.request",
+        "urllib3", "urlopen(", "requests.get", "requests.post", "requests.put", "requests.patch",
+        "requests.delete", "requests.request", "httpx.", "aiohttp", "socket.connect", "curl ",
+        "wget ", "nc ", "ncat ", "socat ", "telnet ", "sendmail", "osascript"}) {
     if (lo.find(kw) != std::string::npos) return true;
   }
   return false;
@@ -162,11 +225,13 @@ inline bool IsHighRiskAntigravityCommand(const std::string& cmd) {
 
 struct NativeApprovalMeta {
   bool sensitive = false;
+  bool auto_mode_review = false;
   std::string action_type;
   std::string action_title;
   std::string command;
   std::string cwd;
   std::string risk = "medium";
+  std::string custom_impact;
   int min_wait_sec = 5;
 };
 
@@ -175,24 +240,40 @@ inline NativeApprovalMeta ClassifyTranscriptToolCall(const std::string& tool_nam
   NativeApprovalMeta m;
   std::string lo = ToLowerAscii(Trim(tool_name));
   if (lo == "run_command" || lo == "bash" || lo == "shell" || lo == "exec_command" ||
-      lo == "run_shell_command" || lo == "send_command_input") {
-    m.command = FirstTranscriptArg(args, {"CommandLine", "command", "cmd", "script", "Input"});
-    if (m.command.empty() || IsSafeReadonlyAntigravityCommand(m.command)) {
+      lo == "run_shell_command" || lo == "send_command_input" || lo == "manage_task") {
+    if (lo == "manage_task") {
+      std::string act = ToLowerAscii(FirstTranscriptArg(args, {"Action", "action"}));
+      if (act != "send_input" && act != "kill") return m;
+      m.command = FirstTranscriptArg(args, {"Input", "input", "TaskId", "task_id"});
+      if (m.command.empty()) m.command = "manage_task:" + act;
+    } else {
+      m.command = FirstTranscriptArg(args, {"CommandLine", "command", "cmd", "script", "Input"});
+    }
+    bool bypass_sandbox = IsTruthyFlag(FirstTranscriptArg(args, {"BypassSandbox", "bypassSandbox"}));
+    if (m.command.empty() || (!bypass_sandbox && IsSafeReadonlyAntigravityCommand(m.command))) {
       return m;
     }
     m.sensitive = true;
     m.action_type = "run_command";
     m.cwd = FirstTranscriptArg(args, {"Cwd", "cwd", "workdir", "working_directory"});
     std::string summary = FirstTranscriptArg(args, {"toolSummary", "description", "reason"});
-    m.action_title = summary.empty() ? "桌面授权 · 运行终端命令" : ("桌面授权 · " + summary);
-    m.risk = IsHighRiskAntigravityCommand(m.command) ? "high" : "medium";
+    m.action_title = summary.empty() ? "桌面授权 · 允许运行终端命令?" : ("允许 " + summary + "?");
+    bool is_destructive = IsHighRiskAntigravityCommand(m.command);
+    bool is_net_or_ipc = IsNetworkOrSandboxEscapeCommand(m.command);
+    m.auto_mode_review = is_destructive || bypass_sandbox || is_net_or_ipc;
+    m.risk = m.auto_mode_review ? "high" : "medium";
+    if (is_destructive) {
+      m.custom_impact = "高风险命令，已由 Antigravity 桌面端安全审查拦截等待确认";
+    } else if (bypass_sandbox || is_net_or_ipc) {
+      m.custom_impact = "涉及沙盒外或网络/本地服务调用，Antigravity 安全审查已拦截等待确认";
+    }
     int wait_ms = 5000;
     std::string wraw = FirstTranscriptArg(args, {"WaitMsBeforeAsync", "wait_ms"});
     if (!wraw.empty()) {
       int parsed = std::atoi(wraw.c_str());
       if (parsed > 0) wait_ms = std::clamp(parsed, 1000, 10000);
     }
-    m.min_wait_sec = std::max(10, (wait_ms / 1000) + 5);
+    m.min_wait_sec = std::max(8, (wait_ms / 1000) + 4);
     return m;
   }
   if (lo == "write_file" || lo == "edit_file" || lo == "write_to_file" ||
@@ -201,11 +282,17 @@ inline NativeApprovalMeta ClassifyTranscriptToolCall(const std::string& tool_nam
     m.sensitive = true;
     bool is_del = lo.find("delete") != std::string::npos;
     m.action_type = is_del ? "delete_file" : (lo.find("write") != std::string::npos ? "write_file" : "edit_file");
-    m.action_title = is_del ? "桌面授权 · 删除文件" : "桌面授权 · 修改/写入文件";
     m.command = FirstTranscriptArg(args, {"Path", "TargetFile", "path", "file_path", "target_file"});
+    std::string base = m.command.empty() ? tool_name : std::filesystem::path(m.command).filename().string();
+    m.action_title = is_del ? ("允许删除文件 " + base + "?") : ("允许修改文件 " + base + "?");
     if (!m.command.empty()) m.cwd = std::filesystem::path(m.command).parent_path().string();
-    m.risk = is_del ? "high" : "medium";
-    m.min_wait_sec = 8;
+    bool is_sens_path = false;
+    for (const char* sp : {"/etc/", "/usr/", "/System/", "/Library/", "/.ssh/", "/.gemini/config"}) {
+      if (m.command.find(sp) != std::string::npos) is_sens_path = true;
+    }
+    m.auto_mode_review = is_del || is_sens_path;
+    m.risk = m.auto_mode_review ? "high" : "medium";
+    m.min_wait_sec = 6;
     return m;
   }
   if (lo == "call_mcp_tool" || lo.rfind("mcp_", 0) == 0 || lo.rfind("browser_", 0) == 0 ||
@@ -217,36 +304,21 @@ inline NativeApprovalMeta ClassifyTranscriptToolCall(const std::string& tool_nam
       return m;
     }
     m.sensitive = true;
+    m.auto_mode_review = true;
     bool is_browser = (lo.rfind("browser_", 0) == 0 || lo == "open_browser_url" ||
                        lo == "open_url" || lo == "navigate" ||
                        lo.rfind("navigate_", 0) == 0 || lo.rfind("run_browser", 0) == 0 ||
                        lo.rfind("execute_browser", 0) == 0 || lo.rfind("playwright", 0) == 0);
     m.action_type = is_browser ? "browser_action" : "mcp_tool";
     std::string sub = FirstTranscriptArg(args, {"ToolName", "toolName", "url", "Url", "origin"});
-    m.action_title = is_browser ? ("桌面授权 · 浏览器操作")
-                                : ("桌面授权 · MCP " + (sub.empty() ? tool_name : sub));
+    m.action_title = is_browser ? "允许执行浏览器操作?"
+                                : ("允许调用 MCP · " + (sub.empty() ? tool_name : sub) + "?");
     m.command = sub.empty() ? tool_name : sub;
     m.risk = "medium";
-    m.min_wait_sec = 8;
+    m.min_wait_sec = 7;
     return m;
   }
   return m;
-}
-
-inline bool IsAntigravityArtifactPath(const std::string& target) {
-  std::string t = Trim(target);
-  if (t.empty()) return false;
-  if (t.rfind("~/", 0) == 0) t = HomeDir() + t.substr(1);
-  std::error_code ec;
-  std::filesystem::path brain_root =
-      std::filesystem::weakly_canonical(std::filesystem::path(HomeDir()) / ".gemini" / "antigravity" / "brain", ec);
-  std::filesystem::path resolved = std::filesystem::weakly_canonical(std::filesystem::path(t), ec);
-  std::string brain_str = brain_root.generic_string();
-  std::string res_str = resolved.generic_string();
-  if (brain_str.empty() || res_str.empty()) return false;
-  if (res_str != brain_str && res_str.rfind(brain_str + "/", 0) != 0) return false;
-  return res_str.find("/.system_generated/") == std::string::npos &&
-         (res_str.size() < 18 || res_str.compare(res_str.size() - 18, 18, "/.system_generated") != 0);
 }
 
 inline PendingInteraction ReadValidHookApproval(const std::string& session_id) {
@@ -268,11 +340,10 @@ inline PendingInteraction ReadValidHookApproval(const std::string& session_id) {
   std::string inbox_a = bridge_root + "/inbox/" + session_id + ".approval." + aid + ".json";
   if (PathExists(inbox_a)) return out;
   std::string risk = ToLowerAscii(Trim(JsonString(d, "risk", "medium")));
-  std::string action_type = ToLowerAscii(Trim(JsonString(d, "action_type")));
-  std::string command = Trim(JsonString(d, "command"));
+  bool auto_mode_review = JsonBool(d, "auto_mode_review", false);
   std::string perm_mode = ReadAntigravityEffectivePermMode(session_id);
   bool auto_allowed = (perm_mode == "auto" || HasAntigravityAllowSession(session_id));
-  if (auto_allowed) {
+  if (auto_allowed && risk != "high" && !auto_mode_review) {
     return out;
   }
   out.found = true;
@@ -289,9 +360,13 @@ inline PendingInteraction BuildNativeApprovalInteraction(const std::string& sess
                                                          const std::string& id_prefix = "agy_native_",
                                                          const std::string& custom_reason = "") {
   std::string reason = custom_reason.empty()
-      ? "Antigravity 桌面端正在等待原生安全授权（仅本次允许 / 始终允许 / 拒绝 / 跳过），"
-        "请在电脑 Antigravity 窗口完成选择，处理后手机端将自动同步消解。"
+      ? "Antigravity 桌面端正在等待原生安全审查（仅允许这一次 / 在此对话中始终允许 / 否 / 跳过），"
+        "请在电脑窗口完成确认，打开会话后后续操作将自动接管至手机端远程审批。"
       : custom_reason;
+  std::string impact = !meta.custom_impact.empty()
+      ? meta.custom_impact
+      : (meta.risk == "high" ? "高风险操作，已由 Antigravity 桌面端内置安全策略拦截等待确认"
+                             : "敏感操作，正在 Antigravity 桌面端等待授权确认");
   nlohmann::json doc = {
       {"approval_id", id_prefix + std::to_string(step_idx)},
       {"conversationId", session_id},
@@ -302,10 +377,9 @@ inline PendingInteraction BuildNativeApprovalInteraction(const std::string& sess
       {"command", meta.command},
       {"cwd", meta.cwd},
       {"risk", meta.risk},
+      {"auto_mode_review", meta.auto_mode_review},
       {"reason", reason},
-      {"impact",
-       meta.risk == "high" ? "高风险操作，已由 Antigravity 桌面端内置安全策略拦截等待确认"
-                           : "敏感操作，正在 Antigravity 桌面端等待授权确认"},
+      {"impact", impact},
       {"detail", JsonlMirrorStore::TruncateUtf8Safe(
                      target_tc.value("args", nlohmann::json::object()).dump(2), 2500)},
       {"source", "antigravity_native"},
@@ -391,7 +465,8 @@ inline std::vector<SpawnedSubagentRef> FindActiveSpawnedSubagents(
       size_t spos = content.find("sender=");
       if (spos != std::string::npos) {
         size_t epos = content.find_first_of(" \t\r\n", spos + 7);
-        std::string sid = content.substr(spos + 7, epos == std::string::npos ? std::string::npos : epos - spos - 7);
+        std::string sid = content.substr(
+            spos + 7, epos == std::string::npos ? std::string::npos : epos - spos - 7);
         if (!sid.empty()) replied_ids.push_back(sid);
       }
     }
@@ -454,36 +529,61 @@ inline PendingInteraction DetectNativeApprovalInTranscript(
                                              tcs[idx].value("args", nlohmann::json::object()));
       if (!cand.sensitive && is_browser_subagent) {
         cand.sensitive = true;
+        cand.auto_mode_review = true;
         cand.action_type = "browser_action";
-        cand.action_title = "桌面授权 · 浏览器 URL 权限";
+        cand.action_title = "允许浏览器访问目标 URL?";
         cand.command = !hint_url.empty() ? hint_url : JsonString(tcs[idx], "name");
         cand.risk = "medium";
-        cand.min_wait_sec = 10;
+        cand.min_wait_sec = 8;
       }
       if (!cand.sensitive) continue;
-      if (!target_tc || (meta.risk != "high" && cand.risk == "high")) {
+      if (!target_tc || (!meta.auto_mode_review && cand.auto_mode_review) ||
+          (meta.risk != "high" && cand.risk == "high")) {
         target_tc = &tcs[idx];
         meta = std::move(cand);
       }
     }
-    if (!target_tc || (now_sec - created_sec) < meta.min_wait_sec) break;
-    if (auto_or_allow_session && !is_browser_subagent && meta.risk != "high") break;
+    int64_t elapsed_sec = now_sec - created_sec;
+    if (!target_tc || elapsed_sec < meta.min_wait_sec) break;
+
+    // Any approved run_command returns or backgrounds within WaitMsBeforeAsync (<=10s)
+    // and writes a GENERIC step immediately. Remaining stalled >=15s with 0 GENERIC steps
+    // while RUN_STATE_RUNNING proves it is blocked on Antigravity's native review card.
+    if (elapsed_sec >= std::max(15, meta.min_wait_sec + 5)) {
+      meta.auto_mode_review = true;
+    }
+    if (auto_or_allow_session && !is_browser_subagent && meta.risk != "high" &&
+        !meta.auto_mode_review) {
+      break;
+    }
     if (!is_session_running || !is_session_running(transcript_session_id)) break;
+
+    std::string planner_note = SanitizeInlineText(JsonString(d, "content"));
+    if (!planner_note.empty()) {
+      planner_note = JsonlMirrorStore::TruncateUtf8Safe(planner_note, 220);
+    }
+
     if (!subagent_role.empty()) {
       meta.action_title = is_browser_subagent
-          ? ("桌面授权 · 浏览器子任务（" + subagent_role + "）")
-          : ("桌面授权 · 子任务（" + subagent_role + "）");
+          ? ("子任务（" + subagent_role + "）· " + meta.action_title)
+          : ("子任务（" + subagent_role + "）· " + meta.action_title);
       if (meta.command.empty() && !hint_url.empty()) meta.command = hint_url;
       std::string id_prefix = "agy_native_sub_" +
           transcript_session_id.substr(0, std::min<size_t>(8, transcript_session_id.size())) + "_";
       std::string reason =
           "Antigravity 桌面端后台子任务（" + subagent_role +
-          "）正在等待原生安全授权（如允许对此 URL 执行操作），请在电脑 Antigravity 窗口完成选择，处理后手机端将自动同步消解。";
+          "）正在等待原生安全审查，请在电脑窗口完成选择，处理后手机端将自动同步消解。";
       return BuildNativeApprovalInteraction(report_session_id, JsonInt64(d, "step_index", 0),
                                             created_sec, *target_tc, meta, id_prefix, reason);
     }
+    std::string custom_reason;
+    if (!planner_note.empty()) {
+      custom_reason = "上下文：" + planner_note +
+                      " —— 当前正停在电脑端 Antigravity 原生安全审查弹窗等待确认（打开本会话后后续操作将自动接管至手机端远程审批）。";
+    }
     return BuildNativeApprovalInteraction(report_session_id, JsonInt64(d, "step_index", 0),
-                                          created_sec, *target_tc, meta);
+                                          created_sec, *target_tc, meta, "agy_native_",
+                                          custom_reason);
   }
   return {};
 }
@@ -526,8 +626,8 @@ inline ActionResult SubmitAntigravityHookApproval(const std::string& session_id,
   if (approval_id.rfind("agy_native_", 0) == 0) {
     res.error_code = "DESKTOP_APPROVAL_ONLY";
     res.error_message =
-        "该授权选择由 Antigravity 桌面端原生安全弹窗触发，上游未提供公开远程提交接口，"
-        "请在电脑 Antigravity 窗口点击确认或拒绝（处理后手机端会自动同步状态）";
+        "该授权弹窗在手机接管前已由电脑端原生界面弹出，上游未公开外部点击接口；"
+        "请先在电脑窗口完成本次确认，后续工具操作将自动转由手机端远程审批";
     return res;
   }
 
@@ -562,6 +662,7 @@ inline ActionResult SubmitAntigravityHookApproval(const std::string& session_id,
       tmp, inbox_dir + "/" + session_id + ".approval." + approval_id + ".json", ec);
   if (decision == "abort") {
     std::filesystem::remove(bridge_root + "/sessions/" + session_id + ".active", ec);
+    std::filesystem::remove(bridge_root + "/sessions/" + session_id + ".mobile_watching", ec);
     std::filesystem::remove(bridge_root + "/sessions/" + session_id + ".allow_session", ec);
     std::filesystem::remove(bridge_root + "/sessions/" + session_id + ".allow_commands.json", ec);
   }

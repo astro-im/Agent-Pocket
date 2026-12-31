@@ -199,9 +199,18 @@ extension PocketRemoteOpsExtension on PocketController {
       cleaned = '';
     }
 
+    final prevRemark = machines[idx].remark;
     try {
       await _sdk.setContactRemark(uid, cleaned);
+      _traceLog(
+        'contacts',
+        'setContactRemark ok uid=$uid prev="$prevRemark" next="$cleaned"',
+      );
     } catch (e) {
+      _traceLog(
+        'contacts',
+        'setContactRemark failed uid=$uid next="$cleaned" err=$e',
+      );
       return l10n.t('重命名失败：$e', 'Rename failed: $e');
     }
 

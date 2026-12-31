@@ -191,8 +191,10 @@ ActionResult DeleteToolSession(const std::string& tool_id, const std::string& se
   std::error_code ec;
   std::string bridge = HomeDir() + "/.agent-pocket/agy-bridge";
   fs::remove(bridge + "/sessions/" + session_id + ".active", ec);
+  fs::remove(bridge + "/sessions/" + session_id + ".mobile_watching", ec);
   fs::remove(bridge + "/sessions/" + session_id + ".permission", ec);
   fs::remove(bridge + "/sessions/" + session_id + ".allow_session", ec);
+  fs::remove(bridge + "/sessions/" + session_id + ".allow_commands.json", ec);
   fs::remove(bridge + "/pending/" + session_id + ".question.json", ec);
   fs::remove(bridge + "/pending/" + session_id + ".approval.json", ec);
 
@@ -226,6 +228,14 @@ PendingInteraction DetectPendingToolApproval(const std::string& tool_id,
   EnsureEnginesRegistered();
   auto* engine = EngineRegistry::Instance().Find(tool_id);
   return engine ? engine->DetectPendingApproval(session_id) : PendingInteraction{};
+}
+
+void NotifyToolSessionViewed(const std::string& tool_id, const std::string& session_id) {
+  if (tool_id.empty() || session_id.empty()) return;
+  EnsureEnginesRegistered();
+  if (auto* engine = EngineRegistry::Instance().Find(tool_id)) {
+    engine->NotifyMobileSessionViewed(session_id);
+  }
 }
 
 ActionResult SubmitToolApprovalDecision(const std::string& tool_id,

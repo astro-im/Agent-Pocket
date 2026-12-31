@@ -65,6 +65,7 @@ bool ConnectorDispatcher::HandleSessionCommand(const std::string& kind,
       }
       last_session_read_ms_[dedup_key] = now_ms;
     }
+    NotifyToolSessionViewed(tool, sid);
     auto msgs = ReadToolSession(tool, sid, 30);
     const auto t1 = std::chrono::steady_clock::now();
     PendingInteraction pending_a;
@@ -75,7 +76,7 @@ bool ConnectorDispatcher::HandleSessionCommand(const std::string& kind,
     if (!sid.empty()) {
       auto raw_a = DetectPendingToolApproval(tool, sid);
       if (IsValidPendingApproval(tool, sid, raw_a)) {
-        if (IsNativeOrHeuristicApproval(raw_a) || IsSessionAutoPermission(tool, sid)) {
+        if (IsNativeOrHeuristicApproval(raw_a)) {
           pending_a = ConfirmPendingToolApproval(tool, sid, raw_a, 250);
         } else {
           pending_a = std::move(raw_a);

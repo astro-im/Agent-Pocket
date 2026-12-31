@@ -44,6 +44,7 @@ class AntigravityEngine final : public IAgentEngine {
                              bool archive_flag) override;
   ActionResult DeleteSession(const std::string& session_id) override;
 
+  void NotifyMobileSessionViewed(const std::string& session_id) override;
   bool IsSessionRunning(const std::string& session_id) override;
   PendingInteraction DetectPendingQuestion(const std::string& session_id) override;
   PendingInteraction DetectPendingApproval(const std::string& session_id) override;

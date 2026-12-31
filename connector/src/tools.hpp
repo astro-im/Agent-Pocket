@@ -181,7 +181,11 @@ PendingInteraction DetectPendingToolQuestion(const std::string& tool_id,
 PendingInteraction DetectPendingToolApproval(const std::string& tool_id,
                                              const std::string& session_id);
 
-// Delivers a user's approval decision (allow_once | allow_session | deny | abort)
+// Notifies an engine adapter that the paired mobile client opened/viewed a session,
+// enabling live mobile approval handoff while the connector daemon is online.
+void NotifyToolSessionViewed(const std::string& tool_id, const std::string& session_id);
+
+// Delivers a user's approval decision (allow_once | allow_command | allow_session | skip | deny | abort)
 // back to the waiting tool hook or session.
 ActionResult SubmitToolApprovalDecision(const std::string& tool_id,
                                         const std::string& session_id,

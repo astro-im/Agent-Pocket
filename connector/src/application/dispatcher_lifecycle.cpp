@@ -612,9 +612,7 @@ void ConnectorDispatcher::PollDesktopActivity() {
              watch_last_approval_[k] == pending_a.data_json);
         bool blocked_on_approval = already_tracked;
         if (!already_tracked) {
-          bool require_confirm_poll =
-              IsNativeOrHeuristicApproval(pending_a) ||
-              IsSessionAutoPermission(s.tool_id, s.session_id);
+          bool require_confirm_poll = IsNativeOrHeuristicApproval(pending_a);
           bool confirmed_ready = false;
           if (require_confirm_poll) {
             if (!now_running) {

@@ -1,7 +1,9 @@
 #include "interfaces/selftest_command.hpp"
 
 #include "application/attachment_resolver.hpp"
+#include "application/turn_approval_watcher.hpp"
 #include "dispatcher.hpp"
+#include "infrastructure/engines/antigravity_approval_helpers.hpp"
 #include "infrastructure/engines/antigravity_project_rpc.hpp"
 #include "infrastructure/engines/grok_daemon_client.hpp"
 #include "infrastructure/engines/opencode_engine.hpp"
@@ -183,6 +185,43 @@ int RunConnectorSelfTest() {
     if (OpenCodeEngine::FormatOpenCodeModelJson(R"({"id":"deepseek-v4.1-flash","providerID":"opencode"})") !=
         "opencode/deepseek-v4.1-flash") {
       return fail("OpenCodeEngine::FormatOpenCodeModelJson provider/id");
+    }
+  }
+
+  // 0g. Antigravity review-card classification (loopback/network Python, BypassSandbox, MCP)
+  {
+    nlohmann::json py_net_args = {
+        {"CommandLine",
+         "\"python3 -c \\\"import urllib.request; urllib.request.urlopen('http://127.0.0.1:18820/health')\\\"\""},
+        {"toolSummary", "\"send full-day 2026-12-30 4-page report to 袁少成\""},
+        {"WaitMsBeforeAsync", "5000"},
+    };
+    auto m_net = agy_approval::ClassifyTranscriptToolCall("run_command", py_net_args);
+    if (!m_net.sensitive || !m_net.auto_mode_review || m_net.risk != "high" ||
+        m_net.action_title != "允许 send full-day 2026-12-30 4-page report to 袁少成?") {
+      return fail("Antigravity loopback/network Python review classification");
+    }
+
+    nlohmann::json bypass_args = {
+        {"CommandLine", "\"ls -la /var/db\""},
+        {"BypassSandbox", "true"},
+        {"toolSummary", "\"Inspect host directory outside sandbox\""},
+    };
+    auto m_bypass = agy_approval::ClassifyTranscriptToolCall("run_command", bypass_args);
+    if (!m_bypass.sensitive || !m_bypass.auto_mode_review || m_bypass.risk != "high") {
+      return fail("Antigravity BypassSandbox review classification");
+    }
+
+    nlohmann::json build_args = {{"CommandLine", "\"cmake --build build\""}};
+    auto m_build = agy_approval::ClassifyTranscriptToolCall("run_command", build_args);
+    if (!m_build.sensitive || m_build.auto_mode_review || m_build.risk != "medium") {
+      return fail("Antigravity routine in-sandbox build stays medium non-auto-review");
+    }
+
+    nlohmann::json mcp_args = {{"ServerName", "\"slack\""}, {"ToolName", "\"post_message\""}};
+    auto m_mcp = agy_approval::ClassifyTranscriptToolCall("call_mcp_tool", mcp_args);
+    if (!m_mcp.sensitive || !m_mcp.auto_mode_review) {
+      return fail("Antigravity mutating MCP tool marks auto_mode_review");
     }
   }
 

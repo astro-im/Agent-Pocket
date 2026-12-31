@@ -241,6 +241,34 @@ void main() {
     expect(sess.hasPendingApproval, isTrue);
     expect(notices.length, 1);
     expect(notices.first.isApproval, isTrue);
+
+    // Native review-gated approval (auto_mode_review=true, e.g. MCP or sandbox-escaped review card)
+    // must ALSO surface in auto mode instead of being silently dropped.
+    sdk.emitEnvelope({
+      'v': 1,
+      'kind': 'approval.request',
+      'payload': {
+        'session_id': 'r_antigravity_auto1',
+        'tool': 'antigravity',
+        'runtime_session_id': 'auto1',
+        'can_reply_remotely': false,
+        'data': {
+          'approval_id': 'agy_native_review_1',
+          'source': 'antigravity_native',
+          'auto_mode_review': true,
+          'action_title': '允许 send full-day 2026-12-30 4-page report to 袁少成?',
+          'command': 'python3 -c "import urllib.request; urllib.request.urlopen(\'http://127.0.0.1:18820/health\')"',
+          'risk': 'medium',
+        },
+      },
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+
+    expect(
+      sess.messages.any((m) => m.approvalId == 'agy_native_review_1'),
+      isTrue,
+    );
+    expect(notices.length, 2);
   });
 
   test('REQ-009: ignores stale approval.request after approval.resolved and provides concise hint on open', () async {

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+"""Antigravity PreToolUse hook for remote ask_question replies on mobile."""
 import json
 import os
 import signal
@@ -6,13 +7,18 @@ import sys
 import time
 from pathlib import Path
 
+HOOKS_DIR = Path(__file__).resolve().parent
+if str(HOOKS_DIR) not in sys.path:
+    sys.path.insert(0, str(HOOKS_DIR))
+
+from pre_tool_approval import _is_session_remotely_managed, resolve_managed_conversation  # noqa: E402
+
 try:
     from sync_endpoint import sync_endpoint
 except Exception:
     sync_endpoint = None
 
 BRIDGE_DIR = Path.home() / ".agent-pocket" / "agy-bridge"
-SESSIONS_DIR = BRIDGE_DIR / "sessions"
 PENDING_DIR = BRIDGE_DIR / "pending"
 INBOX_DIR = BRIDGE_DIR / "inbox"
 
@@ -28,13 +34,8 @@ def main() -> int:
     except Exception:
         return 0
 
-    cid = str(payload.get("conversationId") or "").strip()
-    if not cid:
-        return 0
-
-    active_file = SESSIONS_DIR / f"{cid}.active"
-    if not active_file.exists():
-        # Not an Agent-Pocket managed phone session: pass through immediately.
+    target_cid, _ = resolve_managed_conversation(payload)
+    if not target_cid:
         return 0
 
     tool_call = payload.get("toolCall") or {}
@@ -56,17 +57,17 @@ def main() -> int:
     PENDING_DIR.mkdir(parents=True, exist_ok=True)
     INBOX_DIR.mkdir(parents=True, exist_ok=True)
 
-    pending_file = PENDING_DIR / f"{cid}.question.json"
-    inbox_file = INBOX_DIR / f"{cid}.answer.json"
+    pending_file = PENDING_DIR / f"{target_cid}.question.json"
+    inbox_file = INBOX_DIR / f"{target_cid}.answer.json"
     try:
         if inbox_file.exists():
             inbox_file.unlink()
     except Exception:
         pass
 
-    tmp_file = PENDING_DIR / f"{cid}.question.json.tmp"
+    tmp_file = PENDING_DIR / f"{target_cid}.question.json.tmp"
     doc = {
-        "conversationId": cid,
+        "conversationId": target_cid,
         "step": payload.get("stepIdx", 0),
         "questions": qs,
         "ts": int(time.time() * 1000),
@@ -108,7 +109,7 @@ def main() -> int:
                 except Exception:
                     pass
                 break
-            if not active_file.exists():
+            if not _is_session_remotely_managed(target_cid):
                 break
             time.sleep(0.25)
     finally:

@@ -73,7 +73,8 @@ inline bool IsValidPendingApproval(const std::string& tool_id,
 
   std::string risk = Trim(ExtractJsonStringField(p.data_json, "risk"));
   for (char& c : risk) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  if (IsSessionAutoPermission(tool_id, session_id) && risk != "high" &&
+  bool auto_mode_review = ExtractJsonBoolField(p.data_json, "auto_mode_review");
+  if (IsSessionAutoPermission(tool_id, session_id) && risk != "high" && !auto_mode_review &&
       IsNativeOrHeuristicApproval(p)) {
     return false;
   }
@@ -90,7 +91,7 @@ inline PendingInteraction ConfirmPendingToolApproval(const std::string& tool_id,
   if (!IsValidPendingApproval(tool_id, session_id, initial)) return {};
   std::string init_id = Trim(ExtractJsonStringField(initial.data_json, "approval_id"));
   int wait_ms = recheck_ms;
-  if (IsNativeOrHeuristicApproval(initial) || IsSessionAutoPermission(tool_id, session_id)) {
+  if (IsNativeOrHeuristicApproval(initial)) {
     wait_ms = std::max(wait_ms, 1000);
   }
   int slept = 0;
@@ -251,8 +252,7 @@ inline bool PollTurnApprovalStep(
   if (IsValidPendingApproval(tool_id, runtime_session_id, pending_a)) {
     std::string aid = Trim(ExtractJsonStringField(pending_a.data_json, "approval_id"));
     if (pending_a.data_json != state->last_approval_sig) {
-      bool require_two_ticks = IsNativeOrHeuristicApproval(pending_a) ||
-                               IsSessionAutoPermission(tool_id, runtime_session_id);
+      bool require_two_ticks = IsNativeOrHeuristicApproval(pending_a);
       if (require_two_ticks) {
         if (!still_running) {
           state->candidate_id.clear();

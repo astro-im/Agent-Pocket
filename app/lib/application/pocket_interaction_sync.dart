@@ -54,10 +54,29 @@ extension PocketInteractionSyncExtension on PocketController {
     final approvalId = (dataObj['approval_id'] ?? '').toString().trim();
     final risk = (dataObj['risk'] ?? 'medium').toString().trim().toLowerCase();
     final source = (dataObj['source'] ?? '').toString().trim().toLowerCase();
+    final autoModeReview = dataObj['auto_mode_review'] == true;
     final isNativeFallback = !canReply ||
         approvalId.startsWith('agy_native_') ||
         source == 'antigravity_native';
-    return target.permissionMode == 'auto' && risk != 'high' && isNativeFallback;
+    return target.permissionMode == 'auto' &&
+        risk != 'high' &&
+        !autoModeReview &&
+        isNativeFallback;
+  }
+
+  List<String> _parseApprovalOptionSpecs(dynamic rawOptions) {
+    if (rawOptions is! List) return const <String>[];
+    final specs = <String>[];
+    for (final item in rawOptions) {
+      if (item is Map) {
+        final id = (item['id'] ?? item['value'] ?? '').toString().trim();
+        final label = (item['label'] ?? item['title'] ?? '').toString().trim();
+        if (id.isNotEmpty && label.isNotEmpty) {
+          specs.add('$id::$label');
+        }
+      }
+    }
+    return specs;
   }
 
   void _recordAutoResolvedHintIfNeeded(
@@ -193,9 +212,11 @@ extension PocketInteractionSyncExtension on PocketController {
           final actionTitle = rawTitle.isNotEmpty ? rawTitle : '敏感操作授权';
           final command = (dataObj['command'] ?? '').toString().trim();
           final risk = (dataObj['risk'] ?? 'medium').toString().toLowerCase();
+          final optionSpecs = _parseApprovalOptionSpecs(dataObj['options']);
           target.messages.add(ChatEntry(
             kind: MessageKind.approval,
             text: actionTitle,
+            options: optionSpecs,
             canReplyRemotely: canReply,
             approvalId: approvalId,
             approvalActionType: (dataObj['action_type'] ?? 'tool_call').toString(),
@@ -269,7 +290,10 @@ extension PocketInteractionSyncExtension on PocketController {
           decision: decision.isNotEmpty ? decision : 'allow_once',
         );
         if (!target.hasPendingApproval && !target.hasUnansweredQuestion) {
-          if (decision == 'allow_once' || decision == 'allow_session') {
+          if (decision == 'allow_once' ||
+              decision == 'allow_command' ||
+              decision == 'allow_session' ||
+              decision == 'skip') {
             target.running = true;
           } else if (decision == 'abort') {
             target.running = false;
