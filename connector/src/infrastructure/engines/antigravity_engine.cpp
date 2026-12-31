@@ -60,6 +60,7 @@ enum class SidecarSendStatus { kOk, kUnavailable, kFailed };
 
 SidecarSendStatus SendViaSidecar(const std::string& session_id,
                                  const std::string& prompt,
+                                 const std::string& model = "",
                                  std::string* err_out = nullptr) {
   std::ifstream in(HomeDir() + "/.agent-pocket/agy-bridge/sidecar.json");
   if (!in.is_open()) {
@@ -90,7 +91,11 @@ SidecarSendStatus SendViaSidecar(const std::string& session_id,
     return SidecarSendStatus::kUnavailable;
   }
   std::string body = "{\"conversation_id\":\"" + JsonEscape(session_id) +
-                     "\",\"prompt\":\"" + JsonEscape(prompt) + "\"}";
+                     "\",\"prompt\":\"" + JsonEscape(prompt) + "\"";
+  if (!model.empty()) {
+    body += ",\"model\":\"" + JsonEscape(model) + "\"";
+  }
+  body += "}";
   std::string cmd =
       "curl -sS --max-time 25 -X POST -H " + ShellQuote("Content-Type: application/json") +
       " -H " + ShellQuote("x-agent-pocket-token: " + token) + " -d " + ShellQuote(body) + " " +
@@ -212,9 +217,10 @@ ToolCheckResult AntigravityEngine::Check() {
   r.mode = "desktop_live";
   r.models = {"flash", "pro", "flash_lite"};
   r.default_model = "flash";
-  r.permission_modes = {"ask", "auto", "plan"};
-  r.default_permission_mode = "ask";
+  r.permission_modes = {"auto", "ask", "turbo", "plan"};
+  r.default_permission_mode = "auto";
   r.supports_session_config = true;
+  r.supports_model_switch_in_session = true;
 
 #ifdef _WIN32
   std::string local_app = GetEnvString("LOCALAPPDATA");
@@ -667,13 +673,13 @@ ActionResult AntigravityEngine::ApplySessionOptions(const std::string& session_i
   res.mode = "hook_live_permission";
   if (!session_id.empty() && !options.permission_mode.empty()) {
     std::string mode = options.permission_mode;
-    if (mode == "plan" || mode == "ask" || mode == "auto") {
+    if (mode == "plan" || mode == "ask" || mode == "auto" || mode == "turbo") {
       std::string sess_dir = HomeDir() + "/.agent-pocket/agy-bridge/sessions";
       std::error_code ec;
       fs::create_directories(sess_dir, ec);
       std::ofstream pf(sess_dir + "/" + session_id + ".permission", std::ios::trunc);
       pf << mode << "\n";
-      if (mode != "auto") {
+      if (mode != "auto" && mode != "turbo") {
         fs::remove(sess_dir + "/" + session_id + ".allow_session", ec);
         fs::remove(sess_dir + "/" + session_id + ".allow_commands.json", ec);
       }
@@ -733,7 +739,11 @@ ActionResult AntigravityEngine::SendMessage(const std::string& session_id,
   agy_approval::TouchConnectorHeartbeat();
 
   std::string sidecar_err;
-  auto st = SendViaSidecar(session_id, prompt, &sidecar_err);
+  std::string eff_model = Trim(options.model);
+  if (eff_model.empty()) {
+    eff_model = Trim(SessionConfigStore::Load(Id(), session_id).model);
+  }
+  auto st = SendViaSidecar(session_id, prompt, eff_model, &sidecar_err);
   if (st == SidecarSendStatus::kOk) {
     res.ok = true;
     res.mode = "sidecar_live";

@@ -34,7 +34,7 @@ def main() -> int:
     except Exception:
         return 0
 
-    target_cid, _ = resolve_managed_conversation(payload)
+    target_cid, _, _ = resolve_managed_conversation(payload)
     if not target_cid:
         return 0
 
@@ -109,7 +109,8 @@ def main() -> int:
                 except Exception:
                     pass
                 break
-            if not _is_session_remotely_managed(target_cid):
+            still_managed, _ = _is_session_remotely_managed(target_cid)
+            if not still_managed:
                 break
             time.sleep(0.25)
     finally:

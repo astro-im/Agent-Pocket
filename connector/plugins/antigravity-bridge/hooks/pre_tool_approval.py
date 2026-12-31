@@ -51,35 +51,39 @@ def _connector_heartbeat_state() -> Tuple[bool, bool]:
         return True, False
 
 
-def _is_session_remotely_managed(cid: str) -> bool:
+def _is_session_remotely_managed(cid: str) -> Tuple[bool, bool]:
+    """Returns (managed, watch_only). watch_only=True means user only viewed on mobile."""
     if not cid:
-        return False
+        return False, False
     hb_exists, hb_fresh = _connector_heartbeat_state()
     if hb_exists and not hb_fresh:
         # Connector daemon is offline: never block desktop user on stale session markers.
-        return False
+        return False, False
     if (SESSIONS_DIR / f"{cid}.active").exists():
-        return True
+        return True, False
     watch_file = SESSIONS_DIR / f"{cid}.mobile_watching"
     if hb_fresh and watch_file.exists():
         try:
             ts_ms = int(watch_file.read_text(encoding="utf-8").strip().splitlines()[0])
             if (_now_ms() - ts_ms) <= MOBILE_WATCH_TTL_MS:
-                return True
+                return True, True
         except Exception:
             pass
-    return False
+    return False, False
 
 
-def resolve_managed_conversation(payload: dict) -> Tuple[str, bool]:
-    """Returns (target_conversation_id, is_subagent) or ('', False) if unmanaged."""
+def resolve_managed_conversation(payload: dict) -> Tuple[str, bool, bool]:
+    """Returns (target_conversation_id, is_subagent, watch_only) or ('', False, False)."""
     cid = str(payload.get("conversationId") or "").strip()
     root_cid = str(payload.get("rootConversationId") or "").strip()
-    if _is_session_remotely_managed(cid):
-        return cid, False
-    if root_cid and root_cid != cid and _is_session_remotely_managed(root_cid):
-        return root_cid, True
-    return "", False
+    managed, watch_only = _is_session_remotely_managed(cid)
+    if managed:
+        return cid, False, watch_only
+    if root_cid and root_cid != cid:
+        root_managed, root_watch_only = _is_session_remotely_managed(root_cid)
+        if root_managed:
+            return root_cid, True, root_watch_only
+    return "", False, False
 
 
 def _load_allowed_rules(path: Path) -> set:
@@ -131,7 +135,7 @@ def _read_perm_mode(cid: str) -> str:
     if perm_file.exists():
         try:
             raw_perm = perm_file.read_text(encoding="utf-8").strip().lower()
-            if raw_perm in ("plan", "ask", "auto"):
+            if raw_perm in ("plan", "ask", "auto", "turbo"):
                 return raw_perm
         except Exception:
             pass
@@ -142,11 +146,11 @@ def _read_perm_mode(cid: str) -> str:
                 parts = line.split("\t")
                 if len(parts) >= 4 and parts[0] == "antigravity" and parts[1] == cid:
                     raw_perm = parts[3].strip().lower()
-                    if raw_perm in ("plan", "ask", "auto"):
+                    if raw_perm in ("plan", "ask", "auto", "turbo"):
                         return raw_perm
         except Exception:
             pass
-    return "ask"
+    return "auto"
 
 
 def _write_pending_approval(
@@ -259,12 +263,15 @@ def _wait_for_mobile_decision(
                 except Exception:
                     pass
                 break
-            if not requires_auto_review and (
-                _read_perm_mode(target_cid) == "auto" or allow_session_file.exists()
-            ):
+            cur_perm = _read_perm_mode(target_cid)
+            if cur_perm == "turbo":
+                decision = "allow_once"
+                break
+            if not requires_auto_review and (cur_perm == "auto" or allow_session_file.exists()):
                 decision = "passthrough"
                 break
-            if not _is_session_remotely_managed(target_cid):
+            still_managed, _ = _is_session_remotely_managed(target_cid)
+            if not still_managed:
                 decision = "abort"
                 break
             time.sleep(0.25)
@@ -274,8 +281,25 @@ def _wait_for_mobile_decision(
     return decision, reason
 
 
+def _record_hook_decision(target_cid: str, step_idx: int, decision: str) -> None:
+    if not target_cid or step_idx <= 0:
+        return
+    try:
+        SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+        dst = SESSIONS_DIR / f"{target_cid}.last_hook_decision.json"
+        tmp = dst.with_suffix(".json.tmp")
+        tmp.write_text(
+            json.dumps({"step": step_idx, "ts": _now_ms(), "decision": decision}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        os.replace(tmp, dst)
+    except Exception:
+        pass
+
+
 def _apply_mobile_decision(
     target_cid: str,
+    step_idx: int,
     decision: str,
     reason: str,
     info: dict,
@@ -285,6 +309,8 @@ def _apply_mobile_decision(
 ) -> None:
     if decision == "passthrough":
         return
+
+    _record_hook_decision(target_cid, step_idx, decision)
 
     if decision == "allow_once":
         _emit_json(_build_auto_approve_output(info))
@@ -347,7 +373,7 @@ def main() -> int:
     except Exception:
         return 0
 
-    target_cid, is_subagent = resolve_managed_conversation(payload)
+    target_cid, is_subagent, watch_only = resolve_managed_conversation(payload)
     if not target_cid:
         return 0
 
@@ -369,6 +395,10 @@ def main() -> int:
         return 0
 
     perm_mode = _read_perm_mode(target_cid)
+    if perm_mode == "turbo":
+        _emit_json(_build_auto_approve_output(info))
+        return 0
+
     if perm_mode == "plan":
         _emit_json({
             "decision": "deny",
@@ -383,19 +413,20 @@ def main() -> int:
         _emit_json(_build_auto_approve_output(info))
         return 0
 
-    # In auto / allow_session mode, routine in-sandbox edits/builds pass straight through,
-    # while sandbox-escaping, network/IPC, destructive, out-of-workspace, MCP, and browser
+    # In auto / allow_session mode — or when the user only viewed a desktop session on mobile
+    # without explicitly switching it to "ask" — routine in-sandbox operations pass straight
+    # through, while sandbox-escaping / network / destructive / out-of-workspace / MCP / browser
     # actions that Antigravity gates for review are routed to mobile for remote approval.
-    if (perm_mode == "auto" or allow_session_file.exists()) and not info.get(
-        "requires_auto_review", False
-    ):
+    effective_auto = (perm_mode == "auto" or allow_session_file.exists() or (watch_only and perm_mode != "ask"))
+    if effective_auto and not info.get("requires_auto_review", False):
         return 0
 
+    step_idx = int(payload.get("stepIdx") or 0)
     decision, reason = _wait_for_mobile_decision(
         target_cid, payload, tool_name, info, is_subagent, allow_session_file
     )
     _apply_mobile_decision(
-        target_cid, decision, reason, info, cmd_rule, allow_session_file, allow_cmds_file
+        target_cid, step_idx, decision, reason, info, cmd_rule, allow_session_file, allow_cmds_file
     )
     return 0
 

@@ -165,6 +165,9 @@ ToolCheckResult DshEngine::Check() {
     r.state = ToolState::kReady;
     r.app_running = true;
     r.mode = "desktop_live";
+    r.permission_modes = {"auto", "ask", "plan"};
+    r.default_permission_mode = "auto";
+    r.supports_session_config = true;
     if (IsDshBridgeApprovalSupported()) {
       r.detail = "DSH 桌面桥接插件在线（免 Key 复用桌面账号 · 支持远程审批与侧边栏实时联动）";
     } else {

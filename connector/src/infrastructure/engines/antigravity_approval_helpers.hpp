@@ -159,12 +159,12 @@ inline std::string ReadAntigravityEffectivePermMode(const std::string& session_i
     std::string raw;
     if (std::getline(in, raw)) {
       std::string mode = ToLowerAscii(Trim(raw));
-      if (mode == "plan" || mode == "ask" || mode == "auto") return mode;
+      if (mode == "plan" || mode == "ask" || mode == "auto" || mode == "turbo") return mode;
     }
   }
   std::string stored =
       ToLowerAscii(Trim(SessionConfigStore::Load("antigravity", session_id).permission_mode));
-  if (stored == "plan" || stored == "ask" || stored == "auto") return stored;
+  if (stored == "plan" || stored == "ask" || stored == "auto" || stored == "turbo") return stored;
   return "";
 }
 
@@ -480,6 +480,23 @@ inline std::vector<SpawnedSubagentRef> FindActiveSpawnedSubagents(
   return active;
 }
 
+inline bool IsStepRecentlyHandledByHook(const std::string& session_id, int64_t step_idx) {
+  if (session_id.empty() || step_idx <= 0) return false;
+  std::string path =
+      HomeDir() + "/.agent-pocket/agy-bridge/sessions/" + session_id + ".last_hook_decision.json";
+  if (!PathExists(path)) return false;
+  std::ifstream in(path);
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  nlohmann::json d;
+  if (!ParseJsonText(Trim(ss.str()), &d) || !d.is_object()) return false;
+  int64_t handled_step = JsonInt64(d, "step", 0);
+  int64_t ts_ms = JsonInt64(d, "ts", 0);
+  if (handled_step != step_idx || ts_ms <= 0) return false;
+  int64_t age_ms = NowEpochMs() - ts_ms;
+  return age_ms >= 0 && age_ms < 25000;
+}
+
 inline PendingInteraction DetectNativeApprovalInTranscript(
     const std::string& report_session_id,
     const std::string& transcript_session_id,
@@ -516,6 +533,9 @@ inline PendingInteraction DetectNativeApprovalInTranscript(
     for (const auto& tc : tcs) {
       if (tc.is_object() && JsonString(tc, "name") == "ask_question") return {};
     }
+
+    int64_t step_idx = JsonInt64(d, "step_index", 0);
+    if (IsStepRecentlyHandledByHook(report_session_id, step_idx)) break;
 
     int64_t created_sec = ParseIso8601UtcEpochSec(JsonString(d, "created_at"));
     int64_t now_sec = NowEpochSec();
@@ -592,7 +612,7 @@ inline PendingInteraction DetectNativeAntigravityApproval(
     const std::string& session_id,
     const std::function<bool(const std::string&)>& is_session_running) {
   std::string perm_mode = ReadAntigravityEffectivePermMode(session_id);
-  if (perm_mode == "plan") return {};
+  if (perm_mode == "plan" || perm_mode == "turbo") return {};
   bool auto_or_allow_session = (perm_mode == "auto" || HasAntigravityAllowSession(session_id));
 
   auto direct = DetectNativeApprovalInTranscript(
@@ -641,7 +661,13 @@ inline ActionResult SubmitAntigravityHookApproval(const std::string& session_id,
   std::ifstream pf(pending_path);
   std::ostringstream pss;
   pss << pf.rdbuf();
-  std::string cur_id = ExtractJsonStringField(pss.str(), "approval_id");
+  std::string pending_raw = pss.str();
+  std::string cur_id = ExtractJsonStringField(pending_raw, "approval_id");
+  nlohmann::json pending_doc;
+  int64_t pending_step = 0;
+  if (ParseJsonText(Trim(pending_raw), &pending_doc) && pending_doc.is_object()) {
+    pending_step = JsonInt64(pending_doc, "step", 0);
+  }
   if (!cur_id.empty() && cur_id != approval_id) {
     res.error_code = "APPROVAL_EXPIRED";
     res.error_message = "该审批请求已过期，请刷新会话获取最新审批卡片";
@@ -651,6 +677,17 @@ inline ActionResult SubmitAntigravityHookApproval(const std::string& session_id,
   std::string inbox_dir = bridge_root + "/inbox";
   std::error_code ec;
   std::filesystem::create_directories(inbox_dir, ec);
+  if (pending_step > 0 && IsSafeBridgeId(session_id)) {
+    std::string sess_dir = bridge_root + "/sessions";
+    std::filesystem::create_directories(sess_dir, ec);
+    std::string rec_tmp = sess_dir + "/" + session_id + ".last_hook_decision.json.tmp";
+    {
+      std::ofstream rout(rec_tmp, std::ios::trunc);
+      rout << "{\"step\":" << pending_step << ",\"ts\":" << NowEpochMs()
+           << ",\"decision\":\"" << JsonEscape(decision) << "\"}";
+    }
+    std::filesystem::rename(rec_tmp, sess_dir + "/" + session_id + ".last_hook_decision.json", ec);
+  }
   std::string tmp = inbox_dir + "/" + session_id + ".approval." + approval_id + ".json.tmp";
   {
     std::ofstream out(tmp);

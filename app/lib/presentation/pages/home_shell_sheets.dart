@@ -217,16 +217,17 @@ extension _HomeShellSheets on _HomeShellState {
     String dirError = '';
     bool useNewDir = matchedInitial == null &&
         (initialProjects.isEmpty || sameMachineActivePath.isNotEmpty);
-    final initialToolBadge = _findToolBadge(c, selectedTool);
+    final initialToolBadge = _findToolBadge(c, selectedTool, machineUid: selectedMachineUid);
+    final initialPerms = _effectivePermissionModesForTool(initialToolBadge, selectedTool);
     String selectedModel = initialToolBadge?.defaultModel ??
         (initialToolBadge != null && initialToolBadge.models.isNotEmpty
             ? initialToolBadge.models.first
             : '');
-    String selectedPermission = initialToolBadge?.defaultPermissionMode ??
-        (initialToolBadge != null && initialToolBadge.permissionModes.isNotEmpty
-            ? initialToolBadge.permissionModes.first
-            : '');
+    String selectedPermission = initialToolBadge?.defaultPermissionMode.isNotEmpty == true
+        ? initialToolBadge!.defaultPermissionMode
+        : (initialPerms.isNotEmpty ? initialPerms.first : '');
     final promptCtrl = TextEditingController();
+    final pendingImages = <OutgoingAttachment>[];
 
     Future<void> pickWorkspace(
       BuildContext sheetCtx,
@@ -328,6 +329,13 @@ extension _HomeShellSheets on _HomeShellState {
                             if (selectedMachineUid == m.nodeUid) return;
                             setSheet(() {
                               selectedMachineUid = m.nodeUid;
+                              final mBadge = _findToolBadge(c, selectedTool, machineUid: m.nodeUid);
+                              final mPerms = _effectivePermissionModesForTool(mBadge, selectedTool);
+                              selectedModel = mBadge?.defaultModel ??
+                                  (mBadge != null && mBadge.models.isNotEmpty ? mBadge.models.first : '');
+                              selectedPermission = mBadge?.defaultPermissionMode.isNotEmpty == true
+                                  ? mBadge!.defaultPermissionMode
+                                  : (mPerms.isNotEmpty ? mPerms.first : '');
                               final mProjects = c.projectsForTool(selectedTool, machineUid: m.nodeUid);
                               if (mProjects.isNotEmpty) {
                                 useNewDir = false;
@@ -496,15 +504,15 @@ extension _HomeShellSheets on _HomeShellState {
                         onTap: () {
                           setSheet(() {
                             selectedTool = id;
-                            final nextBadge = _findToolBadge(c, id);
+                            final nextBadge = _findToolBadge(c, id, machineUid: selectedMachineUid);
+                            final nextPerms = _effectivePermissionModesForTool(nextBadge, id);
                             selectedModel = nextBadge?.defaultModel ??
                                 (nextBadge != null && nextBadge.models.isNotEmpty
                                     ? nextBadge.models.first
                                     : '');
-                            selectedPermission = nextBadge?.defaultPermissionMode ??
-                                (nextBadge != null && nextBadge.permissionModes.isNotEmpty
-                                    ? nextBadge.permissionModes.first
-                                    : '');
+                            selectedPermission = nextBadge?.defaultPermissionMode.isNotEmpty == true
+                                ? nextBadge!.defaultPermissionMode
+                                : (nextPerms.isNotEmpty ? nextPerms.first : '');
                             final prevProjects = toolProjects;
                             final nextProjects = c.projectsForTool(id, machineUid: selectedMachineUid);
                             if (nextProjects.isNotEmpty) {
@@ -818,7 +826,8 @@ extension _HomeShellSheets on _HomeShellState {
                   ],
                   const SizedBox(height: 12),
                   _SessionConfigPickerRow(
-                    tool: _findToolBadge(c, selectedTool),
+                    tool: _findToolBadge(c, selectedTool, machineUid: selectedMachineUid),
+                    toolId: selectedTool,
                     selectedModel: selectedModel,
                     selectedPermission: selectedPermission,
                     p: p,
@@ -834,7 +843,7 @@ extension _HomeShellSheets on _HomeShellState {
                     style: TextStyle(fontSize: 14, color: p.text),
                     decoration: InputDecoration(
                       labelText: c.l10n.t('首条任务', 'First Prompt'),
-                      hintText: c.l10n.t('例如：帮我看一下当前分支改动并总结', 'e.g. Review my current branch changes and summarize'),
+                      hintText: c.l10n.t('例如：帮我看一下当前分支改动并总结（可附带图片）', 'e.g. Review my current branch changes (images optional)'),
                       labelStyle: TextStyle(color: p.text2, fontSize: 13),
                       hintStyle: TextStyle(color: p.text3, fontSize: 13),
                       filled: true,
@@ -849,6 +858,72 @@ extension _HomeShellSheets on _HomeShellState {
                       ),
                     ),
                   ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      OutlinedButton.icon(
+                        key: const ValueKey('new_session_pick_gallery'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: p.text2,
+                          side: BorderSide(color: p.border),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: () async {
+                          final picked = await _pickComposerMedia(ComposerMediaSource.galleryImages);
+                          if (picked.isNotEmpty) {
+                            setSheet(() => pendingImages.addAll(picked));
+                          }
+                        },
+                        icon: Icon(Icons.photo_library_outlined, size: 15, color: p.accent),
+                        label: Text(c.l10n.t('添加图片', 'Add Images'), style: const TextStyle(fontSize: 12)),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton.icon(
+                        key: const ValueKey('new_session_pick_camera'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: p.text2,
+                          side: BorderSide(color: p.border),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: () async {
+                          final picked = await _pickComposerMedia(ComposerMediaSource.cameraPhoto);
+                          if (picked.isNotEmpty) {
+                            setSheet(() => pendingImages.addAll(picked));
+                          }
+                        },
+                        icon: Icon(Icons.photo_camera_outlined, size: 15, color: p.accent),
+                        label: Text(c.l10n.t('拍照', 'Camera'), style: const TextStyle(fontSize: 12)),
+                      ),
+                      if (pendingImages.isNotEmpty) ...[
+                        const Spacer(),
+                        Text(
+                          c.l10n.t('已选 ${pendingImages.length} 张', '${pendingImages.length} selected'),
+                          style: TextStyle(fontSize: 11.5, color: p.text3),
+                        ),
+                      ],
+                    ],
+                  ),
+                  if (pendingImages.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      height: 70,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: pendingImages.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 8),
+                        itemBuilder: (_, idx) => _DraftAttachmentThumb(
+                          attachment: pendingImages[idx],
+                          palette: p,
+                          uploading: false,
+                          onRemove: () => setSheet(() => pendingImages.removeAt(idx)),
+                        ),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 16),
                   _BrandPrimaryButton(
                     p: p,
@@ -865,7 +940,8 @@ extension _HomeShellSheets on _HomeShellState {
                         });
                         return;
                       }
-                      if (promptCtrl.text.trim().isEmpty) return;
+                      if (promptCtrl.text.trim().isEmpty && pendingImages.isEmpty) return;
+                      final pickedImages = List<OutgoingAttachment>.from(pendingImages);
                       Navigator.pop(ctx);
                       final sess = await c.createSession(
                         toolId: selectedTool,
@@ -875,6 +951,7 @@ extension _HomeShellSheets on _HomeShellState {
                         machineUid: selectedMachineUid,
                         model: selectedModel,
                         permissionMode: selectedPermission,
+                        attachments: pickedImages,
                       );
                       if (sess != null && context.mounted && !isWide) {
                         _openSessionDetailRoute(context, c);

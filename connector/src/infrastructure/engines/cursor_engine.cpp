@@ -466,7 +466,7 @@ ToolCheckResult CursorEngine::Check() {
     r.mode = "desktop_live";
     r.app_running = true;
     r.default_model = "auto";
-    r.permission_modes = {"auto", "plan"};
+    r.permission_modes = {"auto", "ask", "plan"};
     r.default_permission_mode = "auto";
     r.supports_session_config = true;
     r.supports_model_switch_in_session = true;
@@ -521,7 +521,7 @@ ToolCheckResult CursorEngine::Check() {
   if (auth == CursorAuthState::kLoggedIn) {
     r.state = ToolState::kReady;
     r.default_model = "auto";
-    r.permission_modes = {"auto", "plan"};
+    r.permission_modes = {"auto", "ask", "plan"};
     r.default_permission_mode = "auto";
     r.supports_session_config = true;
     r.supports_model_switch_in_session = true;

@@ -176,12 +176,14 @@ extension PocketSessionActionsExtension on PocketController {
     String? machineUid,
     String model = '',
     String permissionMode = '',
+    List<OutgoingAttachment> attachments = const [],
   }) async {
     final targetNodeUid = (machineUid != null && machineUid.isNotEmpty) ? machineUid : pairedNodeUid;
     if (targetNodeUid == null || targetNodeUid.isEmpty) return null;
     if (targetNodeUid != pairedNodeUid) {
       await selectMachine(targetNodeUid);
     }
+    final cleanPrompt = prompt.trim();
     final projName = cwd.isNotEmpty
         ? cwd.split(RegExp(r'[/\\]')).where((e) => e.isNotEmpty).last
         : toolId;
@@ -189,10 +191,54 @@ extension PocketSessionActionsExtension on PocketController {
         .where((m) => m.nodeUid == targetNodeUid)
         .map((m) => m.displayName)
         .firstOrNull ?? (pairedHostName ?? targetNodeUid);
+    final fallbackTitle = attachments.isNotEmpty
+        ? (attachments.length == 1 ? '[图片]' : '[${attachments.length} 张图片]')
+        : projName;
+    final sessionTitle = cleanPrompt.isNotEmpty
+        ? (cleanPrompt.length > 24 ? '${cleanPrompt.substring(0, 24)}...' : cleanPrompt)
+        : fallbackTitle;
+
+    if (attachments.isNotEmpty) {
+      final sess = PocketSession(
+        localId: 's_${DateTime.now().millisecondsSinceEpoch}',
+        machineUid: targetNodeUid,
+        machineName: hostLabel,
+        toolId: toolId,
+        projectName: projName,
+        cwd: cwd,
+        title: sessionTitle,
+        updatedAt: '刚刚',
+        updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+        messages: [],
+        running: true,
+        model: model,
+        permissionMode: permissionMode,
+      );
+      sessions.insert(0, sess);
+      activeSession = sess;
+      _scheduleSaveWorkspaceCache(immediate: true);
+      _emitChange();
+      final res = await sendInActiveSessionWithMedia(
+        text: cleanPrompt,
+        attachments: attachments,
+        projectId: projectId,
+      );
+      if (!res.ok && !res.entryAdded) {
+        sess.running = false;
+        sess.messages.add(ChatEntry(
+          kind: MessageKind.error,
+          text: res.errorMessage.isNotEmpty ? res.errorMessage : '图片上传失败，请重新发送',
+        ));
+        _scheduleSaveWorkspaceCache(immediate: true);
+        _emitChange();
+      }
+      return sess;
+    }
+
     final envId = 'create_${DateTime.now().millisecondsSinceEpoch}';
     final entry = ChatEntry(
       kind: MessageKind.user,
-      text: prompt,
+      text: cleanPrompt,
       clientNonce: envId,
       status: 1,
     );
@@ -203,7 +249,7 @@ extension PocketSessionActionsExtension on PocketController {
       toolId: toolId,
       projectName: projName,
       cwd: cwd,
-      title: prompt.length > 24 ? '${prompt.substring(0, 24)}...' : prompt,
+      title: sessionTitle,
       updatedAt: '刚刚',
       updatedAtMs: DateTime.now().millisecondsSinceEpoch,
       messages: [entry],
@@ -227,7 +273,7 @@ extension PocketSessionActionsExtension on PocketController {
           'tool': toolId,
           'project_id': projectId,
           'cwd': cwd,
-          'prompt': prompt,
+          'prompt': cleanPrompt,
           if (model.isNotEmpty) 'model': model,
           if (permissionMode.isNotEmpty) 'permission_mode': permissionMode,
         },

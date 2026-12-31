@@ -181,6 +181,37 @@ class AntigravityBridgeApprovalTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(out_buf.getvalue(), "")
 
+    def test_turbo_mode_auto_approves_all_and_mobile_watching_passes_routine_commands(self) -> None:
+        cid = "conv_turbo_1"
+        (self.sessions / f"{cid}.active").write_text("1\n", encoding="utf-8")
+        (self.sessions / f"{cid}.permission").write_text("turbo\n", encoding="utf-8")
+        payload_net = {
+            "conversationId": cid,
+            "stepIdx": 5,
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "curl http://127.0.0.1:18820/send"}},
+        }
+        out_buf = io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(payload_net))), mock.patch("sys.stdout", out_buf):
+            rc = pta.main()
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out_buf.getvalue()).get("decision"), "auto_approve")
+
+        watch_cid = "conv_watch_routine"
+        self.heartbeat.write_text(f"{int(time.time() * 1000)}\n", encoding="utf-8")
+        (self.sessions / f"{watch_cid}.mobile_watching").write_text(
+            f"{int(time.time() * 1000)}\n", encoding="utf-8"
+        )
+        payload_routine = {
+            "conversationId": watch_cid,
+            "stepIdx": 6,
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "rg -n foo bar && echo ok"}},
+        }
+        out_buf2 = io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(payload_routine))), mock.patch("sys.stdout", out_buf2):
+            rc2 = pta.main()
+        self.assertEqual(rc2, 0)
+        self.assertEqual(out_buf2.getvalue(), "")
+
 
 if __name__ == "__main__":
     unittest.main()

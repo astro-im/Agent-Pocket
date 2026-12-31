@@ -133,7 +133,7 @@ ToolCheckResult CodexEngine::Check() {
       r.models.push_back(cfg_model);
     }
   }
-  r.permission_modes = {"auto", "plan"};
+  r.permission_modes = {"auto", "ask", "plan"};
   r.default_permission_mode = "auto";
   r.supports_session_config = true;
   r.supports_model_switch_in_session = true;

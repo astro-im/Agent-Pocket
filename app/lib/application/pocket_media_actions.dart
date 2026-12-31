@@ -165,6 +165,7 @@ extension PocketMediaActionsExtension on PocketController {
   Future<MediaSendResult> sendInActiveSessionWithMedia({
     required String text,
     required List<OutgoingAttachment> attachments,
+    String projectId = '',
   }) async {
     final clean = text.trim();
     if (attachments.isEmpty) {
@@ -223,6 +224,7 @@ extension PocketMediaActionsExtension on PocketController {
       targetNodeUid: targetNodeUid,
       cleanText: clean,
       uploaded: uploaded,
+      projectId: projectId,
     );
   }
 
@@ -231,6 +233,7 @@ extension PocketMediaActionsExtension on PocketController {
     required String targetNodeUid,
     required String cleanText,
     required List<ChatAttachment> uploaded,
+    String projectId = '',
   }) async {
     activeMediaUpload = MediaUploadStatus(
       sessionLocalId: sess.localId,
@@ -268,6 +271,7 @@ extension PocketMediaActionsExtension on PocketController {
             'id': envId,
             'session_id': sess.localId,
             'tool': sess.toolId,
+            if (projectId.isNotEmpty) 'project_id': projectId,
             'cwd': sess.cwd,
             'prompt': cleanText,
             'attachments': wireAttachments,

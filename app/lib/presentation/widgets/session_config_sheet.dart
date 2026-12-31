@@ -14,24 +14,39 @@ class _SessionPermissionBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tool = _findToolBadge(ctrl, session.toolId, machineUid: session.machineUid);
-    final perms = tool?.permissionModes ?? const <String>[];
-    final canEdit = tool != null && tool.supportsSessionConfig && perms.length > 1;
+    final perms = _effectivePermissionModesForTool(tool, session.toolId);
+    final canEdit = perms.length > 1 || (tool != null && tool.models.isNotEmpty);
     final effPerm = session.permissionMode.isNotEmpty
         ? session.permissionMode
-        : (tool?.defaultPermissionMode ?? '');
+        : (tool?.defaultPermissionMode.isNotEmpty == true
+            ? tool!.defaultPermissionMode
+            : (perms.isNotEmpty ? perms.first : ''));
     if (effPerm.isEmpty && !canEdit) return const SizedBox.shrink();
 
     final l = ctrl.l10n;
     final color = _permissionModeColor(effPerm, p);
+    final effectiveTool = tool ??
+        ToolBadge(
+          id: session.toolId,
+          name: _sessionToolDisplayName(session.toolId),
+          state: 'ready',
+          mode: session.toolId == 'antigravity' ? 'desktop_live' : 'cli_native',
+          sessionCount: 0,
+          detail: '',
+          fixHint: '',
+          permissionModes: perms,
+          defaultPermissionMode: effPerm,
+          supportsSessionConfig: true,
+        );
     return Padding(
       padding: const EdgeInsets.only(right: 2),
       child: Tooltip(
         message: canEdit
             ? l.t('调整本会话权限与模型', 'Adjust session permission & model')
-            : _permissionModeLabel(effPerm, l),
+            : _permissionModeLabel(effPerm, l, toolId: session.toolId),
         child: InkWell(
           borderRadius: BorderRadius.circular(8),
-          onTap: canEdit ? () => _showSessionConfigSheet(context, ctrl, session, tool, p) : null,
+          onTap: canEdit ? () => _showSessionConfigSheet(context, ctrl, session, effectiveTool, p) : null,
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             decoration: BoxDecoration(
@@ -45,7 +60,7 @@ class _SessionPermissionBadge extends StatelessWidget {
                 Icon(_permissionModeIcon(effPerm), size: 13.5, color: color),
                 const SizedBox(width: 4),
                 Text(
-                  _permissionModeShortLabel(effPerm, l),
+                  _permissionModeShortLabel(effPerm, l, toolId: session.toolId),
                   style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: color),
                 ),
                 if (canEdit) ...[
@@ -106,18 +121,21 @@ class _SessionConfigSheetBodyState extends State<_SessionConfigSheetBody> {
   late String _selectedPerm;
   late String _selectedModel;
 
-  bool get _canChangeModel =>
-      widget.tool.supportsModelSwitchInSession && widget.tool.models.isNotEmpty;
+  List<String> get _effectivePerms =>
+      _effectivePermissionModesForTool(widget.tool, widget.session.toolId);
+
+  bool get _canChangeModel => widget.tool.models.isNotEmpty;
 
   @override
   void initState() {
     super.initState();
     final t = widget.tool;
+    final perms = _effectivePerms;
     _selectedPerm = widget.session.permissionMode.isNotEmpty
         ? widget.session.permissionMode
         : (t.defaultPermissionMode.isNotEmpty
             ? t.defaultPermissionMode
-            : (t.permissionModes.isNotEmpty ? t.permissionModes.first : ''));
+            : (perms.isNotEmpty ? perms.first : ''));
     _selectedModel = widget.session.model.isNotEmpty
         ? widget.session.model
         : (t.defaultModel.isNotEmpty
@@ -132,36 +150,38 @@ class _SessionConfigSheetBodyState extends State<_SessionConfigSheetBody> {
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _buildHeader(context, p, l),
-            const SizedBox(height: 12),
-            Text(
-              l.t('权限模式', 'Permission Mode'),
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.text2),
-            ),
-            const SizedBox(height: 8),
-            for (final pm in widget.tool.permissionModes) ...[
-              _buildPermissionTile(pm, p, l),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildHeader(context, p, l),
+              const SizedBox(height: 12),
+              Text(
+                l.t('智能体权限', 'Agent Permission'),
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.text2),
+              ),
               const SizedBox(height: 8),
+              for (final pm in _effectivePerms) ...[
+                _buildPermissionTile(pm, p, l),
+                const SizedBox(height: 8),
+              ],
+              if (_canChangeModel) _buildModelSection(p, l),
+              const SizedBox(height: 16),
+              _BrandPrimaryButton(
+                p: p,
+                onPressed: () {
+                  Navigator.pop(context);
+                  widget.ctrl.updateSessionConfig(
+                    widget.session,
+                    permissionMode: _selectedPerm,
+                    model: _canChangeModel ? _selectedModel : null,
+                  );
+                },
+                child: Text(l.t('保存并应用', 'Save & Apply')),
+              ),
             ],
-            if (_canChangeModel) _buildModelSection(p, l),
-            const SizedBox(height: 16),
-            _BrandPrimaryButton(
-              p: p,
-              onPressed: () {
-                Navigator.pop(context);
-                widget.ctrl.updateSessionConfig(
-                  widget.session,
-                  permissionMode: _selectedPerm,
-                  model: _canChangeModel ? _selectedModel : null,
-                );
-              },
-              child: Text(l.t('保存并应用', 'Save & Apply')),
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -221,7 +241,7 @@ class _SessionConfigSheetBodyState extends State<_SessionConfigSheetBody> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      _permissionModeLabel(pm, l),
+                      _permissionModeLabel(pm, l, toolId: widget.session.toolId),
                       style: TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w600,
@@ -229,7 +249,10 @@ class _SessionConfigSheetBodyState extends State<_SessionConfigSheetBody> {
                       ),
                     ),
                     const SizedBox(height: 2),
-                    Text(_permissionModeDesc(pm, l), style: TextStyle(fontSize: 11.5, color: p.text3)),
+                    Text(
+                      _permissionModeDesc(pm, l, toolId: widget.session.toolId),
+                      style: TextStyle(fontSize: 11.5, color: p.text3),
+                    ),
                   ],
                 ),
               ),

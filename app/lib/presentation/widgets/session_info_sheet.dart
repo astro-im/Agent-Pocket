@@ -75,14 +75,16 @@ void _showSessionInfoSheet(
         final defaultModel = toolBadge?.defaultModel.trim() ?? '';
         final resolvedModel = explicitModel.isNotEmpty ? explicitModel : defaultModel;
         final isUsingToolDefaultModel = explicitModel.isEmpty && defaultModel.isNotEmpty;
-        final canSwitchModel = toolBadge != null &&
-            toolBadge.supportsModelSwitchInSession &&
-            toolBadge.models.isNotEmpty;
+        final availableModels = toolBadge?.models ?? const <String>[];
+        final canSwitchModel = availableModels.isNotEmpty;
+        final availablePerms = _effectivePermissionModesForTool(toolBadge, session.toolId);
         final effectivePerm = session.permissionMode.trim().isNotEmpty
             ? session.permissionMode.trim()
-            : (toolBadge?.defaultPermissionMode.trim() ?? '');
+            : (toolBadge?.defaultPermissionMode.trim().isNotEmpty == true
+                ? toolBadge!.defaultPermissionMode.trim()
+                : (availablePerms.isNotEmpty ? availablePerms.first : ''));
         final permLabel = effectivePerm.isNotEmpty
-            ? _permissionModeLabel(effectivePerm, l)
+            ? _permissionModeLabel(effectivePerm, l, toolId: session.toolId)
             : '';
         final isDefaultPerm =
             session.permissionMode.trim().isEmpty && effectivePerm.isNotEmpty;
@@ -270,9 +272,66 @@ void _showSessionInfoSheet(
                           icon: Icons.smart_toy_outlined,
                           label: l.t('工具', 'Tool'),
                           value: toolLabel,
-                          subValue: permLabel.isNotEmpty
-                              ? '${l.t("权限模式", "Permission")}：$permLabel${isDefaultPerm ? l.t("（默认）", " (default)") : ""}'
-                              : '',
+                        ),
+                        Divider(height: 1, color: p.border),
+                        _SessionInfoRow(
+                          p: p,
+                          icon: _permissionModeIcon(effectivePerm),
+                          label: l.t('智能体权限', 'Agent Permission'),
+                          value: permLabel.isNotEmpty
+                              ? '$permLabel${isDefaultPerm ? l.t("（默认）", " (default)") : ""}'
+                              : l.t('默认权限', 'Default'),
+                          subValue: _permissionModeDesc(
+                            effectivePerm,
+                            l,
+                            toolId: session.toolId,
+                          ),
+                          trailing: availablePerms.length > 1
+                              ? GestureDetector(
+                                  key: const ValueKey('session_info_switch_perm'),
+                                  onTap: () async {
+                                    final picked = await _showPermissionModePickerSheet(
+                                      ctx,
+                                      perms: availablePerms,
+                                      current: effectivePerm,
+                                      toolId: session.toolId,
+                                      p: p,
+                                      l: l,
+                                    );
+                                    if (picked != null && picked.isNotEmpty) {
+                                      await ctrl.updateSessionConfig(
+                                        session,
+                                        permissionMode: picked,
+                                      );
+                                      if (ctx.mounted) {
+                                        _showOverlayToast(
+                                          ctx,
+                                          p,
+                                          l.t(
+                                            '权限已切换为「${_permissionModeLabel(picked, l, toolId: session.toolId)}」',
+                                            'Permission set to ${_permissionModeLabel(picked, l, toolId: session.toolId)}',
+                                          ),
+                                        );
+                                      }
+                                    }
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color: p.accentSoft,
+                                      borderRadius: BorderRadius.circular(7),
+                                    ),
+                                    child: Text(
+                                      l.t('切换', 'Switch'),
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: p.accent,
+                                      ),
+                                    ),
+                                  ),
+                                )
+                              : null,
                         ),
                         Divider(height: 1, color: p.border),
                         _SessionInfoRow(
@@ -294,7 +353,12 @@ void _showSessionInfoSheet(
                                       '电脑端暂未上报该会话的模型字段',
                                       'Desktop connector has not reported a model for this session',
                                     )
-                                  : ''),
+                                  : (session.running
+                                      ? l.t(
+                                          '运行中调整模型将在下一条消息生效',
+                                          'Model changes apply on your next message',
+                                        )
+                                      : '')),
                           trailing: (isUsingToolDefaultModel || canSwitchModel)
                               ? Row(
                                   mainAxisSize: MainAxisSize.min,
@@ -316,9 +380,31 @@ void _showSessionInfoSheet(
                                       const SizedBox(width: 6),
                                     if (canSwitchModel)
                                       GestureDetector(
-                                        onTap: () {
-                                          Navigator.pop(ctx);
-                                          _showSessionConfigSheet(context, ctrl, session, toolBadge, p);
+                                        key: const ValueKey('session_info_switch_model'),
+                                        onTap: () async {
+                                          final picked = await _showTwoLevelModelPicker(
+                                            ctx,
+                                            models: availableModels,
+                                            current: resolvedModel,
+                                            p: p,
+                                            l: l,
+                                          );
+                                          if (picked != null && picked.isNotEmpty) {
+                                            await ctrl.updateSessionConfig(
+                                              session,
+                                              model: picked,
+                                            );
+                                            if (ctx.mounted) {
+                                              _showOverlayToast(
+                                                ctx,
+                                                p,
+                                                l.t(
+                                                  '已切换模型：$picked',
+                                                  'Model switched to $picked',
+                                                ),
+                                              );
+                                            }
+                                          }
                                         },
                                         child: Container(
                                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
