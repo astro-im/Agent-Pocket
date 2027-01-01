@@ -373,12 +373,25 @@ SessionSummary AntigravityConvToSummary(const std::string& tool_id,
 }  // namespace
 
 std::vector<ProjectSummary> AntigravityEngine::ListProjects() {
+  auto ep = ResolveEndpoint();
+  static std::mutex proj_cache_mu;
+  static std::string proj_cache_addr;
+  static std::chrono::steady_clock::time_point proj_cache_at{};
+  static std::vector<ProjectSummary> proj_cache;
+  {
+    std::lock_guard<std::mutex> g(proj_cache_mu);
+    auto now = std::chrono::steady_clock::now();
+    if (!proj_cache.empty() && proj_cache_addr == ep.ls_addr &&
+        (now - proj_cache_at) < std::chrono::seconds(30)) {
+      return proj_cache;
+    }
+  }
+
   std::vector<ProjectSummary> out;
   std::unordered_set<std::string> emitted_pids;
   std::vector<ProjectSummary> authoritative;
   bool live_ok = false;
 
-  auto ep = ResolveEndpoint();
   if (!ep.ls_addr.empty() && !ep.csrf.empty()) {
     authoritative = agy_projects::ListLiveProjects(ep.ls_addr, ep.csrf, Id(), &live_ok);
   }
@@ -439,6 +452,12 @@ std::vector<ProjectSummary> AntigravityEngine::ListProjects() {
     if (emitted_pids.insert(cp.id).second) {
       out.push_back(std::move(cp));
     }
+  }
+  {
+    std::lock_guard<std::mutex> g(proj_cache_mu);
+    proj_cache_addr = ep.ls_addr;
+    proj_cache_at = std::chrono::steady_clock::now();
+    proj_cache = out;
   }
   return out;
 }

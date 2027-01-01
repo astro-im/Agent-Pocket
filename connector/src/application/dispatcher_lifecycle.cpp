@@ -379,12 +379,12 @@ void ConnectorDispatcher::PollDesktopActivity() {
     return;
   }
 
-  // Every ~16s (4 * 4s), check if any tool readiness or app running state changed.
+  // Every ~40s (8 * 5s), check if any tool readiness or app running state changed.
   ++watch_poll_count_;
-  if (watch_poll_count_ % 150 == 0) {
+  if (watch_poll_count_ % 120 == 0) {
     RotateLogFileIfNeeded(HomeDir() + "/.agent-pocket/connector.log");
   }
-  if (watch_poll_count_ % 4 == 0) {
+  if (watch_poll_count_ % 8 == 0) {
     auto cur_tools = RunFourToolDoctor();
     std::string sig = BuildToolsSig(cur_tools);
     if (sig != watch_tools_sig_) {
@@ -394,12 +394,19 @@ void ConnectorDispatcher::PollDesktopActivity() {
     PushNodeProjectsSessionsIfChanged(cur_owner, /*need_persist=*/false);
   }
 
-  // Lazy-load projects only if a session actually changed and needs notification.
+  // Lazy-load projects with a 30s cache only if a session actually changed and needs notification.
+  static std::vector<ProjectSummary> cached_projects;
+  static int64_t cached_projects_sec = 0;
   bool projects_loaded = false;
   std::vector<ProjectSummary> projects;
   auto resolve_project = [&](const SessionSummary& s, std::string* out_name, std::string* out_path) {
     if (!projects_loaded) {
-      projects = ListToolProjects("all");
+      int64_t now_s = NowSec();
+      if (cached_projects.empty() || (now_s - cached_projects_sec) >= 30) {
+        cached_projects = ListToolProjects("all");
+        cached_projects_sec = now_s;
+      }
+      projects = cached_projects;
       projects_loaded = true;
     }
     *out_name = s.project_path;

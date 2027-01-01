@@ -7,18 +7,74 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <mutex>
 #include <random>
+#include <unordered_map>
 
 namespace fs = std::filesystem;
 
 namespace agent_pocket {
 
+namespace {
+
+struct CachedJsonEntry {
+  int64_t mtime_ns = 0;
+  uintmax_t file_size = 0;
+  int64_t last_access_seq = 0;
+  std::shared_ptr<const nlohmann::json> doc;
+};
+
+constexpr size_t kMaxJsonCacheEntries = 1024;
+constexpr uintmax_t kMaxCacheableJsonBytes = 4ULL * 1024ULL * 1024ULL;
+
+}  // namespace
+
 bool LoadJsonFile(const std::string& path, nlohmann::json* out) {
   if (!out || path.empty()) return false;
+
+  std::error_code ec;
+  fs::path fp(path);
+  auto fsize = fs::file_size(fp, ec);
+  auto ftime = ec ? fs::file_time_type{} : fs::last_write_time(fp, ec);
+  const bool can_cache = !ec && fsize <= kMaxCacheableJsonBytes;
+  const int64_t mtime_ns =
+      can_cache ? static_cast<int64_t>(ftime.time_since_epoch().count()) : 0;
+
+  static std::mutex cache_mu;
+  static std::unordered_map<std::string, CachedJsonEntry> cache;
+  static int64_t access_seq = 0;
+
+  if (can_cache) {
+    std::lock_guard<std::mutex> lk(cache_mu);
+    auto it = cache.find(path);
+    if (it != cache.end() && it->second.mtime_ns == mtime_ns &&
+        it->second.file_size == fsize && it->second.doc) {
+      it->second.last_access_seq = ++access_seq;
+      *out = *it->second.doc;
+      return true;
+    }
+  }
+
   std::ifstream in(path, std::ios::binary);
   if (!in.is_open()) return false;
   try {
-    *out = nlohmann::json::parse(in, nullptr, /*allow_exceptions=*/true);
+    auto parsed = std::make_shared<nlohmann::json>(
+        nlohmann::json::parse(in, nullptr, /*allow_exceptions=*/true));
+    if (can_cache) {
+      std::lock_guard<std::mutex> lk(cache_mu);
+      if (cache.size() >= kMaxJsonCacheEntries) {
+        auto oldest = cache.begin();
+        for (auto it = cache.begin(); it != cache.end(); ++it) {
+          if (it->second.last_access_seq < oldest->second.last_access_seq) {
+            oldest = it;
+          }
+        }
+        if (oldest != cache.end()) cache.erase(oldest);
+      }
+      cache[path] = CachedJsonEntry{mtime_ns, fsize, ++access_seq, parsed};
+    }
+    *out = *parsed;
     return true;
   } catch (...) {
     return false;

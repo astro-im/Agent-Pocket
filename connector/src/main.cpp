@@ -31,7 +31,7 @@ namespace fs = std::filesystem;
 using namespace agent_pocket;
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.31"
+#define AGENT_POCKET_VERSION "0.3.32"
 #endif
 #ifndef AGENT_POCKET_DEFAULT_APP_ID
 #define AGENT_POCKET_DEFAULT_APP_ID ""
@@ -698,8 +698,12 @@ int main(int argc, char** argv) {
     std::thread watcher_thread([&]() {
       int ticks = 0;
       while (!g_stop_requested.load()) {
-        if (ticks % 20 == 0) {
-          dispatcher.PollDesktopActivity();
+        if (ticks % 25 == 0) {
+          // Skip heavy desktop polling while the IM relay is disconnected (once paired)
+          // to avoid burning CPU & piling up timed-out send_custom calls during outages.
+          if (relay.IsConnected() || !dispatcher.IsPaired()) {
+            dispatcher.PollDesktopActivity();
+          }
         }
         ++ticks;
         std::this_thread::sleep_for(std::chrono::milliseconds(200));

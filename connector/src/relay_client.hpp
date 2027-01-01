@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -137,6 +138,8 @@ class RelayClient {
     on_reconnected_ = std::move(on_reconnected);
   }
 
+  bool IsConnected() const { return conn_online_.load(); }
+
   void Shutdown();
 
  private:
@@ -146,6 +149,7 @@ class RelayClient {
   im_sdk_listen* custom_listen_ = nullptr;
   im_sdk_listen* friend_req_listen_ = nullptr;
   im_sdk_listen* conn_watch_listen_ = nullptr;
+  std::atomic<bool> conn_online_{false};
   bool conn_had_online_ = false;
   bool conn_was_disconnected_ = false;
   CustomMessageHandler on_custom_;

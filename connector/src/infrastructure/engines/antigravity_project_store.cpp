@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <filesystem>
+#include <mutex>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -186,7 +188,41 @@ std::vector<ProjectSummary> LoadConfiguredProjects(const std::string& tool_id) {
   return out;
 }
 
+namespace {
+
+std::string StatStamp(const std::string& p) {
+  std::error_code ec;
+  fs::path fp(p);
+  auto t = fs::last_write_time(fp, ec);
+  if (ec) return "0:0";
+  uintmax_t sz = fs::is_regular_file(fp, ec) && !ec ? fs::file_size(fp, ec) : 0;
+  return std::to_string(static_cast<int64_t>(t.time_since_epoch().count())) + ":" +
+         std::to_string(ec ? 0ULL : static_cast<unsigned long long>(sz));
+}
+
+}  // namespace
+
 ProjectLookup LoadProjectLookup() {
+  const std::string db_path = HomeDir() + "/.gemini/antigravity/conversation_summaries.db";
+  const std::string cache_path =
+      HomeDir() + "/.gemini/antigravity/plugin_data/agy-powertools/db-events-cache.json";
+  const std::string stamp =
+      StatStamp(ProjectsConfigDir()) + "|" + StatStamp(db_path) + "|" +
+      StatStamp(db_path + "-wal") + "|" + StatStamp(cache_path);
+
+  static std::mutex lookup_mu;
+  static std::string cached_stamp;
+  static std::chrono::steady_clock::time_point cached_at{};
+  static ProjectLookup cached_lookup;
+  {
+    std::lock_guard<std::mutex> g(lookup_mu);
+    auto now = std::chrono::steady_clock::now();
+    if (!cached_stamp.empty() &&
+        (cached_stamp == stamp || (now - cached_at) < std::chrono::seconds(10))) {
+      return cached_lookup;
+    }
+  }
+
   ProjectLookup lk;
   for (const auto& p : LoadConfiguredProjects()) {
     if (!p.id.empty() && !p.path.empty()) {
@@ -195,7 +231,7 @@ ProjectLookup LoadProjectLookup() {
   }
 
   SqliteReadOnlyDb db;
-  if (db.Open(HomeDir() + "/.gemini/antigravity/conversation_summaries.db")) {
+  if (db.Open(db_path)) {
     db.ForEachRow(
         "SELECT conversation_id, project_id, workspace_uris FROM conversation_summaries "
         "WHERE workspace_uris != '' AND workspace_uris != '[]' "
@@ -217,8 +253,7 @@ ProjectLookup LoadProjectLookup() {
   }
 
   nlohmann::json cache;
-  if (LoadJsonFile(HomeDir() + "/.gemini/antigravity/plugin_data/agy-powertools/db-events-cache.json",
-                   &cache) &&
+  if (LoadJsonFile(cache_path, &cache) &&
       cache.is_object() && cache.contains("files") && cache["files"].is_object()) {
     for (const auto& [_, fobj] : cache["files"].items()) {
       if (!fobj.is_object() || !fobj.contains("events") || !fobj["events"].is_array()) continue;
@@ -231,6 +266,12 @@ ProjectLookup LoadProjectLookup() {
         }
       }
     }
+  }
+  {
+    std::lock_guard<std::mutex> g(lookup_mu);
+    cached_stamp = stamp;
+    cached_at = std::chrono::steady_clock::now();
+    cached_lookup = lk;
   }
   return lk;
 }

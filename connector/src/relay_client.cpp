@@ -351,6 +351,7 @@ void RelayClient::OnConnectionWatch(const void* raw_snapshot, void* user_data) {
   // SdkAvailability: 0=offline, 1=connecting, 2=online, 3=reconnecting, 4=degraded, 5=suspended
   const bool is_online =
       (snap->availability == 2 || snap->availability == 4) && snap->reconnect_active == 0;
+  self->conn_online_.store(is_online);
   if (is_online) {
     if (self->conn_had_online_ && self->conn_was_disconnected_) {
       self->conn_was_disconnected_ = false;
@@ -500,6 +501,7 @@ bool RelayClient::ConnectAndAuthenticate(const std::string& state_dir,
     }
   }
 
+  conn_online_.store(true);
   if (out_endpoint_uid) *out_endpoint_uid = sess.user_id;
   return true;
 }
@@ -753,6 +755,7 @@ void RelayClient::RemoveContact(const std::string& target_uid, bool wait_sync) {
 }
 
 void RelayClient::Shutdown() {
+  conn_online_.store(false);
   if (conn_watch_listen_) {
     im_sdk_client_unlisten(client_, conn_watch_listen_);
     conn_watch_listen_ = nullptr;
