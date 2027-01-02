@@ -586,6 +586,7 @@ extension _HomeShellSheets on _HomeShellState {
                       onLaunch: () => c.launchTool(selectedTool),
                       loggingIn: c.isLoggingInTool(selectedTool),
                       onLogin: () => c.loginTool(selectedTool),
+                      rechecking: c.syncing,
                       onRecheck: () => c.syncNode(),
                     ),
                   ],

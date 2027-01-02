@@ -21,9 +21,20 @@ bool _supportsRemoteLogin(ToolBadge tool) {
   return false;
 }
 
+bool _isLegacyCursorSwitchHint(ToolBadge tool) {
+  if (tool.id != 'cursor') return false;
+  final hint = tool.fixHint.trim();
+  return hint.contains('Grok Build') || tool.detail.contains('旧版 Cursor');
+}
+
 String _buildAiSetupPrompt(ToolBadge tool) {
   final hint = tool.fixHint.trim();
   if (tool.id == 'cursor') {
+    if (_isLegacyCursorSwitchHint(tool)) {
+      return hint.isNotEmpty
+          ? hint
+          : '请改用 Grok Build 桌面端（不要使用旧版 Cursor），安装并登录 Grok Build 后即可与手机实时联动';
+    }
     final isWin = hint.contains('win32=true') ||
         hint.contains('agent.cmd') ||
         hint.contains('PowerShell');
@@ -39,14 +50,18 @@ String _buildAiSetupPrompt(ToolBadge tool) {
           '再执行 agent login 弹出浏览器授权页（如未自动弹出请把授权链接发给我），'
           '等我点完授权后帮我运行 agent status 确认已就绪。';
     }
-    if (isWin) {
-      return '帮我在当前 Windows 电脑完成 Grok Build (Cursor) 命令行授权登录：'
-          '定位并执行 agent.cmd login 弹出浏览器授权页（如未自动弹出请把授权链接发给我），'
-          '等我点完授权后运行 agent.cmd status 确认已登录。';
+    if (hint.contains('agent.cmd login') ||
+        hint.contains('agent login') ||
+        tool.detail.contains('尚未授权登录')) {
+      if (isWin) {
+        return '帮我在当前 Windows 电脑完成 Grok Build (Cursor) 命令行授权登录：'
+            '定位并执行 agent.cmd login 弹出浏览器授权页（如未自动弹出请把授权链接发给我），'
+            '等我点完授权后运行 agent.cmd status 确认已登录。';
+      }
+      return '帮我在当前电脑完成 Grok Build (Cursor) 命令行授权登录：'
+          '执行 agent login 弹出浏览器授权页（如未自动弹出请把授权链接发给我），'
+          '等我点完授权后运行 agent status 确认已登录。';
     }
-    return '帮我在当前电脑完成 Grok Build (Cursor) 命令行授权登录：'
-        '执行 agent login 弹出浏览器授权页（如未自动弹出请把授权链接发给我），'
-        '等我点完授权后运行 agent status 确认已登录。';
   }
   if (tool.id == 'qwen') {
     return '帮我在当前电脑完成千问（QwenWorkCN）内置命令行引擎的登录授权：'
@@ -69,6 +84,162 @@ String _buildAiSetupPrompt(ToolBadge tool) {
   return '帮我在当前电脑完成 $name 的就绪配置：$detailPart$hintPart完成后告诉我结果。';
 }
 
+class _ToolRecheckButton extends StatefulWidget {
+  final ToolBadge tool;
+  final _PocketPalette p;
+  final String label;
+  final bool syncing;
+  final VoidCallback onRecheck;
+
+  const _ToolRecheckButton({
+    required this.tool,
+    required this.p,
+    required this.label,
+    required this.syncing,
+    required this.onRecheck,
+  });
+
+  @override
+  State<_ToolRecheckButton> createState() => _ToolRecheckButtonState();
+}
+
+class _ToolRecheckButtonState extends State<_ToolRecheckButton> {
+  bool _waiting = false;
+  bool _sawSyncing = false;
+  String _beforeState = '';
+  Timer? _startTimer;
+  Timer? _timeoutTimer;
+
+  @override
+  void dispose() {
+    _startTimer?.cancel();
+    _timeoutTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ToolRecheckButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_waiting) return;
+    if (widget.syncing) {
+      _sawSyncing = true;
+      _startTimer?.cancel();
+      return;
+    }
+    if (_sawSyncing || widget.tool.state != _beforeState) {
+      _finishWithResult();
+    }
+  }
+
+  void _trigger() {
+    if (_waiting) return;
+    HapticFeedback.lightImpact();
+    setState(() {
+      _waiting = true;
+      _sawSyncing = widget.syncing;
+      _beforeState = widget.tool.state;
+    });
+    widget.onRecheck();
+    _startTimer?.cancel();
+    _startTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (!mounted || !_waiting || _sawSyncing) return;
+      _finishWithCustomToast('已触发复检，如电脑离线请先恢复连接');
+    });
+    _timeoutTimer?.cancel();
+    _timeoutTimer = Timer(const Duration(seconds: 8), () {
+      if (!mounted || !_waiting) return;
+      _finishWithResult();
+    });
+  }
+
+  void _finishWithCustomToast(String msg) {
+    _startTimer?.cancel();
+    _timeoutTimer?.cancel();
+    if (!mounted) return;
+    setState(() {
+      _waiting = false;
+      _sawSyncing = false;
+    });
+    _showOverlayToast(context, widget.p, msg);
+  }
+
+  void _finishWithResult() {
+    final t = widget.tool;
+    final name = _toolDisplayName(t.id);
+    String msg;
+    if (t.state == 'ready') {
+      msg = '$name 已就绪';
+    } else if (t.state != _beforeState) {
+      final label = t.isNotRunning ? '未启动' : (t.isNotInstalled ? '未安装' : '待补齐');
+      msg = '复检完成：$name 当前为「$label」';
+    } else if (t.isNotRunning) {
+      msg = '复检完成：$name 桌面端仍未启动';
+    } else if (t.isNotInstalled) {
+      msg = '复检完成：暂未检测到 $name';
+    } else {
+      final rawDetail = t.detail.trim();
+      final brief = rawDetail.length > 28 ? '${rawDetail.substring(0, 28)}…' : rawDetail;
+      msg = brief.isNotEmpty ? '复检完成：仍未就绪（$brief）' : '复检完成：$name 仍未就绪';
+    }
+    _finishWithCustomToast(msg);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.p;
+    final busy = _waiting || widget.syncing;
+    return Material(
+      color: busy ? p.accentSoft : p.surface2,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(8),
+        side: BorderSide(color: busy ? p.accent.withValues(alpha: 0.45) : p.border),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: busy ? null : _trigger,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5.5),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (busy) ...[
+                SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 1.8,
+                    color: p.accent,
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  '复检中…',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: p.accent,
+                  ),
+                ),
+              ] else ...[
+                Icon(Icons.refresh_rounded, size: 14, color: p.accent),
+                const SizedBox(width: 4),
+                Text(
+                  widget.label,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: p.accent,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _ToolSetupCard extends StatelessWidget {
   final ToolBadge tool;
   final _PocketPalette p;
@@ -77,6 +248,7 @@ class _ToolSetupCard extends StatelessWidget {
   final VoidCallback? onLaunch;
   final bool loggingIn;
   final VoidCallback? onLogin;
+  final bool rechecking;
   final VoidCallback? onRecheck;
 
   const _ToolSetupCard({
@@ -87,6 +259,7 @@ class _ToolSetupCard extends StatelessWidget {
     this.onLaunch,
     this.loggingIn = false,
     this.onLogin,
+    this.rechecking = false,
     this.onRecheck,
   });
 
@@ -112,12 +285,12 @@ class _ToolSetupCard extends StatelessWidget {
             ),
             if (onRecheck != null) ...[
               const SizedBox(width: 8),
-              GestureDetector(
-                onTap: onRecheck,
-                child: Text(
-                  '刷新',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.accent),
-                ),
+              _ToolRecheckButton(
+                tool: tool,
+                p: p,
+                label: '刷新',
+                syncing: rechecking,
+                onRecheck: onRecheck!,
               ),
             ],
           ],
@@ -206,12 +379,12 @@ class _ToolSetupCard extends StatelessWidget {
                   ),
                 const Spacer(),
                 if (onRecheck != null)
-                  GestureDetector(
-                    onTap: onRecheck,
-                    child: Text(
-                      '刷新状态',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.accent),
-                    ),
+                  _ToolRecheckButton(
+                    tool: tool,
+                    p: p,
+                    label: '刷新状态',
+                    syncing: rechecking,
+                    onRecheck: onRecheck!,
                   ),
               ],
             ),
@@ -323,7 +496,13 @@ class _ToolSetupCard extends StatelessWidget {
                 onTap: () {
                   Clipboard.setData(ClipboardData(text: aiPrompt));
                   HapticFeedback.lightImpact();
-                  _showOverlayToast(context, p, '已复制 · 直接粘给电脑里的 AI 执行');
+                  _showOverlayToast(
+                    context,
+                    p,
+                    _isLegacyCursorSwitchHint(tool)
+                        ? '已复制 · 请按提示安装并登录 Grok Build'
+                        : '已复制 · 直接粘给电脑里的 AI 执行',
+                  );
                 },
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -335,10 +514,16 @@ class _ToolSetupCard extends StatelessWidget {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.auto_awesome_rounded, size: 13, color: p.accent),
+                      Icon(
+                        _isLegacyCursorSwitchHint(tool)
+                            ? Icons.copy_rounded
+                            : Icons.auto_awesome_rounded,
+                        size: 13,
+                        color: p.accent,
+                      ),
                       const SizedBox(width: 4),
                       Text(
-                        '复制给 AI 执行',
+                        _isLegacyCursorSwitchHint(tool) ? '复制处理指引' : '复制给 AI 执行',
                         style: TextStyle(
                           fontSize: 11.5,
                           fontWeight: FontWeight.w500,
@@ -364,12 +549,12 @@ class _ToolSetupCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 8),
-                GestureDetector(
-                  onTap: onRecheck,
-                  child: Text(
-                    '已处理，复检',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.accent),
-                  ),
+                _ToolRecheckButton(
+                  tool: tool,
+                  p: p,
+                  label: '已处理，复检',
+                  syncing: rechecking,
+                  onRecheck: onRecheck!,
                 ),
               ],
             ),
@@ -541,6 +726,7 @@ class _ToolRow extends StatelessWidget {
   final VoidCallback? onLaunch;
   final bool loggingIn;
   final VoidCallback? onLogin;
+  final bool rechecking;
   final VoidCallback? onRecheck;
 
   const _ToolRow({
@@ -550,6 +736,7 @@ class _ToolRow extends StatelessWidget {
     this.onLaunch,
     this.loggingIn = false,
     this.onLogin,
+    this.rechecking = false,
     this.onRecheck,
   });
 
@@ -630,6 +817,7 @@ class _ToolRow extends StatelessWidget {
               onLaunch: onLaunch,
               loggingIn: loggingIn,
               onLogin: onLogin,
+              rechecking: rechecking,
               onRecheck: onRecheck,
             ),
           ],

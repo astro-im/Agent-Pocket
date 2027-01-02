@@ -511,6 +511,7 @@ class _SessionsTabState extends State<_SessionsTab> {
               onLaunch: () => ctrl.launchTool(activeTool),
               loggingIn: ctrl.isLoggingInTool(activeTool),
               onLogin: () => ctrl.loginTool(activeTool),
+              rechecking: ctrl.syncing,
               onRecheck: () => ctrl.syncNode(),
             ),
           ),

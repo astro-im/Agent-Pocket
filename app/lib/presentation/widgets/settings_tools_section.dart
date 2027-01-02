@@ -356,6 +356,7 @@ class _SettingsToolsSectionState extends State<_SettingsToolsSection> {
                     onLaunch: () => c.launchTool(installed[i].id),
                     loggingIn: c.isLoggingInTool(installed[i].id),
                     onLogin: () => c.loginTool(installed[i].id),
+                    rechecking: c.syncing,
                     onRecheck: () => c.syncNode(),
                   ),
                 ],
@@ -395,6 +396,7 @@ class _SettingsToolsSectionState extends State<_SettingsToolsSection> {
                       _ToolRow(
                         tool: notInstalled[i],
                         p: p,
+                        rechecking: c.syncing,
                         onRecheck: () => c.syncNode(),
                       ),
                     ],
