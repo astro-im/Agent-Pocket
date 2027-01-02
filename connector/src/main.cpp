@@ -31,7 +31,7 @@ namespace fs = std::filesystem;
 using namespace agent_pocket;
 
 #ifndef AGENT_POCKET_VERSION
-#define AGENT_POCKET_VERSION "0.3.32"
+#define AGENT_POCKET_VERSION "0.3.33"
 #endif
 #ifndef AGENT_POCKET_DEFAULT_APP_ID
 #define AGENT_POCKET_DEFAULT_APP_ID ""
@@ -699,6 +699,10 @@ int main(int argc, char** argv) {
       int ticks = 0;
       while (!g_stop_requested.load()) {
         if (ticks % 25 == 0) {
+          // Keep the lightweight local bridge heartbeat fresh even during transient relay
+          // reconnects so live PreToolUse hooks (ask_question / approval) do not prematurely
+          // fall back to read-only desktop prompts while the daemon is still alive.
+          TouchBridgeHeartbeat();
           // Skip heavy desktop polling while the IM relay is disconnected (once paired)
           // to avoid burning CPU & piling up timed-out send_custom calls during outages.
           if (relay.IsConnected() || !dispatcher.IsPaired()) {

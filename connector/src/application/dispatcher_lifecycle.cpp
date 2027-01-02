@@ -588,8 +588,8 @@ void ConnectorDispatcher::PollDesktopActivity() {
 
     bool has_state_change =
         was_pending || needs_recheck || updated_changed || started_running || finished_running;
-    bool check_live_approval = now_running && ToolSupportsRemoteApproval(s.tool_id);
-    if (!has_state_change && !check_live_approval) continue;
+    bool check_live_interaction = now_running && ToolSupportsInteractivePrompts(s.tool_id);
+    if (!has_state_change && !check_live_interaction) continue;
     watch_pending_new_.erase(k);
 
     std::string proj_name, proj_path;
@@ -652,7 +652,7 @@ void ConnectorDispatcher::PollDesktopActivity() {
       } else {
         watch_candidate_approval_.erase(k);
       }
-      if (has_state_change) {
+      if (has_state_change || now_running) {
         auto pending_q = DetectPendingToolQuestion(s.tool_id, s.session_id);
         if (pending_q.found) {
           std::string q_sig =

@@ -185,6 +185,10 @@ PendingInteraction DetectPendingToolApproval(const std::string& tool_id,
 // enabling live mobile approval handoff while the connector daemon is online.
 void NotifyToolSessionViewed(const std::string& tool_id, const std::string& session_id);
 
+// Refreshes the lightweight local bridge heartbeat file so desktop PreToolUse hooks
+// know the connector daemon is alive even during transient relay reconnects.
+void TouchBridgeHeartbeat();
+
 // Delivers a user's approval decision (allow_once | allow_command | allow_session | skip | deny | abort)
 // back to the waiting tool hook or session.
 ActionResult SubmitToolApprovalDecision(const std::string& tool_id,

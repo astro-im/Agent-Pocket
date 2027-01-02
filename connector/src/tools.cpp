@@ -1,6 +1,7 @@
 #include "tools.hpp"
 
 #include "application/engine_registry.hpp"
+#include "infrastructure/engines/antigravity_approval_helpers.hpp"
 #include "infrastructure/engines/antigravity_engine.hpp"
 #include "infrastructure/engines/codex_engine.hpp"
 #include "infrastructure/engines/cursor_engine.hpp"
@@ -236,6 +237,10 @@ void NotifyToolSessionViewed(const std::string& tool_id, const std::string& sess
   if (auto* engine = EngineRegistry::Instance().Find(tool_id)) {
     engine->NotifyMobileSessionViewed(session_id);
   }
+}
+
+void TouchBridgeHeartbeat() {
+  agy_approval::TouchConnectorHeartbeat();
 }
 
 ActionResult SubmitToolApprovalDecision(const std::string& tool_id,
